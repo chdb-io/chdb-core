@@ -1,7 +1,7 @@
 #!python3
-"""Object storage round trips: S3 against a local MinIO, Azure Blob Storage against Azurite.
+"""Object storage round trips: S3 against a local S3 server, Azure Blob Storage against Azurite.
 
-Skipped unless CHDB_S3_TEST=1 (MinIO, as in test_streaming_insert_s3.py) or
+Skipped unless CHDB_S3_TEST=1 (MinIO or moto, as in test_streaming_insert_s3.py) or
 CHDB_AZURE_TEST=1 (Azurite's blob service; CHDB_AZURE_CONNECTION_STRING overrides its
 well-known development account). Covers keys under a prefix, globs over them, and
 BACKUP/RESTORE, whose paths inside the backup are built from the key the user gives.

@@ -187,21 +187,20 @@ jobs:
           smoke=$(mktemp -d)
           cp chdb.src/build/windows_smoke.py "$smoke/"
 
-          # A local S3 (MinIO) and Azure Blob Storage (Azurite) for test_streaming_insert_s3 and
-          # test_remote_object_storage. Best effort, as on Linux: those tests skip when the
+          # A local S3 and Azure Blob Storage for test_streaming_insert_s3 and
+          # test_remote_object_storage: moto's S3 server (MinIO no longer publishes binaries), in its
+          # own virtual environment, and Azurite. Best effort, as on Linux: those tests skip when the
           # endpoint does not answer. Both servers live as long as this step.
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin" "$RUNNER_TEMP/minio_data" "$RUNNER_TEMP/azurite"
-          if curl -fsSL https://dl.min.io/server/minio/release/windows-amd64/minio.exe -o "$bin/minio.exe" &&
-             curl -fsSL https://dl.min.io/client/mc/release/windows-amd64/mc.exe -o "$bin/mc.exe"; then
-            MINIO_ROOT_USER=clickhouse MINIO_ROOT_PASSWORD=clickhouse \
-              "$bin/minio.exe" server --address :11111 "$RUNNER_TEMP/minio_data" > "$RUNNER_TEMP/minio.log" 2>&1 &
+          moto_py="$RUNNER_TEMP/moto/Scripts/python.exe"
+          mkdir -p "$RUNNER_TEMP/azurite"
+          if "$(cygpath -u "$PY_3_12")" -m venv "$RUNNER_TEMP/moto" &&
+             "$moto_py" -m pip install --quiet "moto[server]"; then
+            "$moto_py" -m moto.server -p 11111 > "$RUNNER_TEMP/moto.log" 2>&1 &
             for _ in $(seq 1 30); do
-              if "$bin/mc.exe" alias set ciminio http://localhost:11111 clickhouse clickhouse >/dev/null 2>&1; then
-                "$bin/mc.exe" mb --ignore-existing ciminio/test >/dev/null 2>&1 || true
+              if curl -sf -o /dev/null -X PUT http://localhost:11111/test; then
                 export CHDB_S3_TEST=1 CHDB_S3_ENDPOINT=http://localhost:11111/test
                 export CHDB_S3_ACCESS_KEY=clickhouse CHDB_S3_SECRET_KEY=clickhouse
-                echo "MinIO ready on :11111"
+                echo "S3 (moto) ready on :11111"
                 break
               fi
               sleep 1
