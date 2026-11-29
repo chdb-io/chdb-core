@@ -54,9 +54,9 @@ MINGW_SYSROOT="${DEPS_DIR}/mingw/usr/x86_64-w64-mingw32ucrt"
 
 # Windows feature set: the engine with the formats the Python API relies on (Arrow, Parquet, JSON,
 # Protobuf, Avro), archives (libarchive, with bzip2), the sqids and ULID functions, vector similarity
-# indexes (usearch), the MySQL and MongoDB integrations, and fail points (libfiu), which the tests use.
-# No S3/Azure/HDFS storage yet. ENABLE_LIBRARIES=0 turns every optional contrib off; the ones the
-# module needs are enabled explicitly.
+# indexes (usearch), the MySQL and MongoDB integrations, S3 (with GCS) and Azure Blob Storage, and
+# fail points (libfiu), which the tests use. No HDFS yet. ENABLE_LIBRARIES=0 turns every optional
+# contrib off; the ones the module needs are enabled explicitly.
 CMAKE_ARGS=(
     -G Ninja
     -DCMAKE_TOOLCHAIN_FILE="${PROJ_DIR}/cmake/windows/toolchain-x86_64.cmake"
@@ -71,7 +71,7 @@ CMAKE_ARGS=(
     -DENABLE_PROTOBUF=1 -DENABLE_AVRO=1 -DENABLE_LIBARCHIVE=1 -DENABLE_BZIP2=1 -DENABLE_LIBFIU=1
     -DENABLE_MYSQL=1 -DUSE_MONGODB=1
     -DENABLE_ARROW_FLIGHT=0 -DENABLE_ICU=0
-    -DENABLE_AWS_S3=0 -DENABLE_AZURE_BLOB_STORAGE=0 -DENABLE_HDFS=0
+    -DENABLE_AWS_S3=1 -DENABLE_AZURE_BLOB_STORAGE=1 -DENABLE_HDFS=0
     -DENABLE_JEMALLOC=0 -DENABLE_RUST=0 -DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0
     -DGLIBC_COMPATIBILITY=0 -DENABLE_CLIENT_AI=0
     -DENABLE_TESTS=0 -DENABLE_UTILS=0 -DENABLE_EXAMPLES=0 -DENABLE_BENCHMARKS=0

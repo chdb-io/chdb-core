@@ -116,9 +116,8 @@ and later.
 `pip install chdb` (the DataStore package) is pure Python and requires chdb-core 26.11.1 or
 later, so it works on Windows once a Windows chdb-core wheel of that version or later is on PyPI.
 
-Not available on Windows: S3, Azure Blob Storage, GCS, HDFS, Kafka, PostgreSQL and other
-network-backed storage and services (the MySQL and MongoDB integrations are available); Delta
-Lake; WebAssembly UDFs; executable UDFs, including the legacy `@chdb_udf` (use `@chdb.udf.func`);
+Not available on Windows: HDFS, Kafka, PostgreSQL and other network services (S3, GCS, Azure
+Blob Storage, MySQL and MongoDB are available); Delta Lake; WebAssembly UDFs; executable UDFs, including the legacy `@chdb_udf` (use `@chdb.udf.func`);
 atomic `RENAME EXCHANGE` (`EXCHANGE TABLES`, `CREATE OR REPLACE TABLE` of an existing table);
 and `libchdb.dll` with the language bindings built on it. Inside SQL string literals, write
 paths with forward slashes, `file('C:/data/x.parquet')`. See the

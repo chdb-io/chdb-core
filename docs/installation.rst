@@ -94,7 +94,9 @@ version or later is on PyPI:
 **Available on Windows**
 
 - Parquet, Arrow, CSV, the JSON formats, Protobuf and Avro
-- Iceberg tables on local files, through ``icebergLocal()``
+- S3 (and GCS through its S3 API) and Azure Blob Storage: table functions, table engines and
+  backups
+- Iceberg tables on local files, through ``icebergLocal()`` and through DataLakeCatalog
 - Backups and archives through libarchive (tar, tar.gz, 7z, ...)
 - The MySQL and MongoDB table functions and table engines
 - Vector similarity indexes
@@ -109,8 +111,8 @@ version or later is on PyPI:
 - **Paths in SQL**: ClickHouse unescapes backslashes in SQL string literals, so write paths
   inside SQL with forward slashes, ``file('C:/data/x.parquet')``, or double the backslashes,
   ``file('C:\\data\\x.parquet')``. In Python, ``path.replace("\\", "/")`` converts a path.
-- **Network-backed storage and services** are not available: S3, Azure Blob Storage, GCS,
-  HDFS, Kafka, PostgreSQL and similar. The MySQL and MongoDB integrations are available.
+- **HDFS, Kafka, PostgreSQL** and similar network services are not available. S3, GCS, Azure
+  Blob Storage, MySQL and MongoDB are.
 - **Delta Lake and WebAssembly UDFs** are not available. They need Rust components that are
   not built for Windows.
 - **Executable UDFs** are not available, because running external commands is not implemented
@@ -120,7 +122,6 @@ version or later is on PyPI:
 - **Atomic table exchange** (``RENAME EXCHANGE``) is not available. ``EXCHANGE TABLES``,
   ``CREATE OR REPLACE TABLE`` of a table that already exists, refreshable materialized views
   without ``APPEND``, and ADBC ingest with ``mode="replace"`` fail with ``NOT_IMPLEMENTED``.
-- **DataLakeCatalog** cannot yet read tables whose location is a local Windows path.
 - **libchdb** (``libchdb.dll``), the C library, and the language bindings built on it are not
   built for Windows. Only the Python module is.
 - **Crashes** print no stack trace.

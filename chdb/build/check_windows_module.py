@@ -21,6 +21,7 @@ SYSTEM_DLLS = {
     "oleaut32.dll", "userenv.dll", "dbghelp.dll", "psapi.dll", "bcrypt.dll", "user32.dll",
     "ntdll.dll", "crypt32.dll", "secur32.dll", "shlwapi.dll", "version.dll", "dnsapi.dll",
     "ucrtbase.dll", "kernelbase.dll", "rpcrt4.dll", "mswsock.dll", "gdi32.dll",
+    "ncrypt.dll", "webservices.dll",  # the AWS SDK's crypto, Azure's XML parsing
 }
 
 

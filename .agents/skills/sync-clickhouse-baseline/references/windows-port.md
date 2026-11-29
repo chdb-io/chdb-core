@@ -59,8 +59,12 @@ Its changes reach main through a daily sync. In that sync:
 - `src/Client/ClientBase.cpp`: the stdin probe without `O_NONBLOCK`.
 - `base/base/time.h`: `gmtime_r`.
 - `src/Interpreters/Context.cpp`: UTF-8 paths for user-defined SQL objects.
+- `src/Databases/DataLake/ICatalog.cpp`: `tryGetLocalDrivePath`, for `file:C:/...` table
+  locations.
 
 ## Fixes to offer upstream
 
 The 8-byte row count in skip-index and text-index marks, Poco `Glob` from the
-wildcard-free prefix (8.3 names), time zone names with `/`, and `gmtime_r`.
+wildcard-free prefix (8.3 names), time zone names with `/`, `gmtime_r`, and the S3 and Azure
+Windows build (`contrib/aws-cmake`, `contrib/azure-cmake`, the S3 and Azure code's key joins),
+which the PR leaves off.

@@ -182,13 +182,10 @@ Some features are not available on Windows and fail with ``NOT_IMPLEMENTED``, fo
 - **Refreshable materialized views**: only ``APPEND`` refreshable materialized views work on
   Windows.
 
-Features that are not built for Windows, such as S3, Azure Blob Storage, GCS, HDFS, Kafka,
-PostgreSQL, Delta Lake and WebAssembly UDFs, fail with an error such as an unknown table
-function or table engine. They are not available on Windows; see :ref:`windows-support`. The
-MySQL and MongoDB integrations are available.
-
-DataLakeCatalog cannot yet read tables whose location is a local Windows path. To read an
-Iceberg table on local files, use ``icebergLocal()``.
+Features that are not built for Windows, such as HDFS, Kafka, PostgreSQL, Delta Lake and
+WebAssembly UDFs, fail with an error such as an unknown table function or table engine. They are
+not available on Windows; see :ref:`windows-support`. S3, GCS, Azure Blob Storage, MySQL and
+MongoDB are available.
 
 Query Execution Issues
 ----------------------
