@@ -11,11 +11,11 @@
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupSourceAccess.h>
 #include <Common/NamedCollections/NamedCollections.h>
+#include <Common/ObjectStorageKey.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
-#include <filesystem>
 
 namespace DB::S3AuthSetting
 {
@@ -111,14 +111,14 @@ namespace
         {
             location.uri = location.collection->get<String>("url");
             if (location.collection->has("filename"))
-                location.uri = std::filesystem::path(location.uri) / location.collection->get<String>("filename");
+                location.uri = appendObjectStorageKeySegment(location.uri, location.collection->get<String>("filename"));
 
             if (args.size() > 1)
                 throw Exception(
                     ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                     "Backup S3 requires 1 or 2 arguments: named_collection, [filename]");
             if (args.size() == 1)
-                location.uri = std::filesystem::path(location.uri) / args[0].safeGet<String>();
+                location.uri = appendObjectStorageKeySegment(location.uri, args[0].safeGet<String>());
         }
         else
         {
@@ -390,7 +390,7 @@ void registerBackupEngineS3(BackupFactory & factory)
 
             auto snapshot_reader_creator = [&](const String & s3_uri_, const String & s3_bucket_)
             {
-                String full_uri = std::filesystem::path(s3_uri_) / s3_bucket_;
+                String full_uri = appendObjectStorageKeySegment(s3_uri_, s3_bucket_);
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.
                 uri_for_lightweight.key = "";

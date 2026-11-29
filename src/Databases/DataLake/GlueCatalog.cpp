@@ -23,8 +23,10 @@
 #include <aws/core/client/DefaultRetryStrategy.h>
 #include <aws/core/http/HttpResponse.h>
 
+#include <base/pathToString.h>
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -688,7 +690,7 @@ std::optional<std::string> GlueCatalog::getDefaultTableLocation(
     if (location_uri.empty())
         return std::nullopt;
 
-    return std::string(std::filesystem::path(location_uri) / table_name);
+    return DB::appendObjectStorageKeySegment(String(location_uri), table_name);
 }
 
 namespace
@@ -699,7 +701,7 @@ constexpr size_t MAX_UPDATE_TABLE_ATTEMPTS = 5;
 /// Remove `metadata/vN.metadata.json` from the S3 path to get the table location.
 String tableLocationFromMetadataPath(const String & metadata_path)
 {
-    return fs::path(metadata_path).parent_path().parent_path().string();
+    return pathToGenericString(pathFromString(metadata_path).parent_path().parent_path());
 }
 
 /// Glue limits `Column.Comment` to 255 characters (counted in UTF-16 code units) and allows no control characters
