@@ -74,7 +74,29 @@ def _make_table(root: Path) -> dict:
     }
 
 
-def _handler(table: dict):
+def _respell_drive(location: str, prefix: str) -> str:
+    # A Windows location as _warehouse_uri spells it, file:C:/..., spelled prefix + C:/... instead.
+    assert location.startswith("file:") and not location.startswith("file:/"), location
+    return prefix + location[len("file:"):]
+
+
+def _catalog_tables(table: dict) -> dict:
+    """The tables the catalog serves, by name: the one PyIceberg wrote and, on Windows, the same table again under
+    the other spellings of a drive location, Hadoop's file:/C:/... and file:///C:/..."""
+    tables = {"items": table}
+    if sys.platform == "win32":
+        for name, prefix in (("items_hadoop", "file:/"), ("items_rfc8089", "file:///")):
+            tables[name] = {
+                **table,
+                "metadata-location": _respell_drive(table["metadata-location"], prefix),
+                "metadata": {**table["metadata"], "location": _respell_drive(table["metadata"]["location"], prefix)},
+            }
+    return tables
+
+
+def _handler(tables: dict):
+    table_prefix = "/v1/namespaces/smoke/tables/"
+
     class CatalogHandler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
             request = urlsplit(self.path)
@@ -85,9 +107,9 @@ def _handler(table: dict):
                 parent = parse_qs(request.query).get("parent")
                 self._send({"namespaces": [] if parent else [["smoke"]]})
             elif path == "/v1/namespaces/smoke/tables":
-                self._send({"identifiers": [{"namespace": ["smoke"], "name": "items"}]})
-            elif path == "/v1/namespaces/smoke/tables/items":
-                self._send(table)
+                self._send({"identifiers": [{"namespace": ["smoke"], "name": name} for name in tables]})
+            elif path.startswith(table_prefix) and path[len(table_prefix):] in tables:
+                self._send(tables[path[len(table_prefix):]])
             else:
                 self._send(
                     {
@@ -115,17 +137,13 @@ def _handler(table: dict):
 
 
 class TestNativeIcebergCatalog(unittest.TestCase):
-    @unittest.skipIf(
-        sys.platform == "win32",
-        "DataLakeCatalog does not parse a Windows table location (file:C:/...) yet",
-    )
     def test_rest_catalog_reads_real_local_iceberg_table(self):
         # chDB restricts local-file access to the process working directory. Keep
         # the Iceberg warehouse below it so this exercises the installed wheel
         # without weakening that sandbox.
         with tempfile.TemporaryDirectory(prefix="chdb-iceberg-", dir=Path.cwd()) as tmp:
-            table = _make_table(Path(tmp))
-            server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(table))
+            catalog_tables = _catalog_tables(_make_table(Path(tmp)))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(catalog_tables))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
 
@@ -142,24 +160,26 @@ class TestNativeIcebergCatalog(unittest.TestCase):
                 )
 
                 tables = str(sess.query("SHOW TABLES FROM lake", "CSV")).strip()
-                self.assertEqual(tables, '"smoke.items"')
+                self.assertEqual(tables, "\n".join(f'"smoke.{name}"' for name in sorted(catalog_tables)))
 
-                aggregate = str(
-                    sess.query(
-                        "SELECT count(), sum(id) FROM lake.`smoke.items`",
-                        "CSV",
-                    )
-                ).strip()
-                self.assertEqual(aggregate, "4,10")
+                for name in catalog_tables:
+                    with self.subTest(table=name):
+                        aggregate = str(
+                            sess.query(
+                                f"SELECT count(), sum(id) FROM lake.`smoke.{name}`",
+                                "CSV",
+                            )
+                        ).strip()
+                        self.assertEqual(aggregate, "4,10")
 
-                filtered = str(
-                    sess.query(
-                        "SELECT id, name FROM lake.`smoke.items` "
-                        "WHERE id >= 3 ORDER BY id",
-                        "CSV",
-                    )
-                ).strip()
-                self.assertEqual(filtered, '3,"three"\n4,"four"')
+                        filtered = str(
+                            sess.query(
+                                f"SELECT id, name FROM lake.`smoke.{name}` "
+                                "WHERE id >= 3 ORDER BY id",
+                                "CSV",
+                            )
+                        ).strip()
+                        self.assertEqual(filtered, '3,"three"\n4,"four"')
             finally:
                 sess.close()
                 server.shutdown()
