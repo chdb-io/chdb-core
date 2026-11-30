@@ -18,8 +18,15 @@ requests.
   `pathFromString`/`pathToGenericString`, `joinZooKeeperPath`,
   `appendObjectStorageKeySegment`, `PlatformFileIO`), and give new upstream code in
   those files the same treatment where the Windows build needs it.
-- When the PR head moves, bring over its fixes for code main has and update
-  `UPSTREAM_WINDOWS_PR`.
+- Take the PR's own resolution where it has one. Fetch its current head (git fetches
+  `refs/pull/112824/head` into the sync's ClickHouse clone without a token) and the
+  master commit it last merged, their merge base. A file the PR changes that carries no
+  chDB change (before the sync it equals the PR's file at the head in
+  `UPSTREAM_WINDOWS_PR`) and that is the same at the sync target as at that master commit
+  is, at the new head, the target's file with the Windows changes: take it, conflicted or
+  not. This also brings the PR's Windows fixes for new master code, which the sync's
+  Linux build cannot catch. Merge the other files by hand, then set `UPSTREAM_WINDOWS_PR`
+  to the new head.
 
 ## When the PR is merged
 

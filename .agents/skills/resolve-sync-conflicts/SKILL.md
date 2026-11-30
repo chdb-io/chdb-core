@@ -34,7 +34,9 @@ As in a monthly upgrade, look it up with Git:
   approval, and the workflow commits.
 - The Windows port: chDB carries ClickHouse PR #112824 ahead of upstream. For its
   files, and for the sync that brings its merge, see
-  `.agents/skills/sync-clickhouse-baseline/references/windows-port.md`.
+  `.agents/skills/sync-clickhouse-baseline/references/windows-port.md`. Taking the PR's
+  version of its files as described there is allowed outside the conflicts too; list
+  those files in the notes.
 
 ## Procedure
 
