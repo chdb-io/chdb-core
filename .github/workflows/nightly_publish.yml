@@ -16,6 +16,7 @@ on:
       - Build & Test Linux arm64
       - Build & Test macOS arm64
       - Build & Test macOS x86_64
+      - Build & Test Windows x86_64
     types: [completed]
     branches: [main]
   workflow_dispatch:

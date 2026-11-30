@@ -7,9 +7,10 @@ name: Build & Test Windows x86_64
 # or a manual run on its tag) also publishes it once its tests on Windows pass:
 # the publish job attaches it to the GitHub release and uploads it to PyPI under
 # the same rules as the other platforms' wheels (.github/scripts/pypi-upload-wanted.sh).
-# Pull requests and pushes to main publish nothing, and main's build of a merged
-# ClickHouse sync is not part of the nightly release, which knows four platforms
-# (.github/nightly/publish.py).
+# Main's build of a merged ClickHouse sync is the nightly: like the other wheel
+# workflows it uploads its wheel to the rolling `nightly` pre-release, which
+# nightly_publish.yml finishes (.github/nightly). Pull requests and other pushes to
+# main publish nothing.
 
 on:
   workflow_dispatch:
@@ -42,18 +43,29 @@ on:
       - '.github/workflows/nightly_api.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # As in the other wheel workflows: a merged ClickHouse sync gets a group of its
+  # own, so that a newer push to main cannot replace its pending build, the nightly.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ contains(github.event.head_commit.message, format(' from {0}/sync/clickhouse-master', github.repository_owner)) && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  nightly_gate:
+    name: Nightly gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read   # which pull request the push merged
+    uses: ./.github/workflows/nightly_gate.yml
+
   build_on_linux:
     name: Cross-build Windows Wheel on Linux
     runs-on: [self-hosted, linux, x64, ubuntu-latest]
+    needs: nightly_gate
     # Unlike the other wheel workflows this one also runs for draft pull
     # requests: while the port is new, a draft is where it is worked on. Like
     # them, it skips releases that are not version tags: the rolling `nightly`
     # pre-release is created once and must not start a build.
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    if: ${{ !cancelled() && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
     timeout-minutes: 600
     steps:
       - name: Install the toolchain
@@ -89,7 +101,7 @@ jobs:
           "$RUNNER_TEMP/bumpvenv/bin/bump-my-version" replace --new-version "$V"
       - name: Set version for main wheel
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        run: python3 .github/scripts/set-main-wheel-version.py
+        run: python3 .github/scripts/set-main-wheel-version.py ${{ needs.nightly_gate.outputs.nightly == 'true' && '--nightly' || '' }}
       - name: Cache the Windows build dependencies
         uses: actions/cache@v6
         with:
@@ -126,13 +138,16 @@ jobs:
 
   test_on_windows:
     name: Test on Windows x86_64
-    needs: build_on_linux
+    needs: [nightly_gate, build_on_linux]
+    # A status function, or the gate that other events skip would skip this job too.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' }}
     runs-on: windows-2025
     # Ten Python and pandas lines one after another, about eight minutes each.
     timeout-minutes: 240
     env:
       # tests/run_all.py prints non-ASCII status marks.
       PYTHONUTF8: '1'
+      NIGHTLY: ${{ needs.nightly_gate.outputs.nightly == 'true' }}
     steps:
       - uses: actions/checkout@v7
       # One interpreter per Python version, none of them on PATH: each step below
@@ -230,6 +245,9 @@ jobs:
             # and 3.11 to 3.14 also run against pandas 2.
             if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$NIGHTLY" == "true" && "$version" != "3.14" ]]; then
+              # The nightly, as on Linux: one pandas line per Python, both on 3.14.
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             else
               PANDAS_CONSTRAINTS=("pandas<3.0" "pandas>=3.0")
             fi
@@ -243,6 +261,9 @@ jobs:
               echo "Installed pandas version:"
               python -c "import pandas; print(pandas.__version__)"
               (cd "$smoke" && python windows_smoke.py)
+              if [ "$NIGHTLY" = true ]; then  # per-test results for the nightly's dashboard
+                export CHDB_JUNIT_DIR="$GITHUB_WORKSPACE/junit/py${version}-${PANDAS_CONSTRAINT//[!0-9A-Za-z.]/_}"
+              fi
               (cd tests && python run_all.py)
               echo "=============================================="
               echo "Tests PASSED on Python $version with $PANDAS_CONSTRAINT"
@@ -272,6 +293,7 @@ jobs:
           python -m pip install 'pyiceberg[sql-sqlite]'
           python tests/integration/native_iceberg_catalog_smoke.py
       - name: Run the notebook test on Python 3.9
+        if: env.NIGHTLY != 'true'
         shell: bash
         env:
           PY: ${{ steps.py39.outputs.python-path }}
@@ -280,6 +302,41 @@ jobs:
           export PATH="$py_dir:$py_dir/Scripts:$PATH"
           python -m pip install nbconvert ipykernel "fastjsonschema<2.22"
           python -m jupyter nbconvert --to notebook --execute tests/test_data_insertion.ipynb --output test_data_insertion_output.ipynb
+      # The nightly's test results, for its dashboard, also when the tests failed.
+      - name: Upload test results
+        if: always() && env.NIGHTLY == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-windows-x86_64
+          path: junit/
+          if-no-files-found: ignore
+
+  # The nightly's wheel, once the tests above have passed it, as the other wheel
+  # workflows upload theirs; nightly_publish.yml finishes the night when every
+  # platform is done.
+  nightly:
+    name: Upload the wheel to the nightly release
+    needs: [nightly_gate, test_on_windows]
+    if: ${{ !cancelled() && needs.nightly_gate.outputs.nightly == 'true' && needs.test_on_windows.result == 'success' && vars.NIGHTLY_PUBLISH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist
+      - name: Upload the wheel to the nightly release
+        run: .github/nightly/upload_wheel.sh dist/chdb_core-*.whl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
 
   # A release's wheel goes out only once the tests above have passed it. Nothing
   # here builds, so a hosted runner does: gh is preinstalled, and twine comes from
@@ -289,8 +346,9 @@ jobs:
     needs: [build_on_linux, test_on_windows]
     # The other wheel workflows' condition for uploading: a build of a version
     # tag, which a published release (or a manual run on its tag) is. Pull
-    # requests and pushes to main never get here.
-    if: startsWith(github.ref, 'refs/tags/v')
+    # requests and pushes to main never get here. The status function keeps the
+    # skipped nightly gate from skipping this job.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.test_on_windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

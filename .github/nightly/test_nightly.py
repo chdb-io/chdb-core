@@ -356,6 +356,8 @@ class Publishing(unittest.TestCase):
         self.assertEqual([publish.wheel_project(n) for n in (self.linux, self.chdb, "chdb.tar.gz")], ["chdb-core", "chdb", ""])
         self.assertEqual(wheels[0]["sha256"], "f" * 64)
         self.assertEqual(publish.wheel_platform(self.old), "linux-aarch64")
+        self.assertEqual(publish.wheel_platform("chdb_core-26.10.0.dev2610151617-cp39-abi3-win_amd64.whl"),
+                         "windows-x86_64")
         self.assertEqual(publish.wheel_version(self.linux), "26.10.0.dev2610151617")
 
     def test_stale(self):
