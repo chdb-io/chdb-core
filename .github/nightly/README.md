@@ -51,7 +51,7 @@ They stay off until their repository variables are set (below).
    `SYNC_PAT`. Its description gives the build and test result, the conflicts and
    what the AI did, the files changed beyond the upstream diff, and the checks. A
    person approves and merges it.
-7. The sync pull request gets the CI any pull request gets: the four wheel
+7. The sync pull request gets the CI any pull request gets: the five wheel
    platforms, the free-threaded wheels and wasm.
 
 While a sync pull request is open, the daily run does nothing, so a review is never
@@ -97,7 +97,7 @@ branches are never merged back into `main`.
 ## Nightly builds
 
 There is no separate nightly build: the nightly is main's build of each merged
-ClickHouse sync pull request, which the four wheel workflows run on that push. The
+ClickHouse sync pull request, which the five wheel workflows run on that push. The
 `Nightly gate` (`nightly_gate.yml`) tells that push apart: its commit is the merge of
 a pull request from this repository's `sync/clickhouse-master` branch, which only
 `daily_sync.yml` pushes. GitHub records that commit as the pull request's merge commit
@@ -118,7 +118,7 @@ the newest release tag (candidates do not count: they never reach PyPI), or, onc
 part so the name survives as a release asset. `N` is the commit's time as yymmddhhmm
 in UTC, e.g. `26.10.0.dev2610151617`. Each run uploads its wheel to the `nightly`
 pre-release itself (`upload_wheel.sh`), creating the release the first time.
-`nightly_publish.yml` waits until all four runs for the commit are done and, unless a
+`nightly_publish.yml` waits until all five runs for the commit are done and, unless a
 newer night is already out (a rerun of an older night's job), then:
 
 - moves the `nightly` tag to the commit and keeps the wheels of the newest 20

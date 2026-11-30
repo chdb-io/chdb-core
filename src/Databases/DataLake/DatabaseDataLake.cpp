@@ -152,10 +152,12 @@ namespace ServerSetting
     extern const ServerSettingsBool s3_load_table_anonymously_if_credentials_restricted;
 }
 
+#if USE_AWS_S3
 namespace S3RequestSetting
 {
     extern const S3RequestSettingsBool use_idempotency_id;
 }
+#endif
 
 namespace ErrorCodes
 {
@@ -886,7 +888,9 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     {
         auto table_endpoint = getStorageEndpointForTable(table_metadata);
         LOG_DEBUG(log, "Table endpoint {}", table_endpoint);
-        if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
+        if (auto drive_path = DataLake::tryGetLocalDrivePath(table_endpoint))
+            table_endpoint = String(*drive_path);
+        else if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
         if (result.args.empty())
             result.args.emplace_back(make_intrusive<ASTLiteral>(table_endpoint));
@@ -2057,7 +2061,9 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     if (table_metadata.isDefaultReadableTable())
     {
         auto table_endpoint = getStorageEndpointForTable(table_metadata);
-        if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
+        if (auto drive_path = DataLake::tryGetLocalDrivePath(table_endpoint))
+            table_endpoint = String(*drive_path);
+        else if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
 
         LOG_DEBUG(log, "Table endpoint {}", table_endpoint);

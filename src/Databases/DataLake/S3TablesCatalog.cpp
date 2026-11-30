@@ -5,6 +5,7 @@
 #include <Databases/DataLake/S3TablesCatalog.h>
 #include <Databases/DataLake/AWSV4Signer.h>
 
+#include <base/pathToString.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/logger_useful.h>
@@ -244,7 +245,7 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
 
     const auto state_snapshot = state.get();
     const std::string endpoint
-        = (base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
+        = pathToGenericString(base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name)
         + "?purgeRequested=true";
 
     Poco::JSON::Object::Ptr request_body = nullptr;
@@ -303,7 +304,7 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url(pathToGenericString(base_url / endpoint), /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 

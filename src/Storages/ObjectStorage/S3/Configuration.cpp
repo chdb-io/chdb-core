@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/ObjectStorageKey.h>
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -25,7 +26,6 @@
 #include <Parsers/IAST.h>
 
 #include <boost/algorithm/string.hpp>
-#include <filesystem>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Storages/IPartitionStrategy.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -139,7 +139,7 @@ String StorageS3Configuration::getDataSourceDescription() const
 
 String StorageS3Configuration::getDataSourceDescriptionForNamespace(const String & object_namespace) const
 {
-    return std::filesystem::path(url.uri.getHost() + std::to_string(url.uri.getPort())) / object_namespace;
+    return appendObjectStorageKeySegment(url.uri.getHost() + std::to_string(url.uri.getPort()), object_namespace);
 }
 
 std::string StorageS3Configuration::getPathInArchive() const
@@ -237,7 +237,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     auto filename = collection.getOrDefault<String>("filename", "");
     if (!filename.empty())
         url = S3::URI(
-            (std::filesystem::path(collection_url) / filename).string(),
+            appendObjectStorageKeySegment(collection_url, filename),
             settings[Setting::allow_archive_path_syntax],
             /*keep_presigned_query_parameters*/ !settings[Setting::compatibility_s3_presigned_url_query_in_path],
             /*uri_style*/ settings[Setting::s3_uri_style]);
@@ -449,12 +449,8 @@ void S3StorageParsedArguments::fromDisk(const DiskPtr & disk, ASTs & args, Conte
     *s3_settings = s3_object_storage.getS3Settings();
 
     ParseFromDiskResult parsing_result = parseFromDisk(args, with_structure, context, disk->getPath());
-    {
-        String path(s3_object_storage.getURI().uri_str);
-        fs::path root = path;
-        fs::path suffix = parsing_result.path_suffix;
-        url = S3::URI(String(root / suffix));
-    }
+    /// A URL and a key suffix, not filesystem paths: join them in string space, so the separator stays `/` on Windows.
+    url = S3::URI(appendObjectStorageKeySegment(String(s3_object_storage.getURI().uri_str), parsing_result.path_suffix));
     if (parsing_result.format.has_value())
         format = *parsing_result.format;
     if (parsing_result.compression_method.has_value())
@@ -1240,14 +1236,13 @@ void StorageS3Configuration::fromDisk(const String & disk_name, ASTs & args, Con
     S3StorageParsedArguments parsed_arguments;
     auto disk = context->getDisk(disk_name);
     parsed_arguments.fromDisk(disk, args, context, with_structure);
-    fs::path suffix = parsed_arguments.path_suffix;
+    String suffix = parsed_arguments.path_suffix;
     initializeFromParsedArguments(std::move(parsed_arguments));
     if (auto object_storage_disk = std::static_pointer_cast<DiskObjectStorage>(disk); object_storage_disk)
     {
-        String path = object_storage_disk->getObjectStorage()->getCommonKeyPrefix();
-        fs::path root = path;
-        setPathForRead(String(root / suffix));
-        setPaths({String(root / suffix)});
+        String path = appendObjectStorageKeySegment(object_storage_disk->getObjectStorage()->getCommonKeyPrefix(), suffix);
+        setPathForRead(path);
+        setPaths({path});
     }
 }
 

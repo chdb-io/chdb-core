@@ -1,6 +1,6 @@
 set(ENABLE_AWS_S3_DEFAULT OFF)
 
-if(ENABLE_LIBRARIES AND (OS_LINUX OR OS_DARWIN) AND TARGET OpenSSL::Crypto)
+if(ENABLE_LIBRARIES AND (OS_LINUX OR OS_DARWIN OR OS_WINDOWS) AND TARGET OpenSSL::Crypto)
     set(ENABLE_AWS_S3_DEFAULT ON)
 endif()
 
@@ -9,7 +9,7 @@ option(ENABLE_AWS_S3 "Enable AWS S3" ${ENABLE_AWS_S3_DEFAULT})
 if(ENABLE_AWS_S3)
     if(NOT TARGET OpenSSL::Crypto)
         message (${RECONFIGURE_MESSAGE_LEVEL} "Can't use AWS SDK without OpenSSL")
-    elseif(NOT (OS_LINUX OR OS_DARWIN))
+    elseif(NOT (OS_LINUX OR OS_DARWIN OR OS_WINDOWS))
         message (${RECONFIGURE_MESSAGE_LEVEL} "Can't use AWS SDK with platform ${CMAKE_SYSTEM_NAME}")
     endif()
 endif()
@@ -48,6 +48,11 @@ if (OS_LINUX)
     list(APPEND AWS_PRIVATE_COMPILE_DEFS "-DAWS_ENABLE_EPOLL")
 elseif (OS_DARWIN)
     list(APPEND AWS_PRIVATE_COMPILE_DEFS "-DAWS_ENABLE_KQUEUE")
+elseif (OS_WINDOWS)
+    # What upstream aws-c-common and aws-c-io set for WIN32. AWS SDK initialisation creates an
+    # aws-c-io event loop even though ClickHouse does the HTTP itself, so the IOCP one is built.
+    list(APPEND AWS_PRIVATE_COMPILE_DEFS "-DAWS_ENABLE_IO_COMPLETION_PORTS" "-DWINDOWS_KERNEL_LIB=kernel32" "-DPSAPI_VERSION=1")
+    set(AWS_HAVE_WINAPI_DESKTOP 1)
 endif()
 
 set(ENABLE_OPENSSL_ENCRYPTION ON)
@@ -97,8 +102,6 @@ file(GLOB AWS_SDK_CORE_SRC
     "${AWS_SDK_CORE_DIR}/source/internal/*.cpp"
     "${AWS_SDK_CORE_DIR}/source/monitoring/*.cpp"
     "${AWS_SDK_CORE_DIR}/source/net/*.cpp"
-    "${AWS_SDK_CORE_DIR}/source/net/linux-shared/*.cpp"
-    "${AWS_SDK_CORE_DIR}/source/platform/linux-shared/*.cpp"
     "${AWS_SDK_CORE_DIR}/source/smithy/client/*.cpp"
     "${AWS_SDK_CORE_DIR}/source/smithy/client/schema/*.cpp"
     "${AWS_SDK_CORE_DIR}/source/smithy/identity/*.cpp"
@@ -126,6 +129,11 @@ file(GLOB AWS_SDK_CORE_SRC
 if(OS_LINUX OR OS_DARWIN)
     file(GLOB AWS_SDK_CORE_NET_SRC "${AWS_SDK_CORE_DIR}/source/net/linux-shared/*.cpp")
     file(GLOB AWS_SDK_CORE_PLATFORM_SRC "${AWS_SDK_CORE_DIR}/source/platform/linux-shared/*.cpp")
+elseif(OS_WINDOWS)
+    file(GLOB AWS_SDK_CORE_NET_SRC "${AWS_SDK_CORE_DIR}/source/net/windows/*.cpp")
+    file(GLOB AWS_SDK_CORE_PLATFORM_SRC "${AWS_SDK_CORE_DIR}/source/platform/windows/*.cpp")
+    # The SDK's Windows sources spell headers the way MSVC's case-insensitive file systems accept.
+    list(APPEND AWS_PRIVATE_INCLUDES "${ClickHouse_SOURCE_DIR}/contrib/aws-cmake/windows")
 else()
     file(GLOB AWS_SDK_CORE_NET_SRC "${AWS_SDK_CORE_DIR}/source/net/*.cpp")
     set(AWS_SDK_CORE_PLATFORM_SRC)
@@ -182,7 +190,15 @@ file(GLOB AWS_CAL_SRC
     "${AWS_CAL_DIR}/source/shared/*.c"
 )
 
-if (ENABLE_OPENSSL_ENCRYPTION)
+if (OS_WINDOWS)
+    # BCrypt, upstream's Windows backend: the OpenSSL one loads libcrypto through dlopen.
+    file(GLOB AWS_CAL_SRC
+        "${AWS_CAL_DIR}/source/*.c"
+        "${AWS_CAL_DIR}/source/shared/ed25519_noop.c"
+        "${AWS_CAL_DIR}/source/shared/ref_hkdf.c"
+    )
+    file(GLOB AWS_CAL_OS_SRC "${AWS_CAL_DIR}/source/windows/*.c")
+elseif (ENABLE_OPENSSL_ENCRYPTION)
     if (OS_LINUX)
         file(GLOB AWS_CAL_OS_SRC
             "${AWS_CAL_DIR}/source/unix/*.c"
@@ -212,12 +228,24 @@ list(APPEND AWS_PRIVATE_INCLUDES "${AWS_EVENT_STREAM_DIR}/include/")
 file(GLOB AWS_COMMON_SRC
     "${AWS_COMMON_DIR}/source/*.c"
     "${AWS_COMMON_DIR}/source/external/*.c"
-    "${AWS_COMMON_DIR}/source/posix/*.c"
-    "${AWS_COMMON_DIR}/source/linux/*.c"
     "${AWS_COMMON_DIR}/source/external/libcbor/*.c"
     "${AWS_COMMON_DIR}/source/external/libcbor/cbor/*.c"
     "${AWS_COMMON_DIR}/source/external/libcbor/cbor/internal/*.c"
 )
+
+if (OS_WINDOWS)
+    file(GLOB AWS_COMMON_OS_SRC
+        "${AWS_COMMON_DIR}/source/windows/*.c"
+        "${AWS_COMMON_DIR}/source/platform_fallback_stubs/file_direct_io.c"
+        "${AWS_COMMON_DIR}/source/platform_fallback_stubs/system_info.c"
+    )
+else()
+    file(GLOB AWS_COMMON_OS_SRC
+        "${AWS_COMMON_DIR}/source/posix/*.c"
+        "${AWS_COMMON_DIR}/source/linux/*.c"
+    )
+endif()
+list(APPEND AWS_COMMON_SRC ${AWS_COMMON_OS_SRC})
 
 file(GLOB AWS_COMMON_ARCH_SRC
     "${AWS_COMMON_DIR}/source/arch/generic/*.c"
@@ -308,6 +336,14 @@ elseif (OS_DARWIN)
     file(GLOB AWS_IO_OS_SRC
         "${AWS_IO_DIR}/source/bsd/*.c"
         "${AWS_IO_DIR}/source/posix/*.c"
+    )
+elseif (OS_WINDOWS)
+    # Not the SChannel TLS handler and its certificate store helpers: TLS is BYO_CRYPTO, as below.
+    file(GLOB AWS_IO_OS_SRC
+        "${AWS_IO_DIR}/source/windows/host_resolver.c"
+        "${AWS_IO_DIR}/source/windows/shared_library.c"
+        "${AWS_IO_DIR}/source/windows/winsock_init.c"
+        "${AWS_IO_DIR}/source/windows/iocp/*.c"
     )
 endif()
 
@@ -406,6 +442,8 @@ target_compile_definitions(_aws PRIVATE ${AWS_PRIVATE_COMPILE_DEFS})
 if (OS_DARWIN)
     target_link_libraries(_aws PRIVATE "-framework CoreFoundation")
     target_link_libraries(_aws PRIVATE "-framework Security")
+elseif (OS_WINDOWS)
+    target_link_libraries(_aws PRIVATE bcrypt ncrypt ws2_32 shlwapi psapi userenv version)
 endif()
 
 target_link_libraries(_aws PRIVATE ${AWS_PRIVATE_LIBS})

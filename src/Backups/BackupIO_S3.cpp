@@ -4,6 +4,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Throttler.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -25,10 +26,6 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 
-#include <filesystem>
-
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -309,9 +306,10 @@ private:
             shared_cache);
     }
 
+    /// Joined in string space rather than with `fs::path`, which would append `\` on Windows.
     String getS3BackupObjectKey(const S3::URI & s3_uri, const String & file_name)
     {
-        return fs::path{s3_uri.key} / file_name;
+        return appendObjectStorageKeySegment(s3_uri.key, file_name);
     }
 
     /// Serializes the S3 request settings effectively used by the backup. The HTTP-client-level values
@@ -448,7 +446,7 @@ UInt64 BackupReaderS3::getFileSize(const String & file_name)
 std::unique_ptr<ReadBufferFromFileBase> BackupReaderS3::readFile(const String & file_name)
 {
     return std::make_unique<ReadBufferFromS3>(
-        client, s3_uri.bucket, fs::path(s3_uri.key) / file_name, s3_uri.version_id, s3_settings.request_settings, read_settings);
+        client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, file_name), s3_uri.version_id, s3_settings.request_settings, read_settings);
 }
 
 void BackupReaderS3::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
@@ -485,7 +483,7 @@ void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset
                                 "Blob writing function called with unexpected blob_path.size={} or mode={}",
                                 blob_path.size(), mode);
 
-            const auto src_key = fs::path(s3_uri.key) / path_in_backup;
+            const auto src_key = getS3BackupObjectKey(s3_uri, path_in_backup);
             /// The native copy below issues its requests with the backup client, so `backup_restore_s3_retry_*`
             /// already covers it. `dest_client` is used only by the fallback, which uploads to the destination
             /// with it, so it is cloned with the same settings instead of keeping the ones of the disk.
@@ -609,14 +607,14 @@ bool BackupWriterS3::copyFileFromDiskNatively(
                 return copyS3File(
                     src_client, /* src_bucket */ blob_path[1], /* src_key */ blob_path[0], length,
                     /* dest_s3_client */ client, /* dest_bucket */ s3_uri.bucket,
-                    /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+                    /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
                     s3_settings.request_settings, read_settings, blob_storage_log, runner, {});
             else
                 return copyS3FileRange(
                     src_client, /* src_bucket */ blob_path[1], /* src_key */ blob_path[0], start_pos, length,
                     /* src_object_size= */ source_size,
                     /* dest_s3_client */ client, /* dest_bucket */ s3_uri.bucket,
-                    /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+                    /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
                     s3_settings.request_settings, read_settings, blob_storage_log, runner, {});
         }
     }
@@ -671,7 +669,7 @@ bool BackupWriterS3::copyFileFromBlobPath(
             length,
             /* dest_s3_client */ client,
             /* dest_bucket */ s3_uri.bucket,
-            /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+            /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
             s3_settings.request_settings,
             read_settings,
             blob_storage_log,
@@ -687,7 +685,7 @@ bool BackupWriterS3::copyFileFromBlobPath(
             src_object_size,
             /* dest_s3_client */ client,
             /* dest_bucket */ s3_uri.bucket,
-            /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+            /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
             s3_settings.request_settings,
             read_settings,
             blob_storage_log,
@@ -699,7 +697,7 @@ void BackupWriterS3::copyFile(const String & destination, const String & source,
 {
     LOG_TRACE(log, "Copying file inside backup from {} to {}", source, destination);
 
-    const auto source_key = fs::path(s3_uri.key) / source;
+    const auto source_key = getS3BackupObjectKey(s3_uri, source);
     copyS3File(
         client,
         /* src_bucket */ s3_uri.bucket,
@@ -707,7 +705,7 @@ void BackupWriterS3::copyFile(const String & destination, const String & source,
         size,
         /* dest_s3_client= */ client,
         /* dest_bucket= */ s3_uri.bucket,
-        /* dest_key= */ fs::path(s3_uri.key) / destination,
+        /* dest_key= */ getS3BackupObjectKey(s3_uri, destination),
         s3_settings.request_settings,
         read_settings,
         blob_storage_log,
@@ -722,7 +720,7 @@ void BackupWriterS3::copyFile(const String & destination, const String & source,
 
 void BackupWriterS3::copyDataToFile(const String & path_in_backup, const CreateReadBufferFunction & create_read_buffer, UInt64 start_pos, UInt64 length)
 {
-    copyDataToS3File(create_read_buffer, start_pos, length, client, s3_uri.bucket, fs::path(s3_uri.key) / path_in_backup,
+    copyDataToS3File(create_read_buffer, start_pos, length, client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, path_in_backup),
                      s3_settings.request_settings, blob_storage_log,
                      threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_WRITER));
 }
@@ -747,7 +745,7 @@ UInt64 BackupWriterS3::getFileSize(const String & file_name)
 std::unique_ptr<ReadBuffer> BackupWriterS3::readFile(const String & file_name, size_t expected_file_size)
 {
     return std::make_unique<ReadBufferFromS3>(
-            client, s3_uri.bucket, fs::path(s3_uri.key) / file_name, s3_uri.version_id, s3_settings.request_settings, read_settings,
+            client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, file_name), s3_uri.version_id, s3_settings.request_settings, read_settings,
             false, 0, 0, false, expected_file_size);
 }
 
@@ -756,7 +754,7 @@ std::unique_ptr<WriteBuffer> BackupWriterS3::writeFile(const String & file_name)
     return std::make_unique<WriteBufferFromS3>(
         client,
         s3_uri.bucket,
-        fs::path(s3_uri.key) / file_name,
+        getS3BackupObjectKey(s3_uri, file_name),
         DBMS_DEFAULT_BUFFER_SIZE,
         s3_settings.request_settings,
         blob_storage_log,
@@ -772,7 +770,7 @@ std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileIfNotExists(const String &
     return std::make_unique<WriteBufferFromS3>(
         client,
         s3_uri.bucket,
-        fs::path(s3_uri.key) / file_name,
+        getS3BackupObjectKey(s3_uri, file_name),
         DBMS_DEFAULT_BUFFER_SIZE,
         s3_settings.request_settings,
         blob_storage_log,
@@ -783,7 +781,7 @@ std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileIfNotExists(const String &
 
 void BackupWriterS3::removeFile(const String & file_name)
 {
-    deleteFileFromS3(client, s3_uri.bucket, fs::path(s3_uri.key) / file_name, /* if_exists = */ true,
+    deleteFileFromS3(client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, file_name), /* if_exists = */ true,
                      blob_storage_log);
 }
 
@@ -792,7 +790,7 @@ void BackupWriterS3::removeFiles(const Strings & file_names)
     Strings keys;
     keys.reserve(file_names.size());
     for (const String & file_name : file_names)
-        keys.push_back(fs::path(s3_uri.key) / file_name);
+        keys.push_back(getS3BackupObjectKey(s3_uri, file_name));
 
     /// One call of DeleteObjects() cannot remove more than 1000 keys.
     size_t batch_size = 1000;

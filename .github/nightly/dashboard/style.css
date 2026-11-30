@@ -13,6 +13,7 @@
   --series-2: #eb6834;
   --series-3: #1baf7a;
   --series-4: #eda100;
+  --series-5: #8a5cd1;
   --good: #0ca30c;
   --warning: #fab219;
   --critical: #d03b3b;
@@ -33,6 +34,7 @@
     --series-2: #d95926;
     --series-3: #199e70;
     --series-4: #c98500;
+    --series-5: #9d74de;
     --link: #6da7ec;
   }
 }
@@ -50,6 +52,7 @@
   --series-2: #d95926;
   --series-3: #199e70;
   --series-4: #c98500;
+  --series-5: #9d74de;
   --link: #6da7ec;
 }
 
@@ -115,6 +118,7 @@ a.status:hover .label { text-decoration: underline; }
 .line-key { display: inline-block; width: 16px; height: 2px; border-radius: 1px; }
 .s1 { background: var(--series-1); } .s2 { background: var(--series-2); }
 .s3 { background: var(--series-3); } .s4 { background: var(--series-4); }
+.s5 { background: var(--series-5); }
 .chart { position: relative; }
 .chart:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .chart svg { display: block; width: 100%; height: 240px; overflow: visible; }
