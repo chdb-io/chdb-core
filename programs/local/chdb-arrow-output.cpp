@@ -237,7 +237,25 @@ chdb_result * runMaterializedArrowQuery(
 
     auto * chunk_result = static_cast<CHDB::ChunkQueryResult *>(query_result.get());
     if (!chunk_result->header)
-        return makeErrorResult(CHDB::kErrorMissingResultHeader);
+    {
+        /// A statement without a result set (DDL, INSERT, SET) succeeded: an empty
+        /// stream with no columns, like the empty buffer of the text formats.
+        auto reader = arrow::RecordBatchReader::Make({}, arrow::schema(arrow::FieldVector{}));
+        if (!reader.ok())
+            return makeErrorResult(reader.status().ToString());
+        auto status = arrow::ExportRecordBatchReader(reader.ValueUnsafe(), out_stream);
+        if (!status.ok())
+            return makeErrorResult(status.ToString());
+        return reinterpret_cast<chdb_result *>(new CHDB::MaterializedQueryResult(
+            CHDB::ResultBuffer(),
+            chunk_result->elapsed,
+            chunk_result->rows_read,
+            chunk_result->bytes_read,
+            chunk_result->storage_rows_read,
+            chunk_result->storage_bytes_read,
+            chunk_result->rows_written,
+            chunk_result->bytes_written));
+    }
 
     const auto & header_columns = chunk_result->header->getColumnsWithTypeAndName();
 
