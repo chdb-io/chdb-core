@@ -743,6 +743,14 @@ bool KeeperTCPHandler::isHandShake(int32_t handshake_length)
 
 bool KeeperTCPHandler::tryExecuteFourLetterWordCmd(int32_t command, ReadBuffer & in_)
 {
+    /// chdb_spec: chDB's embedded Keeper never registers four letter word commands, and isKnown() throws when
+    /// nothing is registered.
+    if (!FourLetterCommandFactory::instance().isInitialized())
+    {
+        LOG_WARNING(log, "Four letter word commands are disabled, rejecting {}", IFourLetterCommand::toName(command));
+        return false;
+    }
+
     if (!FourLetterCommandFactory::instance().isKnown(command))
     {
         LOG_WARNING(log, "invalid four letter command {}", IFourLetterCommand::toName(command));
