@@ -354,6 +354,12 @@ func main() {
 		{"SELECT lowerUTF8('ÄÖÜ')", "äöü"},
 		{"SELECT caseFoldUTF8('Straße')", "strasse"},
 	}
+	// libstemmer, which stem needs, is left out of an archive built with CHDB_ENABLE_NLP=0.
+	if os.Getenv("CHDB_ENABLE_NLP") != "0" {
+		registrationChecks = append(registrationChecks,
+			struct{ query, expected string }{"SELECT stem('running', 'english')", "run"},
+		)
+	}
 	fmt.Println("\nFunctions kept by ForceFunctionReferences.cpp:")
 	for _, check := range registrationChecks {
 		result, err := conn.Query(check.query, "TSVRaw")
