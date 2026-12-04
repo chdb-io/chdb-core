@@ -351,13 +351,8 @@ func main() {
 		{"SELECT isPrime(17)", "1"},
 		{"SELECT arraySort(x -> naturalSortKey(x), ['a10', 'a2'])", "['a2','a10']"},
 		{"SELECT length(toString(generateUUIDv7()))", "36"},
-	}
-	// ICU, which these need, is enabled in the Linux static build only.
-	if runtime.GOOS == "linux" {
-		registrationChecks = append(registrationChecks,
-			struct{ query, expected string }{"SELECT lowerUTF8('ÄÖÜ')", "äöü"},
-			struct{ query, expected string }{"SELECT caseFoldUTF8('Straße')", "strasse"},
-		)
+		{"SELECT lowerUTF8('ÄÖÜ')", "äöü"},
+		{"SELECT caseFoldUTF8('Straße')", "strasse"},
 	}
 	fmt.Println("\nFunctions kept by ForceFunctionReferences.cpp:")
 	for _, check := range registrationChecks {
