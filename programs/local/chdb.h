@@ -810,8 +810,9 @@ CHDB_EXPORT const char * chdb_result_error(chdb_result * result);
 
 /**
  * Gets the number of columns in the result set, the same for every output
- * format. With several statements, counts the last result set; for a stream,
- * each fetched result carries it.
+ * format and for chdb_query_arrow. With several statements, counts the last
+ * result set; for a stream, each fetched result carries it, and an Arrow
+ * stream handle carries it after its first chdb_stream_fetch_arrow.
  * @param result The query result handle
  * @return Column count; 0 for DDL, INSERT, a failed query or NULL
  */
@@ -880,8 +881,14 @@ typedef struct chdb_arrow_options
  * @param query Null-terminated SQL query
  * @param out_stream Caller-allocated ArrowArrayStream (struct from arrow/c/abi.h)
  * @param options Knobs controlling type mapping; pass NULL for defaults
- * @return chdb_result with elapsed/rows_read/bytes_read/storage_* metrics or
- *         an error (buffer/length are NULL/0 — the data is in out_stream)
+ * The returned chdb_result also reports the result columns through
+ * chdb_result_column_*. Their ClickHouse types tell what the Arrow types
+ * cannot, such as a DateTime column (exported as uint32) or an Enum8 column
+ * (exported as int8).
+ *
+ * @return chdb_result with elapsed/rows_read/bytes_read/storage_* metrics and
+ *         the result columns, or an error (buffer/length are NULL/0 — the data
+ *         is in out_stream)
  */
 CHDB_EXPORT chdb_result * chdb_query_arrow(
     chdb_connection conn, const char * query,
@@ -942,7 +949,9 @@ CHDB_EXPORT chdb_result * chdb_stream_query_arrow_with_params_n(
  * stream is exhausted out_batch->get_next() will return a released array
  * on first call. Schema and (if enabled) LowCardinality dictionaries stay
  * stable across all fetches because the converter and cached dictionary
- * values are persisted on the stream handle.
+ * values are persisted on the stream handle. After the first fetch, the
+ * stream handle reports the result columns through chdb_result_column_*,
+ * as chdb_query_arrow's result does.
  *
  * @param conn Active connection
  * @param stream_result Stream handle from chdb_stream_query_arrow{,_n}
