@@ -20,11 +20,8 @@
 #include <Common/config_version.h>
 #include <Common/re2.h>
 
-/// Embedded HTML pages
-constexpr unsigned char resource_keeper_dashboard_html[] =
-{
-#embed "../../programs/keeper/dashboard.html"
-};
+/// chdb_spec: chDB does not carry programs/keeper/dashboard.html, and its embedded Keeper serves no HTTP endpoint.
+constexpr std::string_view resource_keeper_dashboard_html = "The Keeper dashboard is not included in chDB";
 
 namespace DB
 {
@@ -32,7 +29,7 @@ namespace DB
 void KeeperDashboardWebUIRequestHandler::handleRequest(
     HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
-    std::string_view html(reinterpret_cast<const char *>(resource_keeper_dashboard_html), std::size(resource_keeper_dashboard_html));
+    std::string_view html = resource_keeper_dashboard_html;
 
     response.setContentType("text/html; charset=UTF-8");
     if (request.getVersion() == HTTPServerRequest::HTTP_1_1)
