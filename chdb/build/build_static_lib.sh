@@ -16,6 +16,7 @@ python3 ${MY_DIR}/generate_force_references.py --check
 
 HDFS="-DENABLE_HDFS=1 -DENABLE_GSASL_LIBRARY=1 -DENABLE_KRB5=1"
 MYSQL="-DENABLE_MYSQL=1"
+ICU="-DENABLE_ICU=1"
 RUST_FEATURES="-DENABLE_RUST=0"
 JEMALLOC="-DENABLE_JEMALLOC=0"
 LLVM="-DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0"
@@ -26,14 +27,12 @@ if [ "$(uname)" == "Darwin" ]; then
     GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=0"
     UNWIND="-DUSE_UNWIND=0"
     HDFS="-DENABLE_HDFS=0 -DENABLE_GSASL_LIBRARY=0 -DENABLE_KRB5=0"
-    ICU="-DENABLE_ICU=0"
     CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0"
 elif [ "$(uname)" == "Linux" ]; then
     # The Linux toolchain files default to a fully static musl build (USE_MUSL=ON) since
     # ClickHouse 26.11. chDB is loaded into glibc processes, so it keeps the glibc sysroot.
     GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=1 -DUSE_MUSL=0"
     UNWIND="-DUSE_UNWIND=1"
-    ICU="-DENABLE_ICU=1"
     if [ "$(uname -m)" == "x86_64" ]; then
         CPU_FEATURES="-DENABLE_AVX=1 -DENABLE_AVX2=0"
     else
