@@ -1191,6 +1191,246 @@ void test_arrow_insert(chdb_connection conn)
     if (stream.release) stream.release(&stream);
 }
 
+//===--------------------------------------------------------------------===//
+// Scanning a registration more than once
+//===--------------------------------------------------------------------===//
+
+static void test_assert_query_error_contains(chdb_result * result, const char * expected, const char * test_name)
+{
+    const char * error = result ? chdb_result_error(result) : NULL;
+    char message[1024];
+
+    snprintf(message, sizeof(message), "Expected an error containing '%s', got: %s", expected, error ? error : "(no error)");
+    test_assert(error != NULL && strstr(error, expected) != NULL, test_name, message);
+}
+
+static void count_destroy(void * user_data)
+{
+    (*(int *)user_data)++;
+}
+
+static void init_small_stream(struct ArrowArrayStream * stream, size_t total_rows)
+{
+    CustomStreamData * data = (CustomStreamData *)malloc(sizeof(CustomStreamData));
+
+    init_custom_stream_data(data);
+    data->total_rows = total_rows;
+    data->batch_size = 100;
+    stream->get_schema = custom_get_schema;
+    stream->get_next = custom_get_next;
+    stream->get_last_error = custom_get_last_error;
+    stream->release = custom_release;
+    stream->private_data = data;
+}
+
+void test_arrow_array_scan_rescan(chdb_connection conn)
+{
+    struct ArrowSchema schema;
+    struct ArrowArray array;
+    chdb_result * result;
+
+    printf("\n=== Testing repeated scans of chdb_arrow_array_scan ===\n");
+
+    create_schema(&schema);
+    memset(&array, 0, sizeof(array));
+    create_arrow_array(&array, 1000);
+
+    test_assert_chdb_state(
+        chdb_arrow_array_scan(conn, "rescan_array", (chdb_arrow_schema)&schema, (chdb_arrow_array)&array),
+        "Register array");
+
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(rescan_array)", "CSV");
+    test_assert_row_count(result, 1000, "First query");
+    chdb_destroy_query_result(result);
+
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(rescan_array)", "CSV");
+    test_assert_row_count(result, 1000, "Second query reads the array again");
+    chdb_destroy_query_result(result);
+
+    result = chdb_query(conn,
+        "SELECT count() FROM arrowstream(rescan_array) AS a JOIN arrowstream(rescan_array) AS b ON a.id = b.id", "CSV");
+    test_assert_row_count(result, 1000, "Self-join reads the array on both sides");
+    chdb_destroy_query_result(result);
+
+    result = chdb_query(conn,
+        "SELECT (SELECT count() FROM arrowstream(rescan_array)), (SELECT max(id) FROM arrowstream(rescan_array))", "CSV");
+    test_assert_query_result_contains(result, "1000,999", "Two subqueries each read the whole array");
+    chdb_destroy_query_result(result);
+
+    test_assert_chdb_state(chdb_arrow_unregister_table(conn, "rescan_array"), "Unregister array");
+
+    array.release(&array);
+    schema.release(&schema);
+}
+
+void test_arrow_scan_one_scan_at_a_time(chdb_connection conn)
+{
+    char * argv[] = {"clickhouse", "--multiquery"};
+    struct ArrowArrayStream stream;
+    chdb_connection * other_ptr;
+    chdb_result * result;
+    chdb_result * streaming;
+    chdb_result * chunk;
+
+    printf("\n=== Testing that a registered stream serves one scan at a time ===\n");
+
+    init_small_stream(&stream, 1000);
+    test_assert_chdb_state(chdb_arrow_scan(conn, "one_scan_stream", (chdb_arrow_stream)&stream), "Register stream");
+
+    result = chdb_query(conn,
+        "SELECT count() FROM arrowstream(one_scan_stream) AS a JOIN arrowstream(one_scan_stream) AS b ON a.id = b.id", "CSV");
+    test_assert_query_error_contains(result, "is already being read", "Self-join of a stream fails instead of miscounting");
+    chdb_destroy_query_result(result);
+
+    reset_arrow_stream(&stream);
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
+    test_assert_row_count(result, 1000, "The stream still works after the failed query");
+    chdb_destroy_query_result(result);
+
+    reset_arrow_stream(&stream);
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
+    test_assert_row_count(result, 1000, "A rewound stream can be queried again");
+    chdb_destroy_query_result(result);
+
+    /* A second query while a streaming one still reads the stream is refused too. */
+    other_ptr = chdb_connect(sizeof(argv) / sizeof(argv[0]), argv);
+    test_assert(other_ptr && *other_ptr, "Open a second connection", NULL);
+
+    reset_arrow_stream(&stream);
+    streaming = chdb_stream_query(conn, "SELECT id FROM arrowstream(one_scan_stream) SETTINGS max_block_size = 100", "CSV");
+    test_assert_no_error(streaming, "Start a streaming scan");
+    chunk = chdb_stream_fetch_result(conn, streaming);
+    test_assert_no_error(chunk, "Fetch the first chunk");
+    chdb_destroy_query_result(chunk);
+
+    result = chdb_query(*other_ptr, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
+    test_assert_query_error_contains(result, "is already being read", "A concurrent scan of the stream fails");
+    chdb_destroy_query_result(result);
+
+    chdb_stream_cancel_query(conn, streaming);
+    chdb_destroy_query_result(streaming);
+
+    reset_arrow_stream(&stream);
+    result = chdb_query(*other_ptr, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
+    test_assert_row_count(result, 1000, "The stream can be scanned once the streaming query is gone");
+    chdb_destroy_query_result(result);
+
+    chdb_close_conn(other_ptr);
+    test_assert_chdb_state(chdb_arrow_unregister_table(conn, "one_scan_stream"), "Unregister stream");
+    stream.release(&stream);
+}
+
+void test_arrow_register_table(chdb_connection conn)
+{
+    struct ArrowSchema schema;
+    struct ArrowArray batch;
+    chdb_arrow_array batches[3];
+    chdb_arrow_array bad_batches[2];
+    int destroyed = 0;
+    int rejected_destroyed = 0;
+    chdb_result * result;
+    chdb_result * streaming;
+    chdb_result * chunk;
+
+    printf("\n=== Testing chdb_arrow_register_table ===\n");
+
+    create_schema(&schema);
+    memset(&batch, 0, sizeof(batch));
+    create_arrow_array(&batch, 1000);
+    /* chDB only borrows batches, so one array may appear several times. */
+    batches[0] = batches[1] = batches[2] = (chdb_arrow_array)&batch;
+
+    test_assert_chdb_state(
+        chdb_arrow_register_table(conn, "registered_table", (chdb_arrow_schema)&schema, batches, 3, &destroyed, count_destroy),
+        "Register three batches");
+
+    result = chdb_query(conn, "SELECT count(), sum(id) FROM arrowstream(registered_table)", "CSV");
+    test_assert_query_result_contains(result, "3000,1498500", "A query reads every batch");
+    chdb_destroy_query_result(result);
+
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(registered_table)", "CSV");
+    test_assert_row_count(result, 3000, "A second query reads every batch again");
+    chdb_destroy_query_result(result);
+
+    result = chdb_query(conn,
+        "SELECT count() FROM arrowstream(registered_table) AS a JOIN arrowstream(registered_table) AS b ON a.id = b.id",
+        "CSV");
+    test_assert_row_count(result, 9000, "A self-join reads every batch on both sides");
+    chdb_destroy_query_result(result);
+
+    result = chdb_query(conn,
+        "SELECT count(), uniqExact(value) FROM arrowstream(registered_table) SETTINGS max_threads = 3, max_block_size = 100",
+        "CSV");
+    test_assert_query_result_contains(result, "3000,1000", "A parallel scan reads each batch once");
+    chdb_destroy_query_result(result);
+
+    test_assert(
+        chdb_arrow_register_table(conn, "registered_table", (chdb_arrow_schema)&schema, batches, 3, &rejected_destroyed, count_destroy)
+            == CHDBError,
+        "A duplicate name is rejected", NULL);
+
+    /* An unregister during a scan drops the name; destroy waits for the scan. */
+    streaming = chdb_stream_query(conn, "SELECT id FROM arrowstream(registered_table) SETTINGS max_block_size = 100", "CSV");
+    test_assert_no_error(streaming, "Start a streaming scan");
+    chunk = chdb_stream_fetch_result(conn, streaming);
+    test_assert_no_error(chunk, "Fetch the first chunk");
+    chdb_destroy_query_result(chunk);
+
+    test_assert_chdb_state(chdb_arrow_unregister_table(conn, "registered_table"), "Unregister during the scan");
+    test_assert(destroyed == 0, "destroy waits for the running scan", NULL);
+
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(registered_table)", "CSV");
+    test_assert(result && chdb_result_error(result) != NULL, "The unregistered name is gone", NULL);
+    chdb_destroy_query_result(result);
+
+    chdb_stream_cancel_query(conn, streaming);
+    chdb_destroy_query_result(streaming);
+    test_assert(destroyed == 1, "destroy runs once after the scan is done", NULL);
+
+    /* No batches: an empty table with the schema's columns. */
+    destroyed = 0;
+    test_assert_chdb_state(
+        chdb_arrow_register_table(conn, "registered_empty", (chdb_arrow_schema)&schema, NULL, 0, &destroyed, count_destroy),
+        "Register no batches");
+    result = chdb_query(conn, "SELECT count(), countIf(value != '') FROM arrowstream(registered_empty)", "CSV");
+    test_assert_query_result_contains(result, "0,0", "An empty table has the schema's columns and no rows");
+    chdb_destroy_query_result(result);
+    test_assert_chdb_state(chdb_arrow_unregister_table(conn, "registered_empty"), "Unregister the empty table");
+    test_assert(destroyed == 1, "destroy runs at unregister when nothing reads the table", NULL);
+
+    /* Invalid input registers nothing and never calls destroy. */
+    bad_batches[0] = (chdb_arrow_array)&batch;
+    bad_batches[1] = NULL;
+    test_assert(
+        chdb_arrow_register_table(conn, NULL, (chdb_arrow_schema)&schema, batches, 3, &rejected_destroyed, count_destroy)
+            == CHDBError,
+        "A NULL name is rejected", NULL);
+    test_assert(
+        chdb_arrow_register_table(conn, "registered_bad", NULL, batches, 3, &rejected_destroyed, count_destroy) == CHDBError,
+        "A NULL schema is rejected", NULL);
+    test_assert(
+        chdb_arrow_register_table(conn, "registered_bad", (chdb_arrow_schema)&schema, NULL, 3, &rejected_destroyed, count_destroy)
+            == CHDBError,
+        "NULL batches with n_batches > 0 are rejected", NULL);
+    test_assert(
+        chdb_arrow_register_table(conn, "registered_bad", (chdb_arrow_schema)&schema, bad_batches, 2, &rejected_destroyed, count_destroy)
+            == CHDBError,
+        "A NULL batch is rejected", NULL);
+    bad_batches[0] = (chdb_arrow_array)batch.children[0];
+    test_assert(
+        chdb_arrow_register_table(conn, "registered_bad", (chdb_arrow_schema)&schema, bad_batches, 1, &rejected_destroyed, count_destroy)
+            == CHDBError,
+        "A batch with a different column count is rejected", NULL);
+    test_assert(rejected_destroyed == 0, "Rejected registrations never call destroy", NULL);
+
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(registered_bad)", "CSV");
+    test_assert(result && chdb_result_error(result) != NULL, "Nothing was registered by the rejected calls", NULL);
+    chdb_destroy_query_result(result);
+
+    batch.release(&batch);
+    schema.release(&schema);
+}
+
 int main(void)
 {
     char * argv[] = {"clickhouse", "--multiquery"};
@@ -1215,6 +1455,9 @@ int main(void)
     test_arrow_array_scan(conn);
     test_arrow_scan_releases_schema(conn);
     test_arrow_array_scan_failed_registration(conn);
+    test_arrow_array_scan_rescan(conn);
+    test_arrow_scan_one_scan_at_a_time(conn);
+    test_arrow_register_table(conn);
     test_arrow_insert(conn);
 
     /* Clean up */

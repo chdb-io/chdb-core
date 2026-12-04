@@ -810,8 +810,9 @@ CHDB_EXPORT const char * chdb_result_error(chdb_result * result);
 
 /**
  * Gets the number of columns in the result set, the same for every output
- * format. With several statements, counts the last result set; for a stream,
- * each fetched result carries it.
+ * format and for chdb_query_arrow. With several statements, counts the last
+ * result set; for a stream, each fetched result carries it, and an Arrow
+ * stream handle carries it after its first chdb_stream_fetch_arrow.
  * @param result The query result handle
  * @return Column count; 0 for DDL, INSERT, a failed query or NULL
  */
@@ -884,8 +885,14 @@ typedef struct chdb_arrow_options
  * @param query Null-terminated SQL query
  * @param out_stream Caller-allocated ArrowArrayStream (struct from arrow/c/abi.h)
  * @param options Knobs controlling type mapping; pass NULL for defaults
- * @return chdb_result with elapsed/rows_read/bytes_read/storage_* metrics or
- *         an error (buffer/length are NULL/0 — the data is in out_stream)
+ * The returned chdb_result also reports the result columns through
+ * chdb_result_column_*. Their ClickHouse types tell what the Arrow types
+ * cannot, such as a DateTime column (exported as uint32) or an Enum8 column
+ * (exported as int8).
+ *
+ * @return chdb_result with elapsed/rows_read/bytes_read/storage_* metrics and
+ *         the result columns, or an error (buffer/length are NULL/0 — the data
+ *         is in out_stream)
  */
 CHDB_EXPORT chdb_result * chdb_query_arrow(
     chdb_connection conn, const char * query,
@@ -946,7 +953,9 @@ CHDB_EXPORT chdb_result * chdb_stream_query_arrow_with_params_n(
  * stream is exhausted out_batch->get_next() will return a released array
  * on first call. Schema and (if enabled) LowCardinality dictionaries stay
  * stable across all fetches because the converter and cached dictionary
- * values are persisted on the stream handle.
+ * values are persisted on the stream handle. After the first fetch, the
+ * stream handle reports the result columns through chdb_result_column_*,
+ * as chdb_query_arrow's result does.
  *
  * @param conn Active connection
  * @param stream_result Stream handle from chdb_stream_query_arrow{,_n}
@@ -958,7 +967,15 @@ CHDB_EXPORT chdb_state chdb_stream_fetch_arrow(
     chdb_arrow_stream out_batch);
 
 /**
- * Registers an Arrow stream as an arrow stream table function with the given name
+ * Registers an Arrow stream as an arrow stream table function with the given name.
+ * chDB borrows the stream and never releases it; keep it valid until it is
+ * unregistered and no query is reading it.
+ *
+ * A stream only reads forward, so it serves one scan at a time: a query that
+ * names it twice (a self-join, two subqueries), or a second query while another
+ * is still reading it, fails instead of splitting the batches between the two
+ * scans. Between queries the caller may rewind the stream and query it again.
+ * Use chdb_arrow_register_table for in-memory data that is read more than once.
  * @param conn The connection on which to execute the registration
  * @param table_name Name to register for the arrow stream table function
  * @param arrow_stream chdb Arrow stream handle
@@ -969,7 +986,11 @@ CHDB_EXPORT chdb_state chdb_arrow_scan(
     chdb_arrow_stream arrow_stream);
 
 /**
- * Registers an Arrow array as an arrow stream table function with the given name
+ * Registers an Arrow array as an arrow stream table function with the given name.
+ * The same as chdb_arrow_register_table with a single batch and no destroy
+ * callback: it can be read any number of times, and chDB borrows the schema and
+ * array, so keep them valid until they are unregistered and no query is reading
+ * them.
  * @param conn The connection on which to execute the registration
  * @param table_name Name to register for the arrow stream table function
  * @param arrow_schema chdb Arrow schema handle
@@ -981,7 +1002,44 @@ CHDB_EXPORT chdb_state chdb_arrow_array_scan(
     chdb_arrow_schema arrow_schema, chdb_arrow_array arrow_array);
 
 /**
- * Unregisters an arrow stream table function that was previously registered via chdb_arrow_scan
+ * Registers an in-memory Arrow table, held as record batches, as
+ * `arrowstream('table_name')`. Unlike a stream, the table can be read any number
+ * of times: every scan (each query, and each place a query names the table)
+ * reads all batches from the first, and a scan spreads the batches over its
+ * reading threads, so split a large table into several batches.
+ *
+ * chDB borrows the schema, the arrays in batches[0, n_batches) and their
+ * buffers, and never calls their release callbacks; it copies the batches array
+ * itself. Every batch must have the schema's columns. Keep the data valid and
+ * unchanged until chDB calls destroy(user_data): exactly once, after
+ * chdb_arrow_unregister_table has removed the name and every scan that was
+ * reading the table has finished. destroy may run on an engine thread, and it
+ * must not call into chDB. destroy may be NULL. chDB does not call destroy at
+ * process exit for a table that is still registered.
+ *
+ * On failure (invalid connection, NULL or already registered name, NULL or
+ * released schema, a NULL or released batch, a batch whose column count differs
+ * from the schema's, or batches == NULL with n_batches > 0) nothing is
+ * registered and destroy is not called: the inputs stay with the caller.
+ * @param conn The connection on which to execute the registration
+ * @param table_name Name to register for the arrow stream table function
+ * @param arrow_schema chdb Arrow schema handle (a struct schema, one child per column)
+ * @param batches Arrow array handles, one per record batch
+ * @param n_batches Number of batches; 0 registers an empty table
+ * @param user_data Passed to destroy
+ * @param destroy Called once chDB no longer reads the data, or NULL
+ * @return CHDBSuccess on success, CHDBError on failure
+ */
+CHDB_EXPORT chdb_state chdb_arrow_register_table(
+    chdb_connection conn, const char * table_name,
+    chdb_arrow_schema arrow_schema, const chdb_arrow_array * batches, size_t n_batches,
+    void * user_data, void (*destroy)(void * user_data));
+
+/**
+ * Unregisters an arrow stream table function registered with chdb_arrow_scan,
+ * chdb_arrow_array_scan or chdb_arrow_register_table. Queries that are already
+ * reading it keep reading; chdb_arrow_register_table's destroy runs when the
+ * last of them finishes.
  * @param conn The connection on which to execute the unregister operation
  * @param table_name Name of the arrow stream table function to unregister
  * @return CHDBSuccess on success, CHDBError on failure

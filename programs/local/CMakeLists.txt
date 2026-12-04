@@ -40,6 +40,7 @@ else()
         chdb-arrow-output.cpp
         chdb-adbc.cpp
         chdb-udf.cpp
+        ArrowStreamRegistry.cpp
         ArrowStreamSource.cpp
         ArrowUDFConversion.cpp
         CApiScalarUDF.cpp

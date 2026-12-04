@@ -58,6 +58,7 @@
         /* Arrow Integration */
         chdb_arrow_scan;
         chdb_arrow_array_scan;
+        chdb_arrow_register_table;
         chdb_arrow_unregister_table;
         chdb_insert_arrow_array;
         chdb_insert_arrow_stream;

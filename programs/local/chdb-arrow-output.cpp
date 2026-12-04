@@ -92,6 +92,21 @@ chdb_result * makeErrorResult(String message)
     return reinterpret_cast<chdb_result *>(new CHDB::MaterializedQueryResult(std::move(message)));
 }
 
+/// What chdb_result_column_* report, as for the other output formats. The Arrow types alone
+/// cannot tell a DateTime from a UInt32 or an Enum8 from an Int8; the ClickHouse types can.
+void setResultSchema(CHDB::QueryResult & result, const ColumnsWithTypeAndName & header)
+{
+    if (!result.column_names.empty())
+        return;
+    result.column_names.reserve(header.size());
+    result.column_types.reserve(header.size());
+    for (const auto & column : header)
+    {
+        result.column_names.push_back(column.name);
+        result.column_types.push_back(column.type->getName());
+    }
+}
+
 /// Releases for an ArrowArrayStream we synthesize for the one-batch fetch path.
 struct OneBatchPrivate
 {
@@ -317,12 +332,14 @@ chdb_result * runMaterializedArrowQuery(
     if (!status.ok())
         return makeErrorResult(status.ToString());
 
-    return makeMetricsResult(
+    auto * metrics = makeMetricsResult(
         chunk_result->elapsed,
         chunk_result->rows_read,
         chunk_result->bytes_read,
         chunk_result->storage_rows_read,
         chunk_result->storage_bytes_read);
+    setResultSchema(*reinterpret_cast<CHDB::QueryResult *>(metrics), header_columns);
+    return metrics;
 }
 
 } // namespace
@@ -651,6 +668,7 @@ chdb_state chdb_stream_fetch_arrow(
                 std::vector<Chunk> probe;
                 probe.emplace_back(std::move(probe_cols), 0);
                 ensureConverterInitialized(*state, src_header, &probe.front());
+                setResultSchema(*stream, src_header);
             }
             auto priv = std::make_unique<OneBatchPrivate>();
             priv->schema = state->schema;
@@ -660,6 +678,7 @@ chdb_state chdb_stream_fetch_arrow(
 
         const auto & src_header = chunk_iter->header->getColumnsWithTypeAndName();
         ensureConverterInitialized(*state, src_header, &chunk_iter->chunks.front());
+        setResultSchema(*stream, src_header);
 
         /// CHColumnToArrowColumn takes memory-tracked `Chunks`; the collected batch is a std::vector.
         Chunks batch_chunks(
