@@ -13,6 +13,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+extern const int UNKNOWN_IDENTIFIER;
 }
 
 void registerStorageArrowStream(StorageFactory & factory)
@@ -22,10 +23,11 @@ void registerStorageArrowStream(StorageFactory & factory)
         [](const StorageFactory::Arguments & args) -> StoragePtr
         {
             if (args.engine_args.size() != 1)
-                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "ArrowStream engine requires 1 argument: ArrowStreamInfo object");
+                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "ArrowStream engine requires 1 argument: ArrowStream registration");
 
-            CHDB::ArrowStreamRegistry::ArrowStreamInfo stream_info = std::any_cast<CHDB::ArrowStreamRegistry::ArrowStreamInfo>(args.engine_args[0]);
-            return std::make_shared<StorageArrowStream>(args.table_id, stream_info, args.columns, args.getLocalContext());
+            auto registration = std::any_cast<CHDB::ArrowRegistrationPtr>(args.engine_args[0]);
+            return std::make_shared<StorageArrowStream>(
+                args.table_id, std::move(registration), args.table_id.table_name, args.columns, args.getLocalContext());
         },
         SecretArgumentsSpec{},
         {
@@ -36,12 +38,14 @@ void registerStorageArrowStream(StorageFactory & factory)
 
 StorageArrowStream::StorageArrowStream(
     const StorageID & storage_id_,
-    const CHDB::ArrowStreamRegistry::ArrowStreamInfo & stream_info_,
+    CHDB::ArrowRegistrationWeakPtr registration_,
+    String stream_name_,
     const ColumnsDescription & columns_,
     ContextPtr context_)
     : IStorage(storage_id_)
     , WithContext(context_)
-    , stream_info(stream_info_)
+    , registration(std::move(registration_))
+    , stream_name(std::move(stream_name_))
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
@@ -57,7 +61,9 @@ Pipe StorageArrowStream::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    chassert(stream_info.stream);
+    auto registered = registration.lock();
+    if (!registered)
+        throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "ArrowStream '{}' was unregistered", stream_name);
     storage_snapshot->check(column_names);
 
     Block sample_block = prepareSampleBlock(column_names, storage_snapshot);
@@ -67,12 +73,10 @@ Pipe StorageArrowStream::read(
     // to the StoragePython fix (see PR description).
     auto format_settings = getFormatSettings(context_);
 
-    /// Create ArrowArrayStreamWrapper from the registered stream
-    auto arrow_stream_wrapper = std::make_unique<CHDB::ArrowArrayStreamWrapper>(false);
-    arrow_stream_wrapper->arrow_array_stream = *stream_info.stream;
-
+    /// Each read gets its own stream: registered batches are read again from the first, and a
+    /// caller's stream refuses a second scan while this one is open.
     auto arrow_table_reader = std::make_shared<CHDB::ArrowTableReader>(
-        std::move(arrow_stream_wrapper),
+        registered->openScan(stream_name),
         sample_block,
         format_settings,
         num_streams,

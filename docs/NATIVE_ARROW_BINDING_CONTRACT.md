@@ -8,7 +8,7 @@ This contract defines how native language bindings use chDB's Arrow C Data and C
 
 | Capability | Core API | Binding responsibility |
 | --- | --- | --- |
-| A1/A2: query in-memory Arrow tables, batches, and readers | `chdb_arrow_scan`, `chdb_arrow_array_scan`, `arrowstream('name')`, and unregister | Accept the language's Arrow types, return a closable registration handle, and document one-shot reader and cancellation behavior. |
+| A1/A2: query in-memory Arrow tables, batches, and readers | `chdb_arrow_scan`, `chdb_arrow_array_scan`, `chdb_arrow_register_table`, `arrowstream('name')`, and unregister | Accept the language's Arrow types, return a closable registration handle, and document one-shot reader and cancellation behavior. |
 | A3/A4: return typed Arrow results, all at once or in batches | `chdb_query_arrow`, `chdb_stream_query_arrow`, and `chdb_stream_fetch_arrow` | Return native Arrow tables, batches, or readers; support close and cancellation after partial consumption. |
 | A5: bulk insert | Register an Arrow source and run `INSERT ... SELECT ... FROM arrowstream('name')`. | Map columns, run the insert, report errors, and clean up the source. |
 | A6: compatibility and types | Export the functions and type options declared in `chdb.h`. | Check the loaded library; reject unsupported paths or label an IPC fallback explicitly. Preserve existing APIs. |
@@ -16,11 +16,15 @@ This contract defines how native language bindings use chDB's Arrow C Data and C
 
 ## Input ownership
 
-`chdb_arrow_scan` borrows the caller's `ArrowArrayStream`. `chdb_arrow_array_scan` owns the single-batch stream wrapper it creates, but retains pointers to the caller's `ArrowSchema` and `ArrowArray`. The caller still owns those objects and their buffers. Failed registration does not transfer input ownership. For each successful `get_schema` call, core must call `release` exactly once on the returned root schema. Core must also free any wrapper it created if registration fails.
+`chdb_arrow_scan` borrows the caller's `ArrowArrayStream`. A stream only reads forward, so it serves one scan at a time: a query that names it twice, or a second query while another is still reading it, fails instead of splitting the batches between the scans. Between queries the caller may rewind the stream and query it again.
 
-Registration names are process-wide, and a duplicate name is rejected. A binding should generate a unique, opaque name. It must keep the input objects, callbacks, and backing buffers alive until every scan using the registration has finished or cancellation and query cleanup have completed. It may then unregister and release the input. Returning a lazy result reader does not mean the scan has finished. A one-shot reader cannot be assumed to support a second scan. Concurrent calls on the same connection are outside this contract.
+`chdb_arrow_array_scan` and `chdb_arrow_register_table` borrow the caller's `ArrowSchema` and `ArrowArray` batches and never release them. Every scan reads all batches from the first, so the data can be queried any number of times and named more than once in a query, and a scan spreads the batches over its reading threads. `chdb_arrow_array_scan` is the single-batch form without a `destroy` callback.
 
-Unregistering during a scan or releasing a borrowed source early violates these preconditions. Core cannot determine whether a borrowed pointer has already been freed. Bindings must manage this order for their users, including when a registration handle is closed during a read. Direct C API callers must manage it themselves.
+The caller still owns the inputs and their buffers. Failed registration does not transfer input ownership, and `chdb_arrow_register_table` never calls `destroy` for it. For each successful `get_schema` call, core must call `release` exactly once on the returned root schema. Core must also free anything it allocated if registration fails.
+
+Registration names are process-wide, and a duplicate name is rejected. A binding should generate a unique, opaque name. Unregistering drops the name at once; scans that are already reading keep reading. The inputs, callbacks, and backing buffers must stay alive until every scan using the registration has finished or cancellation and query cleanup have completed. Returning a lazy result reader does not mean the scan has finished. For `chdb_arrow_register_table`, core reports that moment: it calls `destroy(user_data)` exactly once, after the name is unregistered and the last scan is done, possibly on an engine thread, and `destroy` must not call into chDB. For the other two the binding must track its scans. Concurrent calls on the same connection are outside this contract.
+
+Releasing a borrowed source before its scans finish violates these preconditions. Core cannot determine whether a borrowed pointer has already been freed. Bindings must manage this order for their users, including when a registration handle is closed during a read. Direct C API callers must manage it themselves.
 
 ## Output ownership
 
