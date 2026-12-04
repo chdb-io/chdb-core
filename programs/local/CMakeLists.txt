@@ -10,6 +10,7 @@ if (OS_WASM)
         ChdbSettingsOverrides.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
         ChdbClient.cpp
@@ -25,6 +26,7 @@ else()
         ChdbSettingsOverrides.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
         ChdbClient.cpp
@@ -66,6 +68,7 @@ if (USE_PYTHON)
         LocalChdb.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
         ChdbClient.cpp

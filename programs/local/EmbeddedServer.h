@@ -1,5 +1,7 @@
 #pragma once
 
+#include "EmbeddedKeeper.h"
+
 #include <Client/ClientApplicationBase.h>
 #include <Client/LocalConnection.h>
 
@@ -102,5 +104,7 @@ private:
     String home_path;
     std::stringstream error_message_oss;
     SharedPtrContextHolder shared_context;
+    /// After the context: it is stopped before the context is destroyed, and before the directory lock is released.
+    std::unique_ptr<EmbeddedKeeper> embedded_keeper;
 };
 } // namespace DB
