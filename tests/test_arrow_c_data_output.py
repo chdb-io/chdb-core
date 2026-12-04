@@ -107,6 +107,8 @@ def _bind(lib):
     lib.chdb_destroy_query_result.restype = None
     lib.chdb_result_error.argtypes = [ctypes.c_void_p]
     lib.chdb_result_error.restype = ctypes.c_char_p
+    lib.chdb_result_rows_written.argtypes = [ctypes.c_void_p]
+    lib.chdb_result_rows_written.restype = ctypes.c_uint64
     lib.chdb_result_column_count.argtypes = [ctypes.c_void_p]
     lib.chdb_result_column_count.restype = ctypes.c_int
     for accessor in (lib.chdb_result_column_name, lib.chdb_result_column_type):
@@ -204,6 +206,45 @@ class TestArrowCDataOutput(unittest.TestCase):
         self.assertEqual(_extension_name(tbl.schema.field("d")), "arrow.json")
         self.assertEqual(_json_value(tbl.column("j")[0]), {"a": 1, "b": [2, 3]})
         self.assertEqual(_json_value(tbl.column("d")[0]), 1)
+
+    def _query_arrow_with_result(self, sql):
+        """Run sql via chdb_query_arrow; return the table and the rows the result says it wrote."""
+        stream = ArrowArrayStream()
+        result = LIBCHDB.chdb_query_arrow(self.conn, sql.encode("utf-8"), ctypes.byref(stream), None)
+        try:
+            err = LIBCHDB.chdb_result_error(result)
+            if err:
+                raise RuntimeError(err.decode())
+            table = pa.RecordBatchReader._import_from_c(ctypes.addressof(stream)).read_all()
+            return table, LIBCHDB.chdb_result_rows_written(result)
+        finally:
+            LIBCHDB.chdb_destroy_query_result(result)
+
+    def test_several_statements_give_the_last_result_set(self):
+        # Each statement's chunks used to pile up under the last header: rows of
+        # the wrong shape, or an out-of-bounds abort when an earlier statement had
+        # fewer columns.
+        tbl = self._query_arrow_table("SELECT 1 AS x; SELECT 'a' AS y, toDate('2024-01-01') AS z")
+        self.assertEqual(tbl.schema.names, ["y", "z"])
+        self.assertEqual(tbl.num_rows, 1)
+        self.assertEqual(tbl.column("y").to_pylist(), ["a"])
+        tbl = self._query_arrow_table("SELECT number AS n FROM numbers(3); SELECT 2 AS m")
+        self.assertEqual(tbl.schema.names, ["m"])
+        self.assertEqual(tbl.column("m").to_pylist(), [2])
+
+    def test_statement_without_result_set_gives_empty_stream(self):
+        # DDL, INSERT and SET used to fail with "Missing result header" after
+        # they had run.
+        tbl, _ = self._query_arrow_with_result("CREATE TABLE arrow_no_result (x UInt8) ENGINE = Memory")
+        self.assertEqual((tbl.num_columns, tbl.num_rows), (0, 0))
+        tbl, written = self._query_arrow_with_result("INSERT INTO arrow_no_result VALUES (1), (2)")
+        self.assertEqual((tbl.num_columns, tbl.num_rows), (0, 0))
+        self.assertEqual(written, 2)
+        tbl, _ = self._query_arrow_with_result("SET max_threads = 2")
+        self.assertEqual(tbl.num_columns, 0)
+        tbl = self._query_arrow_table("SELECT count() AS n FROM arrow_no_result")
+        self.assertEqual(tbl.column("n").to_pylist(), [2])
+        self._query_arrow_table("DROP TABLE arrow_no_result")
 
     def test_datetime_is_uint32(self):
         # The new C ABI matches ClickHouse format="ArrowStream" — DateTime

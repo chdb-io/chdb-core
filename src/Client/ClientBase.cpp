@@ -1079,6 +1079,11 @@ try
             auto creator = getDataFrameFormatCreator();
             if (creator)
             {
+                /// chdb: with several statements, the chunk result is the last result set,
+                /// like result_header; an earlier statement's chunks do not fit this header.
+                /// A streaming query is a single statement whose chunks are taken as they come.
+                if (!streaming_query_context)
+                    collected_chunks.clear();
                 collected_chunks_header = std::make_shared<const Block>(block);
                 output_format = creator(collected_chunks_header, collected_chunks);
                 return;

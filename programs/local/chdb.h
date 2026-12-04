@@ -877,6 +877,10 @@ typedef struct chdb_arrow_options
  * alive by the stream's private_data and are released atomically when the
  * caller invokes out_stream->release(out_stream).
  *
+ * A statement without a result set (DDL, INSERT, SET) gives an empty stream
+ * with no columns. With several statements, the stream holds the last
+ * result set.
+ *
  * @param conn Active connection
  * @param query Null-terminated SQL query
  * @param out_stream Caller-allocated ArrowArrayStream (struct from arrow/c/abi.h)
