@@ -46,6 +46,8 @@ ISOLATED = [
     "test_arrow_c_data_output",
     "test_c_api_query_with_params",
     "test_c_api_stream_insert",
+    # Counts the listening sockets and threads of its process.
+    "test_embedded_keeper",
     "test_signal_handler_api",
     "test_system_logs",
 ]
