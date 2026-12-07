@@ -42,6 +42,24 @@ class TestUnicodeCaseAndStem(unittest.TestCase):
                 else:
                     self.assertEqual(self._value(sql), expected)
 
+    def test_unicode_normalization(self):
+        # NFC and NFD come with ICU's code. NFKC, NFKD and NFKC_Casefold read ICU data files,
+        # which the trimmed ICU data on macOS keeps (contrib/icudata-minimal).
+        cases = [
+            (r"SELECT hex(normalizeUTF8NFC('e\xCC\x81'))", "C3A9"),
+            ("SELECT hex(normalizeUTF8NFD('é'))", "65CC81"),
+            ("SELECT removeDiacriticsUTF8('Crème Brûlée')", "Creme Brulee"),
+            ("SELECT normalizeUTF8NFKC('ﬁ①')", "fi1"),
+            ("SELECT hex(normalizeUTF8NFKD('ﬁé'))", "666965CC81"),
+            ("SELECT normalizeUTF8NFKCCasefold('ＡＢＣ Straße')", "abc strasse"),
+        ]
+        for sql, expected in cases:
+            with self.subTest(sql=sql):
+                if _LITE:
+                    self._expect_lite_missing(sql)
+                else:
+                    self.assertEqual(self._value(sql), expected)
+
     def test_stem(self):
         cases = [
             ("SELECT stem('running', 'english')", "run"),
