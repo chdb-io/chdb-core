@@ -70,6 +70,25 @@
         chdb_stream_query_arrow_with_params_n;
         chdb_stream_fetch_arrow;
 
+        /* Host Columns */
+        chdb_register_table;
+        chdb_unregister_table;
+        chdb_query_columns_n;
+        chdb_query_columns_with_params_n;
+        chdb_result_row_count;
+        chdb_result_chunk_count;
+        chdb_result_column;
+        chdb_column_layout;
+        chdb_column_type;
+        chdb_column_row_count;
+        chdb_column_value_width;
+        chdb_column_values;
+        chdb_column_offsets;
+        chdb_column_null_map;
+        chdb_column_child_count;
+        chdb_column_child;
+        chdb_column_child_name;
+
         /* Scalar User-Defined Functions */
         chdb_create_scalar_function;
         chdb_drop_scalar_function;

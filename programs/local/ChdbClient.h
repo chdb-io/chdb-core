@@ -3,12 +3,15 @@
 #include <Client/ClientBase.h>
 #include <Client/LocalConnection.h>
 #include <Interpreters/Session.h>
+#include <Interpreters/StorageID.h>
+#include <Storages/IStorage_fwd.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Core/Names.h>
 #include "chdb.h"
 #include "QueryResult.h"
 #include "StreamingInsert.h"
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -17,6 +20,7 @@
 namespace DB
 {
 class EmbeddedServer;
+struct TemporaryTableHolder;
 
 /**
  * ChdbClient - Client for executing queries in chDB
@@ -96,6 +100,14 @@ public:
 
     size_t getStorageRowsRead() const;
     size_t getStorageBytesRead() const;
+
+    /// chdb_register_table(): adds a temporary table of this connection's session, made by
+    /// `creator`. Throws, adding nothing, if the session has a temporary table with the name.
+    void addTemporaryTable(const String & name, const std::function<StoragePtr(const StorageID &)> & creator);
+
+    /// chdb_unregister_table(): takes a temporary table that `accept`s out of the session and returns
+    /// it, or returns null. Dropping the holder drops the table, so the caller does it outside the lock.
+    std::shared_ptr<TemporaryTableHolder> takeTemporaryTable(const String & name, const std::function<bool(const IStorage &)> & accept);
 
     /// Binds per-call parameters ({name:Type}) to the queries this thread runs on `client`; returns
     /// the previous binding. Each execute applies them over the connection's own under client_mutex

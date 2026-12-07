@@ -212,8 +212,10 @@ public:
     void setThrottler(const ThrottlerPtr &) override {}
 
     const Progress & getCHDBProgress() const { return chdb_progress; }
-#if USE_PYTHON
+    /// Releases the last query's context, and with it the temporary tables it copied from the
+    /// session, so that a dropped one goes at once. chDB calls it after every buffered query.
     void resetQueryContext();
+#if USE_PYTHON
     Session & getSession() const { return *session; }
 #endif
 

@@ -1084,6 +1084,280 @@ CHDB_EXPORT chdb_result * chdb_insert_arrow_stream(
     const chdb_arrow_insert_options * options);
 
 //===--------------------------------------------------------------------===//
+// Host Columns
+//===--------------------------------------------------------------------===//
+
+// Plain column memory in both directions, without Arrow: chdb_register_table()
+// reads a table whose columns are in the caller's memory, described as they
+// are, and chdb_query_columns_n() keeps a result as ClickHouse columns that
+// chdb_column views expose. docs/HOST_COLUMNS_ABI.md has the design and the
+// mappings for R and Julia.
+
+// How values lie in memory. Append-only: values are never renumbered.
+typedef enum chdb_layout
+{
+    CHDB_LAYOUT_UNSUPPORTED = 0,
+    CHDB_LAYOUT_INT8 = 1,
+    CHDB_LAYOUT_INT16 = 2,
+    CHDB_LAYOUT_INT32 = 3,
+    CHDB_LAYOUT_INT64 = 4,
+    CHDB_LAYOUT_UINT8 = 5,
+    CHDB_LAYOUT_UINT16 = 6,
+    CHDB_LAYOUT_UINT32 = 7,
+    CHDB_LAYOUT_UINT64 = 8,
+    CHDB_LAYOUT_FLOAT32 = 9,
+    CHDB_LAYOUT_FLOAT64 = 10,
+    // One byte per value: 0 is false, anything else true.
+    CHDB_LAYOUT_BOOL8 = 11,
+    // One bit per value, least significant bit first. Input only.
+    CHDB_LAYOUT_BITS = 12,
+    // value_width bytes per value, back to back.
+    CHDB_LAYOUT_FIXED_BYTES = 13,
+    // The bytes of all strings back to back; string i is [offsets[i], offsets[i + 1]).
+    CHDB_LAYOUT_STRING_OFFSETS = 14,
+    // Input only: one pointer and one byte length per string, anywhere in memory.
+    CHDB_LAYOUT_STRING_VIEWS = 15,
+    // Input only: integer codes into a dictionary column.
+    CHDB_LAYOUT_DICTIONARY = 16,
+    // Output only: offsets delimit each row's elements in child 0 (Array, Map).
+    CHDB_LAYOUT_LIST = 17,
+    // Output only: one child per element and no values (Tuple).
+    CHDB_LAYOUT_STRUCT = 18
+} chdb_layout;
+
+// How a host column marks NULLs.
+typedef enum chdb_null_encoding
+{
+    // The column holds no NULLs.
+    CHDB_NULLS_NONE = 0,
+    // nulls: one byte per row, nonzero is NULL. ClickHouse's own null map.
+    CHDB_NULLS_NULL_BYTES = 1,
+    // nulls: one bit per row from bit null_bit_offset, least significant bit
+    // first, 1 is a value and 0 NULL. Arrow's validity bitmap.
+    CHDB_NULLS_VALIDITY_BITS = 2,
+    // An integer value, or a dictionary code, equal to null_sentinel is NULL:
+    // INT32_MIN for R's integer, logical and factor NA, INT64_MIN for
+    // bit64::integer64 NA.
+    CHDB_NULLS_SENTINEL = 3,
+    // A NaN float value is NULL.
+    CHDB_NULLS_NAN = 4,
+    // A NULL string pointer in a STRING_VIEWS column is NULL.
+    CHDB_NULLS_NULL_POINTER = 5
+} chdb_null_encoding;
+
+// What a host column counts, for a date or time type.
+typedef enum chdb_time_unit
+{
+    CHDB_TIME_NONE = 0,
+    CHDB_TIME_DAYS = 1,
+    CHDB_TIME_SECONDS = 2,
+    CHDB_TIME_MILLISECONDS = 3,
+    CHDB_TIME_MICROSECONDS = 4,
+    CHDB_TIME_NANOSECONDS = 5
+} chdb_time_unit;
+
+// One column of a table in the caller's memory, for chdb_register_table().
+// Versioned by size: set struct_size to sizeof the struct you compiled
+// against. Fields a newer engine adds after it read as zero.
+//
+// type names the ClickHouse type the column gets. NULL picks the layout's
+// own: Int8 ... UInt64, Float32 and Float64 for the numbers, Bool for BOOL8
+// and BITS, FixedString(value_width) for FIXED_BYTES, String for strings and
+// LowCardinality(String) for DICTIONARY, made Nullable when the column has a
+// null encoding. A type given with a null encoding must be Nullable too.
+//
+// Values convert to type as CAST does, except that a value which does not fit
+// is an error rather than a wrapped value, with three exceptions:
+// - A date or time type (Date, Date32, DateTime, DateTime64, Time, Time64)
+//   needs a time_unit, and takes numbers: a value counts time_units since
+//   epoch_offset, which is 1970-01-01 00:00:00 UTC. A float value rounds to
+//   the nearest unit of the type, and down to the day for Date and Date32; an
+//   integer in a finer unit than the type's rounds down. The time zone comes
+//   from the type, e.g. DateTime64(6, 'Asia/Shanghai').
+// - Bool takes any number: 0 is false, anything else true.
+// - DICTIONARY: code c is dictionary entry c - code_base; a code outside the
+//   dictionary is an error. The column then converts from String.
+//
+// chDB never interprets a value under a NULL: it may hold any bits, also a
+// dangling pointer in a STRING_VIEWS column. Strings are bytes; ClickHouse
+// functions expect UTF-8.
+typedef struct chdb_column_source
+{
+    size_t struct_size;            // sizeof(chdb_column_source)
+    const char * name;             // UTF-8, NUL-terminated, unique in the table
+    const char * type;             // ClickHouse type name, or NULL for the layout's own
+    const void * values;           // row_count values in layout; codes for DICTIONARY; const char * [row_count] for STRING_VIEWS
+    const int64_t * offsets;       // STRING_OFFSETS: row_count + 1 non-decreasing byte offsets into values
+    const int64_t * lengths;       // STRING_VIEWS: row_count byte lengths
+    const uint8_t * nulls;         // NULL_BYTES and VALIDITY_BITS
+    const struct chdb_column_source * dictionary; // DICTIONARY: the entries, a string column without NULLs
+    int64_t null_bit_offset;       // VALIDITY_BITS: the bit that holds row 0
+    int64_t null_sentinel;         // SENTINEL
+    int64_t epoch_offset;          // the value, in time_unit, of 1970-01-01 00:00:00 UTC
+    int64_t code_base;             // DICTIONARY: the code of the dictionary's first entry
+    uint64_t dictionary_size;      // DICTIONARY: entries in the dictionary
+    uint32_t layout;               // chdb_layout
+    uint32_t value_width;          // FIXED_BYTES: bytes per value
+    uint32_t null_encoding;        // chdb_null_encoding
+    uint32_t time_unit;            // chdb_time_unit; required for a date or time type
+    uint32_t code_layout;          // DICTIONARY: the layout of the codes, INT8 to UINT64
+    uint32_t reserved;             // 0
+} chdb_column_source;
+
+/**
+ * Registers a table whose columns are in the caller's memory, so that SQL on
+ * this connection reads it by name, like a temporary table:
+ * SELECT ... FROM table_name. Other connections do not see it. The table
+ * can be read any number of times, also several times in one query; a scan
+ * reads ranges of rows on several threads, and only the columns the query
+ * uses. Like a temporary table, it hides a table of the current database with
+ * the same name from unqualified references, and rows come back in no
+ * particular order without ORDER BY.
+ *
+ * Every column has row_count rows. chDB checks the descriptors here and fails
+ * with a message naming the column: a layout that does not suit the type, a
+ * null encoding that does not suit the layout, a missing pointer, values not
+ * aligned for their layout, and so on. What it cannot check without reading
+ * every row fails the query reading it: decreasing offsets, a dictionary code
+ * out of range, a date out of its type's range.
+ *
+ * Ownership: chDB borrows every buffer the descriptors point to and never
+ * writes or frees them. Keep them valid and unchanged until chDB calls
+ * destroy(user_data): exactly once, after the table is gone and every scan
+ * that was reading it has finished. The table goes with
+ * chdb_unregister_table(), DROP TABLE, or the connection closing. destroy may
+ * run on an engine thread and must not call into chDB. It may be NULL when the
+ * caller knows by other means that no query reads the table anymore, e.g.
+ * after unregistering it between queries it runs one at a time. chDB does not
+ * call destroy at process exit for a table still registered. The descriptors,
+ * the name and the type strings are only read during the call.
+ *
+ * On failure nothing is registered and destroy is not called.
+ *
+ * @param conn Active connection
+ * @param table_name Name to register; it must not name a temporary table of
+ *                   the connection
+ * @param columns column_count pointers to column descriptors
+ * @param column_count Number of columns; at least 1
+ * @param row_count Rows of every column; 0 registers an empty table
+ * @param user_data Passed to destroy
+ * @param destroy Called once chDB no longer reads the columns, or NULL
+ * @return chdb_result carrying only an error, if any; destroy it with
+ *         chdb_destroy_query_result()
+ */
+CHDB_EXPORT chdb_result * chdb_register_table(
+    chdb_connection conn, const char * table_name,
+    const chdb_column_source * const * columns, size_t column_count,
+    uint64_t row_count,
+    void * user_data, void (*destroy)(void * user_data));
+
+/**
+ * Drops a table registered with chdb_register_table(). Queries already
+ * reading it finish; destroy runs when the last of them does, or before this
+ * returns if none is.
+ * @param conn The connection the table was registered on
+ * @param table_name Name of the table
+ * @return chdb_result carrying only an error, if any (a name that is not a
+ *         table registered on this connection is one); destroy it with
+ *         chdb_destroy_query_result()
+ */
+CHDB_EXPORT chdb_result * chdb_unregister_table(chdb_connection conn, const char * table_name);
+
+// A column of a result in memory. A view owned by its result: valid until the
+// result is destroyed, read-only, and safe to read from several threads.
+typedef struct chdb_column_
+{
+	void * internal_data;
+} * chdb_column;
+
+/**
+ * Runs a query and keeps its result in memory as ClickHouse columns, read
+ * through chdb_result_column() instead of chdb_result_buffer(), which is NULL.
+ * The columns come in chunks of rows, in result order, and
+ * chdb_result_column_count/name/type describe them as for every result.
+ *
+ * Each column has a layout, see chdb_column_layout(). Numbers, dates and
+ * times, Bool, Enum (its codes) and IPv4 are fixed-width values; Decimal is
+ * its integer (scaled by 10^S), 32 or 64 bits wide, or FIXED_BYTES of 16 or 32
+ * little-endian bytes, like Int128 and wider integers. Date counts days as a
+ * UINT16, Date32 days as an INT32, DateTime seconds as a UINT32 and
+ * DateTime64(P) units of 10^-P seconds as an INT64, all since 1970-01-01
+ * 00:00:00 UTC. UUID is 16 bytes in the byte order of its text, IPv6 16 bytes
+ * in network order, FixedString(N) N bytes. String is STRING_OFFSETS. Array
+ * and Map are LIST, with a Map's child a STRUCT of its keys and values; Tuple
+ * is STRUCT. Nullable adds a null map; LowCardinality is materialized and
+ * BFloat16 widened to FLOAT32. A type without a layout of its own (JSON,
+ * Dynamic, Variant, AggregateFunction and others) comes as STRING_OFFSETS
+ * holding each value's text, while chdb_column_type keeps the real type.
+ *
+ * A statement without a result set gives no columns and no chunks. With
+ * several statements, the result holds the last result set.
+ *
+ * @param conn Active connection
+ * @param query SQL query buffer (may contain NUL bytes)
+ * @param query_len Length of query in bytes
+ * @return chdb_result with the columns and the metrics, or an error; destroy
+ *         it with chdb_destroy_query_result()
+ */
+CHDB_EXPORT chdb_result * chdb_query_columns_n(chdb_connection conn, const char * query, size_t query_len);
+
+/**
+ * chdb_query_columns_n() with named parameters, which bind as for
+ * chdb_query_with_params_n().
+ */
+CHDB_EXPORT chdb_result * chdb_query_columns_with_params_n(
+    chdb_connection conn,
+    const char * query,
+    size_t query_len,
+    const char * const * param_names,
+    const size_t * param_name_lens,
+    const char * const * param_values,
+    const size_t * param_value_lens,
+    size_t param_count);
+
+/**
+ * Rows in all chunks of a result from chdb_query_columns_n(), so that a
+ * binding can allocate its vectors once.
+ * @return Row count; 0 for any other result
+ */
+CHDB_EXPORT uint64_t chdb_result_row_count(chdb_result * result);
+
+/**
+ * Chunks of rows in a result from chdb_query_columns_n().
+ * @return Chunk count; 0 for an empty result or any other result
+ */
+CHDB_EXPORT uint64_t chdb_result_chunk_count(chdb_result * result);
+
+/**
+ * A column of one chunk of a result from chdb_query_columns_n().
+ * @return The column view, or NULL if chunk or col is out of range
+ */
+CHDB_EXPORT chdb_column chdb_result_column(chdb_result * result, uint64_t chunk, int col);
+
+// Column view accessors. None fails on a valid view; on NULL they return NULL
+// or 0. Pointers stay valid while the result lives.
+
+// The layout: a chdb_layout value.
+CHDB_EXPORT uint32_t chdb_column_layout(chdb_column column);
+// The ClickHouse type, e.g. "Nullable(DateTime64(3, 'UTC'))"; for a child, the element type.
+CHDB_EXPORT const char * chdb_column_type(chdb_column column);
+CHDB_EXPORT uint64_t chdb_column_row_count(chdb_column column);
+// Bytes per value of a fixed-width layout; 0 for the others.
+CHDB_EXPORT uint32_t chdb_column_value_width(chdb_column column);
+// The fixed-width values, or the bytes of STRING_OFFSETS strings; NULL for LIST and STRUCT.
+CHDB_EXPORT const void * chdb_column_values(chdb_column column);
+// STRING_OFFSETS and LIST: row_count + 1 offsets, the first 0; NULL for other layouts.
+CHDB_EXPORT const uint64_t * chdb_column_offsets(chdb_column column);
+// NULL unless the type is Nullable; else one byte per row, 1 for NULL. Values
+// under a NULL are unspecified but well-formed.
+CHDB_EXPORT const uint8_t * chdb_column_null_map(chdb_column column);
+CHDB_EXPORT size_t chdb_column_child_count(chdb_column column);
+// LIST: child 0 holds the elements; STRUCT: one child per element. NULL if index is out of range.
+CHDB_EXPORT chdb_column chdb_column_child(chdb_column column, size_t index);
+// A STRUCT child's name: the element name of a named Tuple, "keys" and "values" for a Map; NULL otherwise.
+CHDB_EXPORT const char * chdb_column_child_name(chdb_column column, size_t index);
+
+//===--------------------------------------------------------------------===//
 // Scalar User-Defined Functions
 //===--------------------------------------------------------------------===//
 
