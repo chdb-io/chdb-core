@@ -1,9 +1,5 @@
-<<<<<<< ours
 #include <Access/LocalFilesystemAccess.h>
-||||||| base
-=======
 #include <base/pathToString.h>
->>>>>>> theirs
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>

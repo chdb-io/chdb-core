@@ -1,9 +1,5 @@
-<<<<<<< ours
 #include <Access/LocalFilesystemAccess.h>
-||||||| base
-=======
 #include <base/pathToString.h>
->>>>>>> theirs
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>

@@ -126,7 +126,11 @@ add_contrib (snappy-cmake snappy)
 add_contrib (thrift-cmake thrift)
 add_contrib (StringZilla-cmake StringZilla)
 add_contrib (heks-cmake heks)
+# chdb: xsimd stays for the Apache Arrow C++ library chDB still builds (see `arrow-cmake`); Arrow's `cpu_info.cc`
+# needs it, and its SIMD codepaths use it.
+add_contrib (xsimd-cmake xsimd)
 # The definitions of the Parquet, Arrow and Arrow Flight formats; the Apache Arrow C++ library is not built.
+# chdb: except for chDB's own Arrow APIs (see `arrow-cmake`), which also need xsimd above.
 add_contrib (arrow-cmake arrow) # requires: thrift, flatbuffers, and google-protobuf with grpc for Arrow Flight
 add_contrib (avro-cmake avro) # requires: snappy
 add_contrib (openldap-cmake openldap)

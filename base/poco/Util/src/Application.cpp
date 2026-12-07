@@ -92,7 +92,6 @@ void Application::setup()
 	addSubsystem(new LoggingSubsystem);
 
 #if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
-<<<<<<< ours
 	/// The working directory may have been removed (a long-running process, a test runner's
 	/// temporary directory). Nothing needs it to start, so leave _workingDirAtLaunch empty
 	/// rather than failing every Application -- including libchdb's engine -- with a bare
@@ -104,24 +103,6 @@ void Application::setup()
 	catch (const SystemException &)
 	{
 	}
-
-	/// Poco::SignalHandler::install() is deliberately not called here. It sigactions
-	/// SIGILL/SIGBUS/SIGSEGV/SIGSYS process-wide from this constructor, so constructing
-	/// any Application took those four signals away from whoever owned them -- including
-	/// the process embedding libchdb, and without consulting
-	/// HandledSignals::disable_signal_handlers. The handler it installs cannot do anything
-	/// useful either: it siglongjmps to a buffer registered by poco_throw_on_signal, which
-	/// has no users here, so it always falls through to std::abort(). Deadly signals are
-	/// handled by HandledSignals::setupCommonDeadlySignalHandlers() instead.
-||||||| base
-	_workingDirAtLaunch = Path::current();
-
-	#if !defined(_DEBUG)
-	Poco::SignalHandler::install();
-	#endif
-=======
-	_workingDirAtLaunch = Path::current();
->>>>>>> theirs
 #else
 	setUnixOptions(false);
 #endif

@@ -23,6 +23,10 @@ message (STATUS "Using compiler:\n${COMPILER_SELF_IDENTIFICATION}")
 
 # Require minimum compiler versions
 set (CLANG_MINIMUM_VERSION 22)
+# chdb: upstream requires Clang 22 (ClickHouse#137065) because Clang 21 reports -Wpsabi in x86-64 builds below AVX
+# (X86_ARCH_LEVEL 1 or 2). chDB builds x86-64 at the default level 3, and its CI and build machines install Clang 21
+# (`llvm.sh 21` in .github/workflows), so Clang 21 stays allowed until they move to Clang 22.
+set (CLANG_MINIMUM_VERSION 21)
 if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
     message (FATAL_ERROR "Compilation with Clang version ${CMAKE_CXX_COMPILER_VERSION} is unsupported, the minimum required version is ${CLANG_MINIMUM_VERSION}.")
 endif ()

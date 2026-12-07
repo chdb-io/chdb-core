@@ -148,13 +148,7 @@ New projects should probably use [`sipHash128ReferenceKeyed`](#sipHash128Referen
     FunctionDocumentation::IntroducedIn sipHash128Keyed_introduced_in = {23, 2};
     FunctionDocumentation::Category sipHash128Keyed_category = FunctionDocumentation::Category::Hash;
     FunctionDocumentation sipHash128Keyed_documentation = {sipHash128Keyed_description, sipHash128Keyed_syntax, sipHash128Keyed_arguments, {}, sipHash128Keyed_returned_value, sipHash128Keyed_examples, sipHash128Keyed_introduced_in, sipHash128Keyed_category};
-<<<<<<< ours
-    CHDB_LITE_HASH(factory.registerFunction<FunctionSipHash128Keyed>(sipHash128Keyed_documentation));
-||||||| base
-    factory.registerFunction<FunctionSipHash128Keyed>(sipHash128Keyed_documentation);
-=======
-    factory.registerFunction<FunctionSipHash128Keyed>(sipHash128Keyed_documentation, FunctionFactory::Case::Sensitive, keyed_hash_secret_arguments);
->>>>>>> theirs
+    CHDB_LITE_HASH(factory.registerFunction<FunctionSipHash128Keyed>(sipHash128Keyed_documentation, FunctionFactory::Case::Sensitive, keyed_hash_secret_arguments));
 
     FunctionDocumentation::Description sipHash128Ref_description = R"(
 Like [`sipHash128`](/reference/functions/regular-functions/hash-functions#sipHash128) but implements the 128-bit algorithm from the original authors of SipHash.
@@ -203,13 +197,7 @@ Same as [`sipHash128Reference`](#sipHash128Reference) but additionally takes an 
     FunctionDocumentation::IntroducedIn sipHash128RefKeyed_introduced_in = {23, 2};
     FunctionDocumentation::Category sipHash128RefKeyed_category = FunctionDocumentation::Category::Hash;
     FunctionDocumentation sipHash128RefKeyed_documentation = {sipHash128RefKeyed_description, sipHash128RefKeyed_syntax, sipHash128RefKeyed_arguments, {}, sipHash128RefKeyed_returned_value, sipHash128RefKeyed_examples, sipHash128RefKeyed_introduced_in, sipHash128RefKeyed_category};
-<<<<<<< ours
-    CHDB_LITE_HASH(factory.registerFunction<FunctionSipHash128ReferenceKeyed>(sipHash128RefKeyed_documentation));
-||||||| base
-    factory.registerFunction<FunctionSipHash128ReferenceKeyed>(sipHash128RefKeyed_documentation);
-=======
-    factory.registerFunction<FunctionSipHash128ReferenceKeyed>(sipHash128RefKeyed_documentation, FunctionFactory::Case::Sensitive, keyed_hash_secret_arguments);
->>>>>>> theirs
+    CHDB_LITE_HASH(factory.registerFunction<FunctionSipHash128ReferenceKeyed>(sipHash128RefKeyed_documentation, FunctionFactory::Case::Sensitive, keyed_hash_secret_arguments));
 
     FunctionDocumentation::Description cityHash64_description = R"(
 Produces a 64-bit [CityHash](https://github.com/google/cityhash) hash value.

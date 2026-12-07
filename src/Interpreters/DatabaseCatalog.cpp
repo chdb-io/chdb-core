@@ -274,30 +274,10 @@ void DatabaseCatalog::createBackgroundTasks()
 
 void DatabaseCatalog::startupBackgroundTasks()
 {
-<<<<<<< ours
 #if defined(CHDB_WASM_SINGLE_THREADED)
     /// See createBackgroundTasks(): no schedule-pool tasks exist in this build.
     return;
 #else
-    /// And it has to be done after all databases are loaded, otherwise cleanup_task may remove something that should not be removed
-    if (cleanup_task)
-    {
-        (*cleanup_task)->activate();
-        /// Do not start task immediately on server startup, it's not urgent.
-        (*cleanup_task)->scheduleAfter(static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_hide_timeout_sec]) * 1000);
-    }
-
-||||||| base
-    /// And it has to be done after all databases are loaded, otherwise cleanup_task may remove something that should not be removed
-    if (cleanup_task)
-    {
-        (*cleanup_task)->activate();
-        /// Do not start task immediately on server startup, it's not urgent.
-        (*cleanup_task)->scheduleAfter(static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_catalog_unused_dir_hide_timeout_sec]) * 1000);
-    }
-
-=======
->>>>>>> theirs
     (*drop_task)->activate();
     std::lock_guard lock{tables_marked_dropped_mutex};
     if (!tables_marked_dropped.empty())

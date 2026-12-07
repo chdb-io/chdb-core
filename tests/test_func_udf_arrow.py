@@ -317,7 +317,11 @@ class TestArrowUDFResults(ArrowUDFTestCase):
         self.check("res_wide_ints", lambda x: [1, 2**70, None, -(2**100)], "Int128",
                    "1\n1180591620717411303424\n\\N\n-1267650600228229401496703205376")
         self.create("res_wide_too_big", lambda x: [2**256], [INT64], "UInt256")
-        with self.assertRaisesRegex(RuntimeError, "does not fit into UInt256"):
+        # The accurate cast from the text rejects the value itself since ClickHouse#120906, which
+        # extended the overflow check of `readIntText` (src/IO/readIntText.h) to 128/256-bit
+        # integers; before it the value wrapped around and chDB's checkWideIntegersFit
+        # (programs/local/ArrowUDFConversion.cpp, unchanged by that sync) raised "does not fit".
+        with self.assertRaisesRegex(RuntimeError, r"Cannot parse string '\d+' as type UInt256"):
             self.query("SELECT res_wide_too_big(toInt64(1))")
 
     def test_uint64_list_beyond_int64(self):

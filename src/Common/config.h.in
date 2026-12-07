@@ -17,13 +17,7 @@
 #cmakedefine01 USE_AZURE_BLOB_STORAGE
 #cmakedefine01 ENABLE_DISTRIBUTED_CACHE
 #cmakedefine01 USE_BROTLI
-<<<<<<< ours
 #cmakedefine01 USE_BECH32
-#cmakedefine01 USE_LIBDEFLATE
-||||||| base
-#cmakedefine01 USE_LIBDEFLATE
-=======
->>>>>>> theirs
 #cmakedefine01 USE_CASSANDRA
 #cmakedefine01 USE_GRPC
 #cmakedefine01 USE_SIMDJSON
@@ -57,6 +51,8 @@
 #cmakedefine01 USE_PARQUET
 #cmakedefine01 USE_ORC
 #cmakedefine01 USE_ARROW
+// chdb: the Apache Arrow C++ library, which only chDB still builds (see contrib/arrow-cmake)
+#cmakedefine01 USE_ARROW_LIBRARY
 #cmakedefine01 USE_PROTOBUF
 #cmakedefine01 USE_MSGPACK
 #cmakedefine01 USE_ICU

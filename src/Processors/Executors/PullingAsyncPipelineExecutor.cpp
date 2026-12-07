@@ -24,13 +24,8 @@ namespace FailPoints
 namespace
 {
 
-<<<<<<< ours
-/// chdb: unused when libfiu is disabled (fiu_do_on expands to nothing), e.g. the lite build.
-||||||| base
-constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_query_id_prefix
-=======
 /// Unused when `fiu_do_on` is a stub, i.e. without `libfiu` (as in the Windows build).
->>>>>>> theirs
+/// chdb: that includes the builds with libfiu disabled, e.g. the lite build.
 [[maybe_unused]] constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_query_id_prefix
     = "pulling_async_pipeline_executor_delay_first_pull_";
 

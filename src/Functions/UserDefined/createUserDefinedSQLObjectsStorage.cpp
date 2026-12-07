@@ -32,18 +32,12 @@ std::unique_ptr<IUserDefinedSQLObjectsStorage> createUserDefinedSQLObjectsStorag
         return std::make_unique<UserDefinedSQLObjectsZooKeeperStorage>(global_context, config.getString(zookeeper_path_key));
     }
 
-<<<<<<< ours
     if (config.has("path"))
     {
-        global_context->setPath(fs::path{config.getString("path")} / "");
+        global_context->setPath(pathToGenericString(pathFromString(config.getString("path")) / ""));
     }
-    
-    String default_path = fs::path{global_context->getPath()} / "user_defined" / "";
-||||||| base
-    String default_path = fs::path{global_context->getPath()} / "user_defined" / "";
-=======
+
     String default_path = pathToGenericString(pathFromString(global_context->getPath()) / "user_defined" / "");
->>>>>>> theirs
     String path = config.getString(disk_path_key, default_path);
     return std::make_unique<UserDefinedSQLObjectsDiskStorage>(global_context, path);
 }

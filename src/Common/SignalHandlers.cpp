@@ -395,7 +395,6 @@ void HandledSignals::addSignalHandler(
             throw Poco::Exception("Cannot set signal handler.");
 #endif
 
-<<<<<<< ours
     /// Install and record under one lock. chdb_reset_signal_handlers() takes the same lock
     /// to walk `handled_signals` and undo exactly what is recorded there, so an install that
     /// reached the OS while that walk was reading a vector it had not been appended to yet
@@ -409,16 +408,19 @@ void HandledSignals::addSignalHandler(
     if (disable_signal_handlers.load(std::memory_order_relaxed))
         return;
 
-||||||| base
-=======
     const auto & asynchronous_signals = asynchronousHandledSignals();
     handled_signals.reserve(handled_signals.size() + signals.size());
->>>>>>> theirs
     for (auto signal : signals)
     {
         struct sigaction previous{};
         if (sigaction(signal, &sa, &previous))
             throw Poco::Exception("Cannot set signal handler.");
+
+        /// chdb: chDB installs the deadly-signal handlers again on every query. Replacing the same handler
+        /// adds nothing to restore: `reset` restores the records in reverse, so the first record of the
+        /// signal, with the action from before, is restored last anyway. Without this, the records would
+        /// grow by a `struct sigaction` per signal and query.
+        const bool replaced_same_handler = (previous.sa_flags & SA_SIGINFO) && previous.sa_sigaction == handler;
 
         /// An asynchronous signal goes back to SIG_DFL: in a restarted watchdog child,
         /// its previous action is the watchdog's forwarding handler.
@@ -428,7 +430,7 @@ void HandledSignals::addSignalHandler(
             previous.sa_handler = SIG_DFL;
         }
 
-        if (register_signal)
+        if (register_signal && !replaced_same_handler)
             handled_signals.emplace_back(signal, previous);
     }
 #endif
@@ -968,7 +970,6 @@ void HandledSignals::reset(bool close_pipe, bool lock)
 {
     handled_signals_were_reset.test_and_set();
 
-<<<<<<< ours
     /// `lock` must be false on the async-signal / sanitizer-death-callback path, where
     /// std::mutex is neither async-signal-safe nor allocation-free. std::unique_lock with
     /// defer_lock lets us conditionally acquire without duplicating the reset body.
@@ -976,17 +977,8 @@ void HandledSignals::reset(bool close_pipe, bool lock)
     if (lock)
         guard.lock();
 
-    /// Reset signals to SIG_DFL to avoid trying to write to the signal_pipe that will be closed after.
-    /// Nothing was ever installed where there are no signals, so `handled_signals` is empty there
-    /// and this loop does nothing; it is compiled out to keep `signal` out of the WebAssembly link.
-||||||| base
-    /// Reset signals to SIG_DFL to avoid trying to write to the signal_pipe that will be closed after.
-    /// Nothing was ever installed where there are no signals, so `handled_signals` is empty there
-    /// and this loop does nothing; it is compiled out to keep `signal` out of the WebAssembly link.
-=======
     /// Restore the recorded actions, to avoid trying to write to the signal_pipe that will be closed after.
     /// Nothing was ever installed where there are no signals, so this loop is compiled out there.
->>>>>>> theirs
 #if defined(OS_HAS_SIGNAL_HANDLERS)
     for (auto it = handled_signals.rbegin(); it != handled_signals.rend(); ++it)
     {
@@ -1002,9 +994,11 @@ void HandledSignals::reset(bool close_pipe, bool lock)
             }
         }
     }
-#endif
 
+    /// chdb: forget what was restored, so that a later reset only restores what was installed after this
+    /// one (chDB can install the handlers again after a reset).
     handled_signals.clear();
+#endif
 
     if (close_pipe)
         signal_pipe.close();

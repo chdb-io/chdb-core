@@ -393,6 +393,11 @@ set_source_files_properties(Common/ThreadFuzzer.cpp PROPERTIES COMPILE_FLAGS "-f
 # RocksDB EmbeddedRocksDB full scan hits a pointer-overflow when a corrupted slice size
 # causes pointer arithmetic to overflow. Pre-existing bug: https://github.com/ClickHouse/ClickHouse/issues/99862
 if (SANITIZE STREQUAL "address,undefined")
+    # chdb: Arrow IPC buffers use intentionally unaligned int32 offset arrays - suppress the alignment check
+    # in the Arrow library converter chDB keeps (upstream dropped it with the library, ClickHouse#135153).
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/Processors/Formats/Impl/ArrowColumnToCHColumn.cpp
+        PROPERTIES COMPILE_FLAGS "-fno-sanitize=alignment")
     set_source_files_properties(
         ${CMAKE_CURRENT_SOURCE_DIR}/Storages/RocksDB/StorageEmbeddedRocksDB.cpp
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
@@ -652,11 +657,6 @@ if (ENABLE_GPU)
         "$<TARGET_PROPERTY:_cccl,INTERFACE_INCLUDE_DIRECTORIES>"
         "$<TARGET_PROPERTY:_rmm,INTERFACE_INCLUDE_DIRECTORIES>")
 endif ()
-<<<<<<< ours
-||||||| base
-target_link_libraries (dbms PRIVATE ch_contrib::sql_console_resources)
-target_link_libraries (dbms PRIVATE ch_contrib::clickstack_resources)
-=======
 # The pages, scripts and styles of the Web UI are embedded into the binary compressed: see `Server/WebUIRequestHandler.cpp`.
 include ("${ClickHouse_SOURCE_DIR}/cmake/embed_compressed_resources.cmake")
 add_embedded_compressed_resources (web_ui_resources
@@ -686,9 +686,6 @@ add_embedded_compressed_resources (web_ui_resources
         js/xterm.min.css
         js/xterm.min.js)
 target_link_libraries (dbms PRIVATE web_ui_resources)
-target_link_libraries (dbms PRIVATE ch_contrib::sql_console_resources)
-target_link_libraries (dbms PRIVATE ch_contrib::clickstack_resources)
->>>>>>> theirs
 target_link_libraries (dbms PRIVATE ch_contrib::xxHash)
 # Guarded: chdb does not initialise every upstream resource submodule.
 if (TARGET ch_contrib::sql_console_resources)
@@ -893,6 +890,13 @@ endif ()
 
 if (TARGET ch_contrib::parquet_format)
     target_link_libraries(dbms PRIVATE ch_contrib::parquet_format)
+endif ()
+
+# chdb: the Apache Arrow C++ library, for chDB's Arrow converters in `Processors/Formats/Impl`. Linked after
+# `parquet_format`, so that `<generated/parquet_types.h>` still resolves to its copy with fixed enum types and not
+# to the one in the Arrow sources this puts on the include path.
+if (TARGET ch_contrib::arrow)
+    target_link_libraries(dbms PRIVATE ch_contrib::arrow)
 endif ()
 
 # Native Arrow IPC reader/writer needs only the FlatBuffers-generated metadata headers, not the Arrow runtime.

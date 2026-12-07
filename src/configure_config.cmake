@@ -194,6 +194,10 @@ endif()
 if (TARGET ch_contrib::arrow_ipc_metadata)
     set(USE_ARROW 1)
 endif()
+# chdb: the Apache Arrow C++ library, which only chDB still builds, for its Arrow APIs (see contrib/arrow-cmake).
+if (TARGET ch_contrib::arrow)
+    set(USE_ARROW_LIBRARY 1)
+endif()
 # The ORC reader and writer are implemented in ClickHouse and need only the compression libraries.
 # chdb: ENABLE_ORC=OFF still leaves ORC out, as it did with the `apache/orc` library;
 # cmake/target.cmake sets it for WASM.

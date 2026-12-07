@@ -1098,10 +1098,17 @@ Chunk StorageURLSource::generate()
                     getContext());
             }
 
+#if !defined(OS_WASM)
             chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
+#endif
             if (need_headers_virtual_column && !http_response_headers_initialized)
             {
+#if defined(OS_WASM)
+                /// ReadBufferFromWebFetch does not surface response headers; expose an empty map.
+                http_response_headers = {};
+#else
                 http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
+#endif
                 http_response_headers_initialized = true;
             }
 
@@ -1122,47 +1129,6 @@ Chunk StorageURLSource::generate()
                 getContext(),
                 format_settings);
 
-<<<<<<< ours
-#if !defined(OS_WASM)
-            chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
-#endif
-            if (need_headers_virtual_column)
-            {
-                if (!http_response_headers_initialized)
-                {
-#if defined(OS_WASM)
-                    /// ReadBufferFromWebFetch does not surface response headers; expose an empty map.
-                    http_response_headers = {};
-#else
-                    http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
-#endif
-                    http_response_headers_initialized = true;
-                }
-
-                auto type = std::make_shared<DataTypeMap>(
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
-
-                chunk.addColumn(type->createColumnConst(chunk.getNumRows(), http_response_headers)->convertToFullColumnIfConst());
-            }
-||||||| base
-            chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
-            if (need_headers_virtual_column)
-            {
-                if (!http_response_headers_initialized)
-                {
-                    http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
-                    http_response_headers_initialized = true;
-                }
-
-                auto type = std::make_shared<DataTypeMap>(
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
-
-                chunk.addColumn(type->createColumnConst(chunk.getNumRows(), http_response_headers)->convertToFullColumnIfConst());
-            }
-=======
->>>>>>> theirs
             return chunk;
         }
 

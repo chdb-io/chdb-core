@@ -1239,7 +1239,9 @@ try
     {
         output_buffer_canceled = false;
 
-<<<<<<< ours
+        if (connection)
+            connection->onQueryOutputCreated();
+
         result_header = std::make_shared<const Block>(block.cloneEmpty());
 
         if (Poco::toLower(default_output_format) == CHUNK_COLLECT_FORMAT_NAME)
@@ -1261,11 +1263,6 @@ try
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "DataFrame output format creator not set");
             }
         }
-||||||| base
-=======
-        if (connection)
-            connection->onQueryOutputCreated();
->>>>>>> theirs
 
         /// Ignore all results when fuzzing as they can be huge.
         if (query_fuzzer_runs)
@@ -4958,13 +4955,6 @@ bool ClientBase::processQueryText(const String & text)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *slash_command_error);
     }
 
-<<<<<<< ours
-    if (query_fuzzer_runs)
-    {
-        processWithASTFuzzer(text);
-        return true;
-    }
-
     cancelled = false;
     const bool is_streaming_query = streaming_query_context && streaming_query_context->is_streaming_query;
     if (is_streaming_query)
@@ -4973,16 +4963,7 @@ bool ClientBase::processQueryText(const String & text)
         return true;
     }
 
-||||||| base
-    if (query_fuzzer_runs)
-    {
-        processWithASTFuzzer(text);
-        return true;
-    }
-
-=======
     /// With the AST fuzzer `executeMultiQuery` fuzzes each statement and returns false when the server is gone.
->>>>>>> theirs
     return executeMultiQuery(text);
 }
 

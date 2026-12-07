@@ -138,7 +138,14 @@ struct HasNonDeterministicFunctionsMatcher
         }
 
         if (const auto * function = node->as<ASTFunction>())
+        {
+            if (callsPythonUDAFByName(*function))
+            {
+                data.has_non_deterministic_functions = true;
+                return;
+            }
             visitFunction(function->name, data);
+        }
         /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
         /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
         else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
@@ -153,34 +160,12 @@ struct HasNonDeterministicFunctionsMatcher
         /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
         if (name == "eval")
         {
-<<<<<<< ours
-            if (callsPythonUDAFByName(*function))
-            {
-                data.has_non_deterministic_functions = true;
-                return;
-            }
-
-            /// The `eval` table function hides its real query inside an opaque string argument, so the
-            /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
-            /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
-            /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
-            if (function->name == "eval")
-            {
-||||||| base
-            /// The `eval` table function hides its real query inside an opaque string argument, so the
-            /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
-            /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
-            /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
-            if (function->name == "eval")
-            {
-=======
             data.has_non_deterministic_functions = true;
             return;
         }
         if (const auto func = FunctionFactory::instance().tryGet(name, data.context))
         {
             if (!func->isDeterministic())
->>>>>>> theirs
                 data.has_non_deterministic_functions = true;
             return;
         }
@@ -194,31 +179,31 @@ struct HasNonDeterministicFunctionsMatcher
                 data.has_non_deterministic_functions = true;
                 return;
             }
-            if (CHDB::PythonUDFFactory::instance().tryGetFunction(function->name))
-            {
-                data.has_non_deterministic_functions = true;
-                return;
-            }
-            /// A host can drop a function registered through the C API and register another one
-            /// under the same name, so a cached result of a call can be stale even when the
-            /// function is deterministic.
-            if (CHDB::CApiScalarUDFFactory::instance().has(function->name))
-            {
-                data.has_non_deterministic_functions = true;
-                return;
-            }
-            /// Same reasoning for Python aggregate functions. The matcher sees the raw AST
-            /// name, so combinator suffixes (myudafIf, myudafState, ...) must be stripped.
-            if (CHDB::isPythonUDAFName(function->name))
-            {
-                data.has_non_deterministic_functions = true;
-                return;
-            }
         }
         if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
         {
             if (!udf_executable->isDeterministic())
                 data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (CHDB::PythonUDFFactory::instance().tryGetFunction(name))
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        /// A host can drop a function registered through the C API and register another one
+        /// under the same name, so a cached result of a call can be stale even when the
+        /// function is deterministic.
+        if (CHDB::CApiScalarUDFFactory::instance().has(name))
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        /// Same reasoning for Python aggregate functions. The matcher sees the raw AST
+        /// name, so combinator suffixes (myudafIf, myudafState, ...) must be stripped.
+        if (CHDB::isPythonUDAFName(name))
+        {
+            data.has_non_deterministic_functions = true;
             return;
         }
     }

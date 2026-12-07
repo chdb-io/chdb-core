@@ -11,19 +11,14 @@
 #include <base/errnoToString.h>
 #include <base/getPageSize.h>
 
-#include <sys/mman.h> /// MADV_POPULATE_WRITE
 #include <Poco/Environment.h>
 #include <Poco/Logger.h>
-<<<<<<< ours
+#if !defined(OS_WINDOWS)
+#include <sys/mman.h> /// MADV_POPULATE_WRITE
+#endif
 
 #if USE_JEMALLOC
 #    include <jemalloc/jemalloc.h>
-||||||| base
-#include <sys/mman.h> /// MADV_POPULATE_WRITE
-=======
-#if !defined(OS_WINDOWS)
-#include <sys/mman.h> /// MADV_POPULATE_WRITE
->>>>>>> theirs
 #endif
 
 

@@ -1,4 +1,4 @@
-<<<<<<< ours
+#include <base/pathToString.h>
 #include "LocalServer.h"
 #include "InstancePaths.h"
 #include "ChdbSettingsOverrides.h"
@@ -10,12 +10,6 @@
 #include "StorageArrowStream.h"
 #include "TableFunctionArrowStream.h"
 #endif
-||||||| base
-#include <LocalServer.h>
-=======
-#include <base/pathToString.h>
-#include <LocalServer.h>
->>>>>>> theirs
 
 #include <Common/SignalHandlers.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -24,33 +18,12 @@
 
 #if !defined(OS_WINDOWS)
 #include <sys/resource.h>
-<<<<<<< ours
-#include <algorithm>
-||||||| base
-=======
 #endif
->>>>>>> theirs
+#include <algorithm>
 #include <exception>
-<<<<<<< ours
 #include <filesystem>
 #include <Access/AccessControl.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
-||||||| base
-#include <Common/Config/getConfigPath.h>
-#include <Common/Config/getLocalConfigPath.h>
-#include <Common/CurrentMemoryTracker.h>
-#include <Common/PerCPUMemory.h>
-#include <Common/logger_useful.h>
-#include <Common/formatReadable.h>
-=======
-#include <Common/Config/getConfigPath.h>
-#include <Common/Config/getLocalConfigPath.h>
-#include <Common/getUserHomePath.h>
-#include <Common/CurrentMemoryTracker.h>
-#include <Common/PerCPUMemory.h>
-#include <Common/logger_useful.h>
-#include <Common/formatReadable.h>
->>>>>>> theirs
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -159,11 +132,9 @@
 #include <sys/resource.h>
 #include <Poco/Logger.h>
 #include <Poco/Net/HTTPServerParams.h>
-<<<<<<< ours
 #include <Poco/NullChannel.h>
 #include <Poco/SimpleFileChannel.h>
 #include <Poco/String.h>
-#include <Poco/ThreadPool.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getConfigPath.h>
@@ -185,11 +156,8 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/getMultipleKeysFromConfig.h>
+#include <Common/getUserHomePath.h>
 #include <Common/logger_useful.h>
-||||||| base
-#include <Poco/ThreadPool.h>
-=======
->>>>>>> theirs
 
 #include <thread>
 
@@ -824,90 +792,11 @@ void LocalServer::tryInitPath()
         /// explicit --path (locked, metadata and `user_defined` loaded from it), which is also why `path`
         /// is set below: sessions used to create the directory in Python and pass it as --path (#337).
 
-<<<<<<< ours
-        path = default_path.string();
-||||||| base
-        path = default_path.string();
-        LOG_DEBUG(log, "Working directory will be created as needed: {}", path);
-    }
-    else
-    {
-        /// By default, work with a designated directory for application data in the user's home,
-        /// like a usual desktop application does, so the data survives between runs:
-        /// - Linux and other systems: `$XDG_DATA_HOME/clickhouse-local` or `~/.local/share/clickhouse-local`;
-        /// - macOS: `~/Library/Application Support/clickhouse-local`.
-        std::filesystem::path data_home;
-
-#if defined(OS_DARWIN)
-        if (!home_path.empty())
-            data_home = home_path / "Library" / "Application Support";
-#else
-        /// The XDG Base Directory Specification tells to treat a relative $XDG_DATA_HOME as unset.
-        const char * xdg_data_home = getenv("XDG_DATA_HOME"); // NOLINT(concurrency-mt-unsafe)
-        if (xdg_data_home && *xdg_data_home && fs::path(xdg_data_home).is_absolute())
-            data_home = xdg_data_home;
-        else if (!home_path.empty())
-            data_home = home_path / ".local" / "share";
-#endif
-
-        if (data_home.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot determine the default directory for data: the HOME environment variable is not set."
-                " Specify the location explicitly with the --path option,"
-                " or use the --tmp option to work with a temporary directory.");
-
-        path = (data_home / "clickhouse-local").string();
-=======
         path = default_path;
+
         LOG_DEBUG(log, "Working directory will be created as needed: {}", pathToString(path));
-    }
-    else
-    {
-        /// By default, work with a designated directory for application data in the user's home,
-        /// like a usual desktop application does, so the data survives between runs:
-        /// - Linux and other systems: `$XDG_DATA_HOME/clickhouse-local` or `~/.local/share/clickhouse-local`;
-        /// - macOS: `~/Library/Application Support/clickhouse-local`.
-        std::filesystem::path data_home;
 
-#if defined(OS_DARWIN)
-        if (!home_path.empty())
-            data_home = home_path / "Library" / "Application Support";
-#else
-        /// The XDG Base Directory Specification tells to treat a relative $XDG_DATA_HOME as unset.
-        /// Read it through the wide environment on Windows and construct the path from UTF-8:
-        /// `getenv` + `fs::path(const char *)` would round-trip through the active code page
-        /// and mangle any component outside it.
-        const auto xdg_data_home = pathFromString(getPathFromEnvironment("XDG_DATA_HOME"));
-        if (!xdg_data_home.empty() && xdg_data_home.is_absolute())
-            data_home = xdg_data_home;
-        else if (!home_path.empty())
-            data_home = home_path / ".local" / "share";
-#endif
-
-        if (data_home.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot determine the default directory for data: the HOME environment variable is not set."
-                " Specify the location explicitly with the --path option,"
-                " or use the --tmp option to work with a temporary directory.");
-
-        path = data_home / "clickhouse-local";
->>>>>>> theirs
-
-        LOG_DEBUG(log, "Working directory will be created as needed: {}", path);
-
-<<<<<<< ours
-        getClientConfiguration().setString("path", path);
-||||||| base
-        /// Let the rest of the code (loading of the metadata, the persistent storage for access
-        /// entities, the status file) treat the default directory exactly like an explicit --path.
-        getClientConfiguration().setString("path", path);
-        LOG_DEBUG(&logger(), "Using the default working directory: {}", path);
-=======
-        /// Let the rest of the code (loading of the metadata, the persistent storage for access
-        /// entities, the status file) treat the default directory exactly like an explicit --path.
         getClientConfiguration().setString("path", pathToGenericString(path));
-        LOG_DEBUG(&logger(), "Using the default working directory: {}", pathToString(path));
->>>>>>> theirs
     }
     fs::create_directories(path);
 
@@ -936,76 +825,16 @@ void LocalServer::tryInitPath()
         }
     }
 
-<<<<<<< ours
-||||||| base
-    global_context->setPath(fs::path(path) / "");
-
-=======
-    global_context->setPath(pathToGenericString(path / ""));
-
->>>>>>> theirs
     /// clickhouse-local keeps a generous default limit on temporary data to guard against
     /// runaway queries filling up the disk. It can be raised, or lifted entirely with a value of 0,
     /// via the `max_temporary_data_on_disk_size` server setting.
     const auto & max_temporary_data_on_disk_size = server_settings[ServerSetting::max_temporary_data_on_disk_size];
-<<<<<<< ours
     setupInstancePaths(
         global_context,
         getClientConfiguration(),
         path,
         max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
     fs::create_directories(global_context->getDynamicUserDefinedExecutableFunctionsPath());
-||||||| base
-    global_context->setTemporaryStoragePath(
-        fs::path(path) / "tmp" / "", max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
-    global_context->setFlagsPath(fs::path(path) / "flags" / "");
-
-    global_context->setUserFilesPath(""); /// user's files are everywhere
-
-    std::string user_scripts_path = getClientConfiguration().getString("user_scripts_path", fs::path(path) / "user_scripts" / "");
-    global_context->setUserScriptsPath(user_scripts_path);
-
-    std::string dynamic_udf_path = getClientConfiguration().getString(
-        "dynamic_user_defined_executable_functions_path",
-        fs::path(path) / "dynamic_user_defined_executable_functions" / "");
-    global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-    fs::create_directories(dynamic_udf_path);
-
-    /// Set path for filesystem caches
-    String filesystem_caches_path(getClientConfiguration().getString("filesystem_caches_path", fs::path(path) / "cache" / ""));
-    if (!filesystem_caches_path.empty())
-        global_context->setFilesystemCachesPath(filesystem_caches_path);
-
-    /// top_level_domains_lists
-    const std::string & top_level_domains_path = getClientConfiguration().getString("top_level_domains_path", fs::path(path) / "top_level_domains/");
-    if (!top_level_domains_path.empty())
-        TLDListsHolder::getInstance().parseConfig(fs::path(top_level_domains_path) / "", getClientConfiguration());
-=======
-    global_context->setTemporaryStoragePath(
-        pathToGenericString(path / "tmp" / ""), max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
-    global_context->setFlagsPath(pathToGenericString(path / "flags" / ""));
-
-    global_context->setUserFilesPath(""); /// user's files are everywhere
-
-    std::string user_scripts_path = getClientConfiguration().getString("user_scripts_path", pathToGenericString(path / "user_scripts" / ""));
-    global_context->setUserScriptsPath(user_scripts_path);
-
-    std::string dynamic_udf_path = getClientConfiguration().getString(
-        "dynamic_user_defined_executable_functions_path",
-        pathToGenericString(path / "dynamic_user_defined_executable_functions" / ""));
-    global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-    fs::create_directories(pathFromString(dynamic_udf_path));
-
-    /// Set path for filesystem caches
-    String filesystem_caches_path(getClientConfiguration().getString("filesystem_caches_path", pathToGenericString(path / "cache" / "")));
-    if (!filesystem_caches_path.empty())
-        global_context->setFilesystemCachesPath(filesystem_caches_path);
-
-    /// top_level_domains_lists
-    const std::string & top_level_domains_path = getClientConfiguration().getString("top_level_domains_path", pathToGenericString(path / "top_level_domains/"));
-    if (!top_level_domains_path.empty())
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), getClientConfiguration());
->>>>>>> theirs
 }
 
 
@@ -1527,38 +1356,16 @@ void LocalServer::setupUsers()
     }
     if (users_config)
     {
-<<<<<<< ours
         global_context->setUsersConfig(users_config);
         // NamedCollectionUtils::loadIfNot();
-||||||| base
-        /// Use disk storage for persistence when working with a durable directory
-        /// (--path or the default designated directory in the home).
-        String access_path = fs::path(global_context->getPath()) / "access" / "";
-        access_control.addDiskStorage(DiskAccessStorage::STORAGE_TYPE, access_path, /* readonly= */ false, /* allow_backup= */ false);
-=======
-        /// Use disk storage for persistence when working with a durable directory
-        /// (--path or the default designated directory in the home).
-        String access_path = pathToGenericString(pathFromString(global_context->getPath()) / "access" / "");
-        access_control.addDiskStorage(DiskAccessStorage::STORAGE_TYPE, access_path, /* readonly= */ false, /* allow_backup= */ false);
->>>>>>> theirs
     }
     else
-<<<<<<< ours
         throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Can't load config for users");
-||||||| base
-    {
-        /// Use in-memory storage for the temporary/ephemeral mode (--tmp).
-        access_control.addMemoryStorage(MemoryAccessStorage::STORAGE_TYPE, /* allow_backup= */ false);
-    }
-=======
-    {
-        /// Use in-memory storage for the temporary/ephemeral mode (--tmp).
-        access_control.addMemoryStorage(MemoryAccessStorage::STORAGE_TYPE, /* allow_backup= */ false);
-    }
 
-    /// The users config was loaded before the storage above was added, so its entities were not checked against it.
+    /// The users config was loaded before the storages for the entities created by queries would be added,
+    /// so its entities are checked against them here, as the server does (chdb: no such storage is added
+    /// above, so there is nothing to collide with yet).
     access_control.checkNoDottedNameCollisionsOfUsersConfig();
->>>>>>> theirs
 }
 
 void LocalServer::connect()
@@ -1639,7 +1446,6 @@ try
         Poco::ErrorHandler::set(&error_handler);
     }
 
-<<<<<<< ours
     std::call_once(
         global_register_once_flag,
         []()
@@ -1651,6 +1457,7 @@ try
             /// Don't initialize DateLUT
             registerFunctions();
             registerAggregateFunctions();
+            registerWindowFunctions();
 
             registerTableFunctions();
 
@@ -1669,36 +1476,6 @@ try
             registerFormats();
             QueryPlanStepRegistry::registerPlanSteps();
         });
-||||||| base
-    registerInterpreters();
-    registerParsers();
-    /// Don't initialize DateLUT
-    registerFunctions();
-    registerAggregateFunctions();
-    registerTableFunctions();
-    registerDatabases();
-    registerStorages();
-    registerDictionaries();
-    setSecretArgumentsFinder(&SecretArgumentsRegistry::instance());
-    registerDisks(/* global_skip_access_check= */ true);
-    registerFormats();
-    QueryPlanStepRegistry::registerPlanSteps();
-=======
-    registerInterpreters();
-    registerParsers();
-    /// Don't initialize DateLUT
-    registerFunctions();
-    registerAggregateFunctions();
-    registerWindowFunctions();
-    registerTableFunctions();
-    registerDatabases();
-    registerStorages();
-    registerDictionaries();
-    setSecretArgumentsFinder(&SecretArgumentsRegistry::instance());
-    registerDisks(/* global_skip_access_check= */ true);
-    registerFormats();
-    QueryPlanStepRegistry::registerPlanSteps();
->>>>>>> theirs
 
     /// `workerFunction()` returns only on `terminateThread()`, so it must not hold a slot of a
     /// bounded pool. SCOPE_EXIT is LIFO, so registering this guard before the `cleanup()` one keeps

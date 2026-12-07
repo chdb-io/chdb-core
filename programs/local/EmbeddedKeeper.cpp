@@ -4,7 +4,6 @@
 
 #include <Server/TCPServer.h>
 #include <Common/Exception.h>
-#include <Poco/ThreadPool.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
@@ -182,7 +181,9 @@ std::unique_ptr<EmbeddedKeeper> EmbeddedKeeper::start(
         {
             return context->getConfigRef();
         };
-        keeper->server_pool = std::make_unique<Poco::ThreadPool>("EmbeddedKeeper", /* minCapacity= */ 1, /* maxCapacity= */ 64);
+        /// Poco::ThreadPool is gone upstream (TCPServer takes the pool of its own type now); at most 64 connections
+        /// are served at a time, as the Poco pool had threads, and the others wait for a thread.
+        keeper->server_pool = std::make_unique<TCPServerThreadPool>(/* max_connections= */ 64);
         keeper->tcp_server = std::make_unique<TCPServer>(
             new KeeperTCPHandlerFactory(
                 config_getter,
@@ -249,7 +250,7 @@ void EmbeddedKeeper::shutdown()
     global_context->shutdownKeeperDispatcherAfterConnectionsFinish(closed_all_connections);
 
     if (server_pool)
-        server_pool->joinAll();
+        server_pool->wait();
     tcp_server.reset();
     server_pool.reset();
     global_context.reset();

@@ -115,9 +115,11 @@ bool containsUtf8(const arrow::DataType & type)
     return false;
 }
 
-/// ClickHouse parses a 128/256-bit integer without an overflow check: a value that does not fit
-/// comes out modulo 2^N, where a narrower integer fails to parse. Print what was parsed and
+/// ClickHouse parsed a 128/256-bit integer without an overflow check: a value that did not fit
+/// came out modulo 2^N, where a narrower integer failed to parse. Print what was parsed and
 /// compare it with the text it came from, spelled the same way.
+/// chdb: since ClickHouse#120906 the accurate cast rejects such a value itself (CANNOT_PARSE_TEXT),
+/// so this only guards against a wrap-around the cast might still let through.
 void checkWideIntegersFit(const DB::ColumnPtr & text, const DB::ColumnPtr & parsed, const DB::DataTypePtr & result_type)
 {
     const auto text_column = DB::recursiveRemoveLowCardinality(text);

@@ -118,30 +118,9 @@ void interruptSignalHandler(int signum)
 
 ClientApplicationBase::~ClientApplicationBase()
 {
-<<<<<<< ours
-    /// Signal handlers and the listener thread are managed globally via the
-    /// static HandledSignals singleton.  In the chDB embedded use-case a new
-    /// ClientApplicationBase is created (and destroyed) for every query, but
-    /// the signal infrastructure must survive across queries.  Cleanup is
-    /// handled by chdb_reset_signal_handlers() / set_signal_handlers_enabled(0)
-    /// when the user explicitly requests it.
-||||||| base
-    try
-    {
-#if defined(OS_HAS_SIGNAL_HANDLERS)
-        writeSignalIDtoSignalPipe(SignalListener::StopThread);
-        signal_listener_thread.join();
-#endif
-        HandledSignals::instance().reset();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-    }
-=======
-    try
-    {
 #if defined(OS_WINDOWS)
+    try
+    {
         {
             /// Waits for a console control callback that is using this application to finish.
             std::lock_guard lock(console_control_mutex);
@@ -149,19 +128,19 @@ ClientApplicationBase::~ClientApplicationBase()
                 console_control_application = nullptr;
         }
         SetConsoleCtrlHandler(consoleControlHandler, 0);
-#else
-#if defined(OS_HAS_SIGNAL_HANDLERS)
-        writeSignalIDtoSignalPipe(SignalListener::StopThread);
-        signal_listener_thread.join();
-#endif
-        HandledSignals::instance().reset();
-#endif
     }
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
->>>>>>> theirs
+#else
+    /// Signal handlers and the listener thread are managed globally via the
+    /// static HandledSignals singleton.  In the chDB embedded use-case a new
+    /// ClientApplicationBase is created (and destroyed) for every query, but
+    /// the signal infrastructure must survive across queries.  Cleanup is
+    /// handled by chdb_reset_signal_handlers() / set_signal_handlers_enabled(0)
+    /// when the user explicitly requests it.
+#endif
 }
 
 ClientApplicationBase::ClientApplicationBase() : ClientBase(STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO, std::cin, std::cout, std::cerr) {}
@@ -426,25 +405,13 @@ void ClientApplicationBase::init(int argc, char ** argv)
         {
             fatal_log = createLogger(fatal_log_name, fatal_channel_ptr.get(), Poco::Message::PRIO_FATAL);
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-<<<<<<< ours
             /// Without signals nothing ever writes to the signal pipe, so there is nothing to listen
-            /// for - and the blocking read of that pipe is all the listener thread does.
+            /// for - and the blocking read of that pipe is all the listener thread does. On Windows in
+            /// particular, a fault is reported through Structured Exception Handling rather than a
+            /// signal; a crash there loses the stack trace that this thread would have printed, and
+            /// `AddVectoredExceptionHandler` is what would restore it.
             signal_listener = std::make_unique<SignalListener>(nullptr, fatal_log);
             signal_listener_thread.start(*signal_listener);
-||||||| base
-    /// Without signals nothing ever writes to the signal pipe, so there is nothing to listen
-    /// for - and the blocking read of that pipe is all the listener thread does.
-    signal_listener = std::make_unique<SignalListener>(nullptr, fatal_log);
-    signal_listener_thread.start(*signal_listener);
-=======
-    /// Without signals nothing ever writes to the signal pipe, so there is nothing to listen
-    /// for - and the blocking read of that pipe is all the listener thread does. On Windows in
-    /// particular, a fault is reported through Structured Exception Handling rather than a
-    /// signal; a crash there loses the stack trace that this thread would have printed, and
-    /// `AddVectoredExceptionHandler` is what would restore it.
-    signal_listener = std::make_unique<SignalListener>(nullptr, fatal_log);
-    signal_listener_thread.start(*signal_listener);
->>>>>>> theirs
 #endif
         });
 }

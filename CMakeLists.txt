@@ -249,7 +249,6 @@ endif ()
 
 include (cmake/add_warning.cmake)
 
-<<<<<<< ours
 # chdb_spec
 if (USE_MUSL)
     add_definitions(-DUSE_MUSL=1 -D__MUSL__=1)
@@ -264,31 +263,6 @@ endif()
 add_definitions(-DCHDB_PORTABLE_FIBER_LOCAL_TLS=1)
 # chdb_spec
 
-# A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-include (CheckCompilerFlag)
-set (CMAKE_REQUIRED_FLAGS "-Werror=debug-compression-unavailable")
-check_compiler_flag (C   "-gz=zlib" C_COMPILER_SUPPORTS_GZ_ZLIB)
-check_compiler_flag (CXX "-gz=zlib" CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-unset (CMAKE_REQUIRED_FLAGS)
-set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-if (C_COMPILER_SUPPORTS_GZ_ZLIB AND CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-    set (COMPILER_SUPPORTS_GZ_ZLIB ON)
-endif ()
-
-||||||| base
-# A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-include (CheckCompilerFlag)
-set (CMAKE_REQUIRED_FLAGS "-Werror=debug-compression-unavailable")
-check_compiler_flag (C   "-gz=zlib" C_COMPILER_SUPPORTS_GZ_ZLIB)
-check_compiler_flag (CXX "-gz=zlib" CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-unset (CMAKE_REQUIRED_FLAGS)
-set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-if (C_COMPILER_SUPPORTS_GZ_ZLIB AND CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-    set (COMPILER_SUPPORTS_GZ_ZLIB ON)
-endif ()
-
-=======
->>>>>>> theirs
 # Has to precede block_build_time_checks.cmake. `enable_language(CUDA)` runs CMake's own
 # compiler test through `try_compile`, and `FindCUDAToolkit` reaches `find_package(Threads)`,
 # which probes with `check_c_source_compiles`. Both are blocked below, so CUDA gets enabled
@@ -323,26 +297,12 @@ if (OS_LINUX)
 
     if (LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
         # Fold identical code and data sections to reduce binary size.
-<<<<<<< ours
+        # chdb-spec: --icf=safe, not upstream's --icf=all: libchdb.so and the Python module are linked with this
+        # command line (see chdb/build.sh), and they carry code that upstream's review of `all` does not cover.
         # `safe` keeps address-taken functions distinct, as C and C++ require.
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--icf=safe")
         # chdb-spec: also apply to SHARED_LINKER_FLAGS for libchdb.so.
         set (CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--icf=safe")
-||||||| base
-        # `safe` keeps address-taken functions distinct, as C and C++ require.
-        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--icf=safe")
-=======
-        # `all` also folds the functions whose address is taken (`safe` keeps them distinct, as C and C++ require).
-        # This only matters for code that compares the addresses of two different functions with identical bodies.
-        # zlib-ng did so (`zfree == zcfree`, and gRPC's `zfree_gpr` is folded with `zcfree`), which corrupted the heap
-        # in gRPC compression; the implementation of zlib in `src/IO/Deflate` never compares the allocation callbacks.
-        # Most of what `all` adds are instances of one template whose address is stored and called, never compared
-        # (`IAggregateFunctionHelper<T>::addFree`, the type-erased thunks of `std::function`), and the whole Rust
-        # library, whose address-significance table is lost when its symbols are stripped. Data is not affected:
-        # the table produced by `-faddrsig` still keeps the data with a significant address (type tags) unique.
-        # The cost is in diagnostics: a stack trace or a profile attributes a folded function to one of its copies.
-        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--icf=all")
->>>>>>> theirs
     endif ()
 
     # In Release builds, strip residual debug sections that may come from contrib
@@ -1499,22 +1459,10 @@ if (NATIVE_BUILD_TARGETS
         COMMAND ${CMAKE_COMMAND}
             "-G${CMAKE_GENERATOR}"
             "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-<<<<<<< ours
             "-DCMAKE_C_COMPILER=${NATIVE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${NATIVE_CXX_COMPILER}"
-            "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
-            "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
-||||||| base
-            "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-            "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-            "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
-            "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
-=======
-            "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-            "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DCMAKE_C_COMPILER_LAUNCHER=${NATIVE_C_COMPILER_LAUNCHER}"
             "-DCMAKE_CXX_COMPILER_LAUNCHER=${NATIVE_CXX_COMPILER_LAUNCHER}"
->>>>>>> theirs
             "-DCMAKE_BUILD_TYPE=Release"
             # WASM-only: drop the hermetic toolchain (avoids cross-compile recursion +
             # leaked Emscripten toolchain) and point at the host LLD. Empty on non-wasm

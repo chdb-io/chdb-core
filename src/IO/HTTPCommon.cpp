@@ -75,17 +75,12 @@ HTTPSessionPtr makeHTTPSession(
     (void)proxy_configuration;
     (void)connect_time;
     (void)transport;
+    (void)deadline;
     return std::make_shared<WasmHTTPSession>(uri);
 #else
     auto connection_pool = HTTPConnectionPools::instance().getPool(group, uri, proxy_configuration, transport);
-<<<<<<< ours
-    return connection_pool->getConnection(timeouts, connect_time);
-#endif
-||||||| base
-    return connection_pool->getConnection(timeouts, connect_time);
-=======
     return connection_pool->getConnection(timeouts, connect_time, deadline);
->>>>>>> theirs
+#endif
 }
 
 bool isRedirect(const Poco::Net::HTTPResponse::HTTPStatus status)

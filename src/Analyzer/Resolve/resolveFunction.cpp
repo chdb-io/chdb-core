@@ -3291,7 +3291,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     {
         user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
 
-<<<<<<< ours
         /// A SQL or WASM user-defined function is substituted here, long before aggregate
         /// functions are considered, so a Python UDAF of this name - or of the name this
         /// one is a combinator form of - would never run. That registry needs a query
@@ -3315,10 +3314,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 function_name,
                 scope.scope_node->formatASTForErrorMessage());
 
-||||||| base
-=======
         bool is_sql_user_defined_function = false;
->>>>>>> theirs
         if (!lambda_expression_untyped && user_defined_function)
         {
             /// Try to substitute user defined SQL expression

@@ -13,12 +13,8 @@
 #include <Common/QueryFuzzer.h>
 #include <Common/ShellCommand.h>
 #include <Common/Stopwatch.h>
-<<<<<<< ours
 #include "base/types.h"
-||||||| base
-=======
 #include <Common/VectorWithMemoryTracking.h>
->>>>>>> theirs
 #include <Core/ExternalTable.h>
 #include <Core/Settings.h>
 #include <Core/Field.h>
@@ -34,16 +30,10 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFile.h>
 #if USE_CLIENT_AI
-<<<<<<< ours
-#    include <Client/AI/AISQLGenerator.h>
-||||||| base
-#include <Client/AI/AISQLGenerator.h>
-=======
 #include <Client/AI/AIAgent.h>
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIQueryValidation.h>
 #include <Client/AI/QueryContextBuffer.h>
->>>>>>> theirs
 #endif
 #include <boost/program_options.hpp>
 
@@ -53,13 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
-<<<<<<< ours
-||||||| base
-#include <string_view>
-=======
 #include <set>
-#include <string_view>
->>>>>>> theirs
 #include <string>
 #include <string_view>
 #include <mutex>
@@ -591,16 +575,13 @@ public:
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
 
-<<<<<<< ours
     void setProgressCallback(ProgressCallback callback);
     bool hasProgressCallback() const;
     void setProgressValuesCallback(ProgressValuesCallback callback);
     bool hasProgressValuesCallback() const;
-||||||| base
-=======
+
     /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
     static void checkPagerIsSupported(const String & pager_command);
->>>>>>> theirs
 
     /// The setting that the `--format` option and the `format` config key are mirrored into.
     /// In `clickhouse-local`, `--format` has always set both the default input and the default output
@@ -611,23 +592,10 @@ public:
     virtual std::string_view mappedFormatOptionSetting() const { return "output_format"; }
 
     static std::filesystem::path getHistoryFilePath();
-<<<<<<< ours
 
     /// chdb_spec: upstream keeps everything below here private. ChdbClient drives ClientBase
     /// directly - it is the embedded client, not a subclass that only overrides hooks - so the
     /// section stays public. Do not reinstate upstream's `private:` label.
-    /// Runs a small service query against `system.documentation` (used by `processHelpCommand`),
-    /// substituting `{word:String}`, and returns the concatenated result. The query bypasses the normal
-    /// output path, so it neither prints anything nor disturbs the visible query state.
-    Block fetchDocumentation(const String & query, const String & word);
-||||||| base
-private:
-    /// Runs a small service query against `system.documentation` (used by `processHelpCommand`),
-    /// substituting `{word:String}`, and returns the concatenated result. The query bypasses the normal
-    /// output path, so it neither prints anything nor disturbs the visible query state.
-    Block fetchDocumentation(const String & query, const String & word);
-=======
-private:
     /// Runs a small service query with the given query parameters and returns the concatenated
     /// result (used by `processHelpCommand` and by the tools of the AI agent). The query bypasses
     /// the normal output path, so it neither prints anything nor disturbs the visible query state.
@@ -636,7 +604,6 @@ private:
     /// whose result can render them.
     Block fetchInternalQueryResult(
         const String & query, const NameToNameMap & params, bool from_ai_agent = false, bool needs_secret_masking = false);
->>>>>>> theirs
 
     void receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, bool partial_result_on_first_cancel);
     bool receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_);
@@ -680,16 +647,6 @@ private:
 
     void startKeystrokeInterceptorIfExists();
     void stopKeystrokeInterceptorIfExists();
-<<<<<<< ours
-    /// Execute a query and collect all results as a single string (rows separated by newlines)
-    /// Returns empty string on exception
-    std::string executeQueryForSingleString(const std::string & query);
-||||||| base
-
-    /// Execute a query and collect all results as a single string (rows separated by newlines)
-    /// Returns empty string on exception
-    std::string executeQueryForSingleString(const std::string & query);
-=======
 
 #if USE_CLIENT_AI
     /// Print a query the AI agent is about to run, highlighted after the prompt,
@@ -697,7 +654,6 @@ private:
     void echoQueryForAI(const String & query);
 #endif
 
->>>>>>> theirs
     virtual bool supportsLocalMetaCommands() const { return false; }
 
     /// Implements the interactive `help`/`man` meta-command: looks `word` up in `system.documentation`

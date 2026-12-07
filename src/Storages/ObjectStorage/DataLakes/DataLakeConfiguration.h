@@ -17,14 +17,11 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
-<<<<<<< ours
 #if defined(OS_WASM)
 #include <Storages/ObjectStorage/WasmWeb/Configuration.h>
-||||||| base
-=======
+#endif
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Storages/ObjectStorage/GCS/Configuration.h>
->>>>>>> theirs
 #endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFactory.h>

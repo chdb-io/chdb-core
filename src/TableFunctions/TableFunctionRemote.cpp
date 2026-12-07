@@ -14,18 +14,15 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
-<<<<<<< ours
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/parseRemoteDescription.h>
+#include <Common/parseAddress.h>
 #include <Common/RemoteHostFilter.h>
-||||||| base
-=======
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
->>>>>>> theirs
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
@@ -56,7 +53,6 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
 
     ASTs & args = args_func.at(0)->children;
 
-<<<<<<< ours
     /// DDL / arbitrary query execution:
     /// remote('addresses_expr', query = 'DDL or any SQL')
     /// remote('addresses_expr', query = 'DDL or any SQL', 'user')
@@ -186,18 +182,21 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
             }
             else
             {
-                /// Create new cluster from the scratch
+                /// Create new cluster from the scratch.
+                /// chdb: the same as parseRemoteFunctionArguments() does (the limit applies to the total number of
+                /// addresses over the shards and their replicas, and the host filter sees the address split with
+                /// `parseAddress`, so that a bracketed IPv6 literal is checked as such).
                 size_t max_addresses = context->getSettingsRef()[Setting::table_function_remote_max_addresses];
-                std::vector<String> shards = parseRemoteDescription(cluster_description, 0, cluster_description.size(), ',', max_addresses);
+                auto shards = parseRemoteDescriptionWithFailover(
+                    cluster_description, max_addresses, glob_caller, /* limit_total_addresses = */ !arguments_from_stored_definition);
 
-                std::vector<std::vector<String>> names;
+                HostsByShard names;
                 names.reserve(shards.size());
-                for (const auto & shard : shards)
+                for (auto & shard : shards)
                 {
-                    auto replicas = parseRemoteDescription(shard, 0, shard.size(), '|', max_addresses);
-                    if (replicas.empty())
+                    if (shard.replicas.empty())
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard contains zero number of replicas");
-                    names.push_back(std::move(replicas));
+                    names.push_back(std::move(shard.replicas));
                 }
 
                 if (names.empty())
@@ -205,18 +204,18 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
 
                 auto maybe_secure_port = context->getTCPPortSecure();
 
+                const UInt16 default_port
+                    = secure ? (maybe_secure_port ? *maybe_secure_port : DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort();
+
                 /// Check host and port on affiliation allowed hosts.
                 for (const auto & hosts : names)
                 {
                     for (const auto & host : hosts)
                     {
-                        size_t colon = host.find(':');
-                        if (colon == String::npos)
-                            context->getRemoteHostFilter().checkHostAndPort(
-                                host,
-                                toString((secure ? (maybe_secure_port ? *maybe_secure_port : DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort())));
-                        else
-                            context->getRemoteHostFilter().checkHostAndPort(host.substr(0, colon), host.substr(colon + 1));
+                        auto [host_name, port] = parseAddress(host, default_port);
+                        if (host_name.size() >= 2 && host_name.front() == '[' && host_name.back() == ']')
+                            host_name = host_name.substr(1, host_name.size() - 2);
+                        context->getRemoteHostFilter().checkHostAndPort(host_name, toString(port));
                     }
                 }
 
@@ -225,7 +224,7 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
                 ClusterConnectionParameters params{
                     username,
                     password,
-                    static_cast<UInt16>(secure ? (maybe_secure_port ? *maybe_secure_port : DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort()),
+                    default_port,
                     treat_local_as_remote,
                     treat_local_port_as_remote,
                     secure,
@@ -243,16 +242,11 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
         }
     }
 
-    auto parsed = parseRemoteFunctionArguments(args, context, name, is_cluster_function, secure, help_message);
-||||||| base
-    auto parsed = parseRemoteFunctionArguments(args, context, name, is_cluster_function, secure, help_message);
-=======
     /// A stored `CREATE TABLE ... AS remote(...)` keeps loading if it was accepted by the per-stage limit
     /// of an older version, as the `Remote` table engine does.
     auto parsed = parseRemoteFunctionArguments(
         args, context, name, is_cluster_function, secure, help_message, /* dependent_table_id = */ nullptr, glob_caller,
         /* limit_total_addresses = */ !arguments_from_stored_definition);
->>>>>>> theirs
     cluster = std::move(parsed.cluster);
     remote_table_id = std::move(parsed.remote_table_id);
     sharding_key = std::move(parsed.sharding_key);

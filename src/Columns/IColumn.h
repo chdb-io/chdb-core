@@ -898,6 +898,11 @@ public:
             }
 
             chassert(std::as_const(subcolumn)->use_count() == 1);
+
+            /// chdb: sub-columns used to go through `mutate` itself, which materializes borrowed
+            /// (zero-copy) storage; keep doing that at every depth.
+            if (subcolumn->hasBorrowedStorage())
+                subcolumn->materializeBorrowedStorage();
         });
     }
 
@@ -927,14 +932,8 @@ public:
         /// Only now the source can be released: until this point an exception has to leave it valid.
         /// Keeping it alive does not affect the sub-column counters, so it does not hide sharing.
         ptr.reset(); /// Reset use_count to 1.
-<<<<<<< ours
-        res->forEachMutableSubcolumn([](WrappedPtr & subcolumn) { subcolumn = IColumn::mutate(std::move(subcolumn).detach()); });
         if (res->hasBorrowedStorage())
             res->materializeBorrowedStorage();
-||||||| base
-        res->forEachMutableSubcolumn([](WrappedPtr & subcolumn) { subcolumn = IColumn::mutate(std::move(subcolumn).detach()); });
-=======
->>>>>>> theirs
         return res;
     }
 

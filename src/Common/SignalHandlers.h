@@ -108,20 +108,10 @@ private:
     sigset_t saved_mask{};
 };
 
-<<<<<<< ours
-/// Reset the deadly signal handlers to SIG_DFL (like HandledSignals::reset(false)), idempotently.
+/// Reset the deadly signal handlers to their previous actions (like HandledSignals::reset(false)), idempotently.
 /// Safe to call from the sanitizer death callback: it does not construct HandledSignals,
 /// and `lock` must be false there (std::mutex is not async-signal-safe).
 void resetHandledSignals(bool lock = true);
-||||||| base
-/// Reset the deadly signal handlers to SIG_DFL (like HandledSignals::reset(false)), idempotently.
-/// Safe to call from the sanitizer death callback: it does not construct HandledSignals.
-void resetHandledSignals();
-=======
-/// Reset the deadly signal handlers to their previous actions (like HandledSignals::reset(false)), idempotently.
-/// Safe to call from the sanitizer death callback: it does not construct HandledSignals.
-void resetHandledSignals();
->>>>>>> theirs
 
 
 /** The thread that read info about signal or std::terminate from pipe.
@@ -178,8 +168,10 @@ private:
 
 struct HandledSignals
 {
-<<<<<<< ours
-    std::vector<int> handled_signals;
+#if defined(OS_HAS_SIGNAL_HANDLERS)
+    /// Each registered signal with the action `reset` restores, in reverse order.
+    std::vector<std::pair<int, struct sigaction>> handled_signals;
+#endif
     /// Serializes all non-signal-context accesses to `handled_signals`.
     /// chdb appends (addSignalHandler) and clears (reset / chdb_reset_signal_handlers)
     /// happen from several threads under different outer mutexes (CHDB_MUTEX,
@@ -188,14 +180,6 @@ struct HandledSignals
     /// so it can never participate in a lock-ordering cycle. It is intentionally NOT
     /// taken on the async-signal / sanitizer-death-callback path (reset(lock=false)).
     std::mutex handled_signals_mutex;
-||||||| base
-    std::vector<int> handled_signals;
-=======
-#if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// Each registered signal with the action `reset` restores, in reverse order.
-    std::vector<std::pair<int, struct sigaction>> handled_signals;
-#endif
->>>>>>> theirs
     DB::PipeFDs signal_pipe;
     std::atomic_flag fatal_error_printed;
 

@@ -66,18 +66,6 @@ inline ALWAYS_INLINE void * newNoExcept(std::size_t size) noexcept
     return je_malloc(size);
 }
 
-#if !USE_JEMALLOC
-inline ALWAYS_INLINE size_t alignmentForAlignedNew(std::align_val_t align) noexcept
-{
-    size_t alignment = static_cast<size_t>(align);
-    /// POSIX `aligned_alloc` requires alignment >= `sizeof(void *)` (strictly enforced on macOS).
-    /// Mirror libc++'s `operator_new_aligned_impl` in `contrib/llvm-project/libcxx/src/new.cpp`.
-    if (alignment < sizeof(void *))
-        alignment = sizeof(void *);
-    return alignment;
-}
-#endif
-
 inline ALWAYS_INLINE void * newNoExcept(std::size_t size, std::align_val_t align) noexcept
 {
     return je_aligned_alloc(static_cast<size_t>(align), size);
@@ -89,27 +77,24 @@ inline ALWAYS_INLINE void deleteImpl(void * ptr) noexcept
 }
 
 #else
-<<<<<<< ours
 
 inline ALWAYS_INLINE void * newNoExcept(std::size_t size) noexcept
 {
     return __real_malloc(size);
 }
 
-inline ALWAYS_INLINE void * newNoExcept(std::size_t size, std::align_val_t align) noexcept
+inline ALWAYS_INLINE size_t alignmentForAlignedNew(std::align_val_t align) noexcept
 {
     size_t alignment = static_cast<size_t>(align);
     /// POSIX `aligned_alloc` requires alignment >= `sizeof(void *)` (strictly enforced on macOS).
     /// Mirror libc++'s `operator_new_aligned_impl` in `contrib/llvm-project/libcxx/src/new.cpp`.
     if (alignment < sizeof(void *))
         alignment = sizeof(void *);
-||||||| base
-    size_t alignment = static_cast<size_t>(align);
-    /// POSIX `aligned_alloc` requires alignment >= `sizeof(void *)` (strictly enforced on macOS).
-    /// Mirror libc++'s `operator_new_aligned_impl` in `contrib/llvm-project/libcxx/src/new.cpp`.
-    if (alignment < sizeof(void *))
-        alignment = sizeof(void *);
-=======
+    return alignment;
+}
+
+inline ALWAYS_INLINE void * newNoExcept(std::size_t size, std::align_val_t align) noexcept
+{
     size_t alignment = alignmentForAlignedNew(align);
 #if defined(OS_WINDOWS)
     /// `alignedAlloc` would serve zero bytes with one anyway; doing it before rounding up keeps the
@@ -117,7 +102,6 @@ inline ALWAYS_INLINE void * newNoExcept(std::size_t size, std::align_val_t align
     if (size == 0)
         size = 1;
 #endif
->>>>>>> theirs
     return __real_aligned_alloc(alignment, alignUp(size, alignment));
 }
 

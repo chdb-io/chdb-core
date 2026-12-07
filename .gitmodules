@@ -428,3 +428,6 @@
 	path = contrib/gdeflate
 	url = https://github.com/ClickHouse/libdeflate.git
 	branch = gdeflate
+[submodule "contrib/xsimd"]
+	path = contrib/xsimd
+	url = https://github.com/ClickHouse/xsimd

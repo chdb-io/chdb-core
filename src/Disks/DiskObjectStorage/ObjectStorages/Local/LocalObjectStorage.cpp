@@ -67,13 +67,8 @@ namespace
 {
 
 /// Delay each enabled local object-storage operation in the synthetic-IO performance tests.
-<<<<<<< ours
-/// chdb: unused when libfiu is disabled (fiu_do_on expands to nothing), e.g. the lite build.
-||||||| base
-constexpr UInt64 simulated_io_latency_ms = 20;
-=======
 /// Unused without `libfiu` (e.g. on Windows), where `fiu_do_on` expands to nothing.
->>>>>>> theirs
+/// chdb: that includes the builds with libfiu disabled, e.g. the lite build.
 [[maybe_unused]] constexpr UInt64 simulated_io_latency_ms = 20;
 
 struct timespec getMTime(const struct stat & file_stat)

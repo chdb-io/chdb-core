@@ -1110,7 +1110,6 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
     /// are checked for containment in `user_files_path`, so the path must be rejected here, not there.
     throwIfPathContainsEmbeddedNul(path_with_globs);
 
-<<<<<<< ours
 #if defined(OS_WASM)
     /// A name registered on the JS side (db.registerFile) is read lazily via
     /// ReadBufferFromJSFile. Keep the name verbatim — no glob expansion, no fs::
@@ -1123,20 +1122,13 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
         return {path_with_globs};
     }
 #endif
-    fs::path fs_pattern(path_with_globs);
+    fs::path fs_pattern = pathFromString(path_with_globs);
     /// chdb_spec: chDB's user_files_path is empty, so resolving it needs the working directory, which the
     /// process may have removed. Outside the server the result only resolves a relative pattern; an
     /// absolute one does not need it.
     fs::path user_files_absolute_path;
     if (fs_pattern.is_relative() || context->getApplicationType() == Context::ApplicationType::SERVER)
-        user_files_absolute_path = fs::weakly_canonical(user_files_path);
-||||||| base
-    fs::path user_files_absolute_path = fs::weakly_canonical(user_files_path);
-    fs::path fs_pattern(path_with_globs);
-=======
-    fs::path user_files_absolute_path = fs::weakly_canonical(pathFromString(user_files_path));
-    fs::path fs_pattern = pathFromString(path_with_globs);
->>>>>>> theirs
+        user_files_absolute_path = fs::weakly_canonical(pathFromString(user_files_path));
     if (fs_pattern.is_relative())
         fs_pattern = user_files_absolute_path / fs_pattern;
 
@@ -2818,19 +2810,13 @@ Chunk StorageFileSource::generate()
                         return {};
                     }
 
-<<<<<<< ours
-                    bool path_missing = !existsOrFileNameTooLong([&] { return fs::exists(current_path); });
+                    bool path_missing = !existsOrFileNameTooLong([&] { return fs::exists(pathFromString(current_path)); });
 #if defined(OS_WASM)
                     /// A JS-registered file (db.registerFile) has no real FS path; read lazily.
                     if (path_missing && tryGetJSFileSize(current_path))
                         path_missing = false;
 #endif
                     if (path_missing)
-||||||| base
-                    if (!existsOrFileNameTooLong([&] { return fs::exists(current_path); }))
-=======
-                    if (!existsOrFileNameTooLong([&] { return fs::exists(pathFromString(current_path)); }))
->>>>>>> theirs
                     {
                         /// The file existed when it was split, and the other buckets may be read already:
                         /// skipping only this one would return a part of the file.

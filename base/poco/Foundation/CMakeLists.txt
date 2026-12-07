@@ -191,13 +191,7 @@ target_compile_definitions (_poco_foundation
         POCO_UNBUNDLED_ZLIB
     PUBLIC
         POCO_ENABLE_CPP11
-<<<<<<< ours
-        POCO_OS_FAMILY_UNIX
         POCO_NO_SIGNAL_HANDLER
-||||||| base
-        POCO_OS_FAMILY_UNIX
-=======
->>>>>>> theirs
 )
 
 if (OS_WINDOWS)

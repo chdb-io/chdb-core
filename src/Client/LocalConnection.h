@@ -266,13 +266,10 @@ private:
 
     std::optional<LocalQueryState> state;
 
-<<<<<<< ours
     Progress chdb_progress;
-||||||| base
-=======
+
     /// Keeps the thread attached to the ended query until the client releases its output, which the query allocated.
     QueryScope finished_query_scope;
->>>>>>> theirs
 
     /// Last "server" packet.
     std::optional<UInt64> next_packet_type;

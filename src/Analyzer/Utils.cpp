@@ -51,14 +51,10 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
-<<<<<<< ours
 #include <Functions/UserDefined/CApiScalarUDFFactory.h>
 #include <Functions/UserDefined/PythonUDFFactory.h>
-||||||| base
-=======
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
->>>>>>> theirs
 
 #include <Storages/IStorage.h>
 
@@ -1092,11 +1088,18 @@ void replaceColumns(QueryTreeNodePtr & node,
 
 /// An ordinary function by name, including the scalar UDFs chDB's bindings register, which
 /// resolveFunction finds before FunctionFactory but FunctionFactory itself does not know.
-static FunctionOverloadResolverPtr getOrdinaryFunction(const String & name, const ContextPtr & context)
+static FunctionOverloadResolverPtr tryGetChdbFunction(const String & name)
 {
     if (auto function = CHDB::PythonUDFFactory::instance().tryGetFunction(name))
         return function;
     if (auto function = CHDB::CApiScalarUDFFactory::instance().tryGetFunction(name))
+        return function;
+    return nullptr;
+}
+
+static FunctionOverloadResolverPtr getOrdinaryFunction(const String & name, const ContextPtr & context)
+{
+    if (auto function = tryGetChdbFunction(name))
         return function;
     return FunctionFactory::instance().get(name, context);
 }
@@ -1119,15 +1122,14 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
             return;
-<<<<<<< ours
-        auto function = getOrdinaryFunction(name, context);
-||||||| base
-        auto function = FunctionFactory::instance().get(name, context);
-=======
 
         /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
         /// It cannot have the name of a function from there, so the order of the lookups does not matter.
-        auto function = FunctionFactory::instance().tryGet(name, context);
+        /// chdb: so are the Python and C API scalar functions, which are looked up first, as before.
+        auto function = tryGetChdbFunction(name);
+
+        if (!function)
+            function = FunctionFactory::instance().tryGet(name, context);
 
         if (!function)
         {
@@ -1148,7 +1150,6 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         if (!function)
             function = FunctionFactory::instance().get(name, context);
 
->>>>>>> theirs
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
     else if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)

@@ -320,12 +320,7 @@ namespace FailPoints
     extern const char segfault_write_access[];
 }
 
-<<<<<<< ours
-/// Unused when libfiu is disabled (fiu_do_on expands to nothing), e.g. the macOS lite build.
-||||||| base
-static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
-=======
->>>>>>> theirs
+/// chdb: unused when libfiu is disabled (fiu_do_on expands to nothing), e.g. the macOS lite build.
 [[maybe_unused]] static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
 {
 #if defined(ADDRESS_SANITIZER)

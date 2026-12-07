@@ -45,14 +45,8 @@ DatabaseMemory::DatabaseMemory(const String & name_, ContextPtr context_)
 
 DatabaseMemory::DatabaseMemory(const String & name_, UUID uuid, ContextPtr context_)
     : DatabaseWithOwnTablesBase(name_, "DatabaseMemory(" + name_ + ")", context_)
-<<<<<<< ours
-    , data_path(DatabaseCatalog::getDataDirPath(name_) / "")
-    , db_uuid(uuid)
-||||||| base
-    , data_path(DatabaseCatalog::getDataDirPath(name_) / "")
-=======
     , data_path(pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""))
->>>>>>> theirs
+    , db_uuid(uuid)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseMemory::DatabaseMemory");
     /// Temporary database should not have any data at the moment of its creation.

@@ -1289,7 +1289,9 @@ void connection_wrapper::applyAIParams(std::map<std::string, std::string> & para
     consume_string("ai_provider", &DB::AIConfiguration::provider);
     consume_double("ai_temperature", &DB::AIConfiguration::temperature);
     consume_size_t("ai_max_tokens", &DB::AIConfiguration::max_tokens);
-    consume_size_t("ai_timeout_seconds", &DB::AIConfiguration::timeout_seconds);
+    /// chdb: upstream's AI configuration has no request timeout any more (ClickHouse#114043). The key is still
+    /// taken out of the connection string, so that a string with it keeps working, but its value is unused.
+    std::erase_if(params, [](const auto & param) { return Poco::toLower(param.first) == "ai_timeout_seconds"; });
     consume_string("ai_system_prompt", &DB::AIConfiguration::system_prompt);
     consume_size_t("ai_max_steps", &DB::AIConfiguration::max_steps);
     consume_bool("ai_enable_schema_access", &DB::AIConfiguration::enable_schema_access);

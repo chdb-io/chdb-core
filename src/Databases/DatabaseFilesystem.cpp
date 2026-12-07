@@ -1,9 +1,5 @@
-<<<<<<< ours
 #include <Access/LocalFilesystemAccess.h>
-||||||| base
-=======
 #include <base/pathToString.h>
->>>>>>> theirs
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseFilesystem.h>
 
@@ -108,7 +104,6 @@ DatabaseFilesystem::DatabaseFilesystem(
         path_as_fs = user_files_path / path_as_fs;
     }
 
-<<<<<<< ours
     /// chdb_spec: in local mode an empty path is the working directory, which the process may have
     /// removed. The default database overlays such a database on every engine start, so resolving it
     /// here would stop the engine from starting. Leave the path empty: absolute table names still
@@ -123,12 +118,7 @@ DatabaseFilesystem::DatabaseFilesystem(
         }
     }
 
-    path = fs::absolute(path).lexically_normal();
-||||||| base
-    path = fs::absolute(path).lexically_normal();
-=======
     path_as_fs = fs::absolute(path_as_fs).lexically_normal();
->>>>>>> theirs
 
     /// `ec` is set only if stat fails for a reason other than a missing path, e.g. a symlink loop.
     std::error_code ec;

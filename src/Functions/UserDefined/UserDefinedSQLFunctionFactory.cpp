@@ -210,17 +210,10 @@ static void checkCanBeRegistered(
     if (AggregateFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The aggregate function '{}' already exists", function_name);
 
-<<<<<<< ours
-    if (UserDefinedExecutableFunctionFactory::instance().has(
-        function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
-||||||| base
-    if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
-=======
     if (WindowFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
->>>>>>> theirs
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined executable function '{}' already exists", function_name);
 
     /// A SQL function is expanded before other functions are resolved, so it would silently take
@@ -237,16 +230,9 @@ static void checkCanBeRegistered(
 
 static void checkCanBeUnregistered(const ContextPtr & context, const String & function_name)
 {
-<<<<<<< ours
-    if (FunctionFactory::instance().hasNameOrAlias(function_name) || AggregateFunctionFactory::instance().hasNameOrAlias(function_name))
-||||||| base
-    if (FunctionFactory::instance().hasNameOrAlias(function_name) ||
-        AggregateFunctionFactory::instance().hasNameOrAlias(function_name))
-=======
     if (FunctionFactory::instance().hasNameOrAlias(function_name) ||
         AggregateFunctionFactory::instance().hasNameOrAlias(function_name) ||
         WindowFunctionFactory::instance().hasNameOrAlias(function_name))
->>>>>>> theirs
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(

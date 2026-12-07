@@ -16,16 +16,13 @@
 #include <Common/ProfileEventsLogger.h>
 #include <Common/Stopwatch.h>
 
-<<<<<<< ours
+#include <optional>
+
 namespace DB
 {
     /// Check if the process is shutting down (to avoid crashes when Poco::Logger is destroyed)
     bool isShuttingDown();
 }
-||||||| base
-=======
-#include <optional>
->>>>>>> theirs
 
 
 #define LogToStr(x, y) LogToStrImpl(x, y)
