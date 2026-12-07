@@ -1029,6 +1029,13 @@ static ColumnWithTypeAndName readColumnWithDate32Data(const std::shared_ptr<arro
                 : "Date32";
             for (size_t value_i = 0, length = static_cast<size_t>(chunk.length()); value_i < length; ++value_i)
             {
+                /// The slot under a null may hold any value, which is not a day to check.
+                if (chunk.IsNull(value_i))
+                {
+                    column_data.emplace_back(0);
+                    continue;
+                }
+
                 Int32 days_num = static_cast<Int32>(chunk.Value(value_i));
                 if (days_num > max_day || days_num < min_day)
                 {
