@@ -12,6 +12,13 @@ endif()
 set(ICU_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/icu/icu4c/source")
 set(ICUDATA_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/icudata/")
 
+# chDB: the macOS builds link a trimmed data set, 135 KB instead of 33 MB,
+# see contrib/icudata-minimal/README.md.
+option(CHDB_ICU_MINIMAL_DATA "Link the trimmed ICU data from contrib/icudata-minimal" OFF)
+if (CHDB_ICU_MINIMAL_DATA)
+    set(ICUDATA_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/icudata-minimal/")
+endif ()
+
 # These lists of sources were generated from build log of the original ICU build system (configure + make).
 
 set(ICUUC_SOURCES

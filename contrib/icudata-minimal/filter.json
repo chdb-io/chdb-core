@@ -1,0 +1,10 @@
+{
+  "strategy": "additive",
+  "featureFilters": {
+    "normalization": {
+      "includelist": ["nfkc", "nfkc_cf"]
+    },
+    "uemoji": "include",
+    "ulayout": "include"
+  }
+}

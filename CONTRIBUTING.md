@@ -165,8 +165,12 @@ This stops after `libchdb.so`, strips it and copies it to the project root.
 
 The full builds (`chdb/build.sh`, the macOS cross-compile and the static-library scripts) link
 ICU, which `lowerUTF8()`, `upperUTF8()` and the other Unicode case functions need, on Linux and
-macOS. They also build the NLP functions together with libstemmer, which `stem()` and
-`system.stemmers` need and which `ENABLE_NLP` alone does not build: they pass
+macOS. On macOS they pass `-DCHDB_ICU_MINIMAL_DATA=1`, which links a trimmed 135 KB ICU data set
+instead of the full 33 MB one, so collations, the `icu` tokenizer and most charset conversions are
+not available there; see [contrib/icudata-minimal](./contrib/icudata-minimal/README.md).
+
+They also build the NLP functions together with libstemmer, which `stem()` and `system.stemmers`
+need and which `ENABLE_NLP` alone does not build: they pass
 `-DENABLE_NLP=1 -DWITH_LIBSTEMMER=1`, and a build configured by hand needs both flags too.
 `CHDB_ENABLE_NLP=0` leaves the NLP functions out:
 
