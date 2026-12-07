@@ -338,6 +338,24 @@ static void test_sizes(void)
     }
     free(values);
 
+    /* A column of NULLs only. */
+    uint8_t zeros[2] = {0, 0}, all_null[2] = {1, 1}, one_value[2] = {1, 0};
+    chdb_column_source n = column("n", CHDB_LAYOUT_UINT8, zeros);
+    n.type = "Nullable(Nothing)";
+    n.null_encoding = CHDB_NULLS_NULL_BYTES;
+    n.nulls = all_null;
+    if (register_table("nothing", &n, 1, 2, NULL))
+    {
+        expect_csv("SELECT toTypeName(n), count(), countIf(n IS NULL) FROM nothing GROUP BY 1", "\"Nullable(Nothing)\",2,2\n");
+        unregister_table("nothing");
+    }
+    n.nulls = one_value;
+    if (register_table("something", &n, 1, 2, NULL))
+    {
+        expect_query_error("SELECT * FROM something", "holds only NULLs");
+        unregister_table("something");
+    }
+
     chdb_column_source e[2];
     e[0] = column("a", CHDB_LAYOUT_INT32, NULL);
     e[1] = column("s", CHDB_LAYOUT_STRING_VIEWS, NULL);

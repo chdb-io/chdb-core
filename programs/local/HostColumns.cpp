@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -303,7 +304,14 @@ HostColumn::HostColumn(const chdb_column_source & source, uint64_t row_count)
             "Column '{}': type {} cannot hold the NULLs its null encoding marks; make it Nullable", name, type->getName());
 
     const DataTypePtr base = removeNullable(type);
-    if (time_unit != CHDB_TIME_NONE)
+    if (type->isNullable() && WhichDataType(base).isNothing())
+    {
+        /// A column of NULLs only, whatever the layout holds.
+        if (null_encoding == CHDB_NULLS_NONE)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Column '{}': Nullable(Nothing) needs a null encoding", name);
+        conversion = Conversion::Nothing;
+    }
+    else if (time_unit != CHDB_TIME_NONE)
     {
         if (!isTimeType(base))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Column '{}': a time unit needs a date or time type, not {}", name, type->getName());
@@ -398,6 +406,8 @@ ColumnPtr HostColumn::readRows(size_t begin, size_t end) const
             return readTimes(begin, end, null_map);
         case Conversion::Bool:
             return readBools(begin, end, null_map);
+        case Conversion::Nothing:
+            return readNothing(begin, end, null_map);
         case Conversion::Cast:
             break;
     }
@@ -647,6 +657,15 @@ ColumnPtr HostColumn::readBools(size_t begin, size_t end, const ColumnPtr & null
     if (!null_map)
         return column;
     return ColumnNullable::create(std::move(column), null_map);
+}
+
+ColumnPtr HostColumn::readNothing(size_t begin, size_t end, const ColumnPtr & null_map) const
+{
+    const auto & is_null = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+    for (size_t i = 0; i < is_null.size(); ++i)
+        if (!is_null[i])
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Column '{}': row {} is not NULL, but Nullable(Nothing) holds only NULLs", name, begin + i);
+    return ColumnNullable::create(ColumnNothing::create(end - begin), null_map);
 }
 
 HostTable::HostTable(std::vector<HostColumn> columns_, uint64_t row_count_, void * user_data_, void (*destroy_)(void *))

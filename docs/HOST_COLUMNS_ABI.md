@@ -113,7 +113,7 @@ With a null encoding other than `NONE`, the default becomes `Nullable(T)`, and `
 for a dictionary. An explicit `type` must then be `Nullable` too.
 
 With an explicit `type`, values convert as `CAST` does, except that a value which does not fit is an error, not a
-wrapped value. This is the rule `chdb_create_scalar_function` already uses for results. Three cases convert
+wrapped value. This is the rule `chdb_create_scalar_function` already uses for results. Four cases convert
 differently:
 
 - **Date and time types** (`Date`, `Date32`, `DateTime`, `DateTime64`, `Time`, `Time64`) need a `time_unit`.
@@ -124,6 +124,7 @@ differently:
   - An integer in a finer unit than the type's rounds down.
   - The time zone comes from the type, e.g. `DateTime64(6, 'Asia/Shanghai')`.
 - **`Bool`** takes any number: 0 is false, anything else true. R's logical is `INT32` with sentinel `INT32_MIN`.
+- **`Nullable(Nothing)`** takes any layout whose rows are all NULL, such as Julia's `Vector{Missing}`.
 - **`DICTIONARY`**: code `c` is dictionary entry `c - code_base`, and a code outside the dictionary is an error.
   With `SENTINEL`, the sentinel code is NULL. The column then converts from `String`; the default type is
   `LowCardinality(String)`.

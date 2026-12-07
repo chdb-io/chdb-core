@@ -33,6 +33,7 @@ private:
         Cast,   /// read the layout's own type, then cast to `type` (none if they are equal)
         Time,   /// a date or time type, counted in time_unit since epoch_offset
         Bool,   /// any number, 0 is false
+        Nothing, /// Nullable(Nothing): every row is NULL
     };
 
     DB::ColumnPtr readRows(size_t begin, size_t end) const;
@@ -40,6 +41,7 @@ private:
     DB::ColumnPtr readValues(size_t begin, size_t end, const DB::ColumnPtr & null_map) const;
     DB::ColumnPtr readTimes(size_t begin, size_t end, const DB::ColumnPtr & null_map) const;
     DB::ColumnPtr readBools(size_t begin, size_t end, const DB::ColumnPtr & null_map) const;
+    DB::ColumnPtr readNothing(size_t begin, size_t end, const DB::ColumnPtr & null_map) const;
     bool isNull(size_t row) const;
 
     String name;

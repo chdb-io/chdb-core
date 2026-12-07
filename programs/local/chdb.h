@@ -1167,7 +1167,7 @@ typedef enum chdb_time_unit
 // null encoding. A type given with a null encoding must be Nullable too.
 //
 // Values convert to type as CAST does, except that a value which does not fit
-// is an error rather than a wrapped value, with three exceptions:
+// is an error rather than a wrapped value, with four exceptions:
 // - A date or time type (Date, Date32, DateTime, DateTime64, Time, Time64)
 //   needs a time_unit, and takes numbers: a value counts time_units since
 //   epoch_offset, which is 1970-01-01 00:00:00 UTC. A float value rounds to
@@ -1175,6 +1175,7 @@ typedef enum chdb_time_unit
 //   integer in a finer unit than the type's rounds down. The time zone comes
 //   from the type, e.g. DateTime64(6, 'Asia/Shanghai').
 // - Bool takes any number: 0 is false, anything else true.
+// - Nullable(Nothing) takes any layout whose rows are all NULL.
 // - DICTIONARY: code c is dictionary entry c - code_base; a code outside the
 //   dictionary is an error. The column then converts from String.
 //
