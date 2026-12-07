@@ -268,7 +268,12 @@ HostColumn::HostColumn(const chdb_column_source & source, uint64_t row_count)
     {
         if (!source.dictionary)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Column '{}': DICTIONARY needs a dictionary", name);
-        chdb_column_source entries = *source.dictionary;
+        if (source.dictionary->struct_size < sizeof(chdb_column_source))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Column '{}': the dictionary's struct_size is {}, smaller than the {} of chdb_column_source",
+                name, source.dictionary->struct_size, sizeof(chdb_column_source));
+        /// A newer caller's struct may be larger: read the fields this engine knows.
+        chdb_column_source entries;
+        std::memcpy(&entries, source.dictionary, sizeof(entries));
         if (!isStringLayout(static_cast<chdb_layout>(entries.layout)) || entries.null_encoding != CHDB_NULLS_NONE
             || (entries.type && std::strcmp(entries.type, "String") != 0))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Column '{}': the dictionary must be strings without NULLs", name);

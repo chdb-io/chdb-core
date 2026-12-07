@@ -405,6 +405,12 @@ static void test_checks(void)
     c = column("a", CHDB_LAYOUT_DICTIONARY, ints);
     c.code_layout = CHDB_LAYOUT_INT32;
     register_table("no_dictionary", &c, 1, 2, "needs a dictionary");
+    chdb_column_source old_dictionary = column(NULL, CHDB_LAYOUT_STRING_VIEWS, strings);
+    old_dictionary.lengths = lengths;
+    old_dictionary.struct_size = 16;
+    c.dictionary = &old_dictionary;
+    c.dictionary_size = 2;
+    register_table("small_dictionary", &c, 1, 2, "the dictionary's struct_size");
     c = column("a", CHDB_LAYOUT_INT32, (const char *)ints + 1);
     register_table("misaligned", &c, 1, 1, "not aligned");
     c = column("a", CHDB_LAYOUT_INT32, ints);

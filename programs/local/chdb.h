@@ -1191,7 +1191,7 @@ typedef struct chdb_column_source
     const int64_t * offsets;       // STRING_OFFSETS: row_count + 1 non-decreasing byte offsets into values
     const int64_t * lengths;       // STRING_VIEWS: row_count byte lengths
     const uint8_t * nulls;         // NULL_BYTES and VALIDITY_BITS
-    const struct chdb_column_source * dictionary; // DICTIONARY: the entries, a string column without NULLs
+    const struct chdb_column_source * dictionary; // DICTIONARY: the entries, a string column without NULLs, versioned the same way
     int64_t null_bit_offset;       // VALIDITY_BITS: the bit that holds row 0
     int64_t null_sentinel;         // SENTINEL
     int64_t epoch_offset;          // the value, in time_unit, of 1970-01-01 00:00:00 UTC
