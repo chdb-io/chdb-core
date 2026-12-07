@@ -9,6 +9,13 @@
 #include <Interpreters/Context.h>
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
+<<<<<<< ours
+||||||| base
+#include <Poco/SplitterChannel.h>
+=======
+#include <Poco/SplitterChannel.h>
+#include <Poco/Thread.h>
+>>>>>>> theirs
 #include <Poco/Util/Application.h>
 
 #include <boost/program_options/positional_options.hpp>

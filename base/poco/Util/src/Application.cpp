@@ -13,7 +13,6 @@
 
 
 #include "Poco/Util/Application.h"
-#include "Poco/Util/SystemConfiguration.h"
 #include "Poco/Util/MapConfiguration.h"
 #include "Poco/Util/PropertyFileConfiguration.h"
 #include "Poco/Util/IniFileConfiguration.h"
@@ -88,12 +87,12 @@ void Application::setup()
 {
 	poco_assert (_pInstance == 0);
 
-	_pConfig->add(new SystemConfiguration, PRIO_SYSTEM, false, false);
 	_pConfig->add(new MapConfiguration, PRIO_APPLICATION, true, false);
 
 	addSubsystem(new LoggingSubsystem);
 
 #if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
+<<<<<<< ours
 	/// The working directory may have been removed (a long-running process, a test runner's
 	/// temporary directory). Nothing needs it to start, so leave _workingDirAtLaunch empty
 	/// rather than failing every Application -- including libchdb's engine -- with a bare
@@ -114,6 +113,15 @@ void Application::setup()
 	/// useful either: it siglongjmps to a buffer registered by poco_throw_on_signal, which
 	/// has no users here, so it always falls through to std::abort(). Deadly signals are
 	/// handled by HandledSignals::setupCommonDeadlySignalHandlers() instead.
+||||||| base
+	_workingDirAtLaunch = Path::current();
+
+	#if !defined(_DEBUG)
+	Poco::SignalHandler::install();
+	#endif
+=======
+	_workingDirAtLaunch = Path::current();
+>>>>>>> theirs
 #else
 	setUnixOptions(false);
 #endif
