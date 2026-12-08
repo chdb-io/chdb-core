@@ -567,8 +567,8 @@ jobs:
 
               if [ "$BM25_ONLY" == "true" ]; then
                 python -m pip install -q pytest
-                (cd tests && python -m pytest -q test_bm25_scoring.py test_cluster_layout_vector_search.py)
-                echo "BM25 and cluster-layout tests PASSED on Python $version"
+                (cd tests && python -m pytest -q test_bm25_scoring.py test_cluster_layout_vector_search.py test_clustered_vector_merge_tree.py)
+                echo "BM25, cluster-layout and IVF tests PASSED on Python $version"
                 continue
               fi
 
