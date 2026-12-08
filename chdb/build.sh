@@ -389,11 +389,24 @@ if [ "$(uname)" == "Linux" ]; then
     true
 fi
 
+# The module finds the pybind11 stubs in its own directory, where the wheel has them. The rpath
+# to the build directory is on the command line, or in the response file when CMake links through
+# one. Left in, auditwheel copies the stubs into chdb_core.libs and rewrites the module with
+# patchelf, which can break it: after the sync to ClickHouse 512a233a6dd, PT_DYNAMIC ended up
+# outside every PT_LOAD and ld.so crashed loading the module.
 if [ "$(uname)" == "Darwin" ]; then
-    PYCHDB_CMD=$(echo ${PYCHDB_CMD} | sed 's|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,@loader_path|g')
+    PYBIND11_RPATH_SED='s|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,@loader_path|g'
+else
+    PYBIND11_RPATH_SED='s|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,$ORIGIN|g'
+fi
+PYCHDB_CMD=$(echo ${PYCHDB_CMD} | sed "${PYBIND11_RPATH_SED}")
+if [ -n "${USING_RESPONSE_FILE}" ]; then
+    ${SED_INPLACE} "${PYBIND11_RPATH_SED}" CMakeFiles/pychdb.rsp
+fi
+
+if [ "$(uname)" == "Darwin" ]; then
     PYCHDB_CMD="${PYCHDB_CMD} -Wl,-exported_symbols_list,${CHDB_DIR}/pychdb_export_macos.txt"
 else
-    PYCHDB_CMD=$(echo ${PYCHDB_CMD} | sed 's|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,\$ORIGIN|g')
     # The version script exports these names; --undefined keeps their objects
     # linked into the Python module when they come from static archives.
     PYCHDB_CMD="${PYCHDB_CMD} -Wl,--undefined=PyInit__chdb -Wl,--undefined=chdb_adbc_init -Wl,--undefined=AdbcDriverInit -Wl,--version-script=${CHDB_DIR}/pychdb_export.map"
