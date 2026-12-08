@@ -59,11 +59,6 @@ int platformUnlockFile(int fd);
 /// with `errno` set.
 int platformTruncate(const std::string & path, UInt64 size);
 
-/// `open(O_RDWR)` by a UTF-8 path. The Windows CRT's `_open` interprets a narrow path through
-/// the active code page, mangling any path with a character outside it, so this goes through
-/// `_wopen` with the path converted from UTF-8. Reports failure as `-1` with `errno` set.
-int platformOpenReadWrite(const std::string & path);
-
 /// Opens a directory, for no purpose other than passing the descriptor to `platformFDataSync` -
 /// which is how MergeTree makes a rename durable. `open(O_DIRECTORY)` on POSIX; on Windows the
 /// CRT's `_open` refuses a directory outright, so this goes through `CreateFileW` with
@@ -96,10 +91,6 @@ int platformRmdir(const std::string & path);
 /// `utime(2)`: set a file's access and modification times.
 int platformSetFileTimes(const std::string & path, time_t access_time, time_t modification_time);
 
-/// `chmod(2)`. Windows has no POSIX permission bits; the CRT's `_wchmod` maps the owner write
-/// bit onto the read-only file attribute and ignores the rest, which is the closest it gets.
-int platformChmod(const std::string & path, mode_t mode);
-
 /// A file's identity, size and modification time at full precision - the parts `stat` cannot
 /// report on Windows, where the CRT's `struct stat` carries whole seconds and a zero `st_ino`
 /// (see src/Common/createHardLink.cpp). NTFS itself keeps 100-nanosecond timestamps and a
@@ -124,7 +115,9 @@ int platformFileVersionOfDescriptor(int fd, PlatformFileVersion & out);
 /// Whether the file behind an open descriptor has no names left, so that nothing can open it again:
 /// `st_nlink == 0` on POSIX. On Windows a file that is deleted while it is open either loses its
 /// last link at once (POSIX delete semantics) or stays with its delete pending until the last
-/// handle is closed; both count. Returns `1` or `0`, or `-1` with `errno` set on failure.
+/// handle is closed; both count, but only for the last link: a file that lost the name it was
+/// opened by and still has another hard link is not unlinked.
+/// Returns `1` or `0`, or `-1` with `errno` set on failure.
 int platformIsDescriptorUnlinked(int fd);
 
 }

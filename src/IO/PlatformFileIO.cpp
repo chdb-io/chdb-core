@@ -1,10 +1,14 @@
 #include <IO/PlatformFileIO.h>
 
 #include <base/pathToString.h>
+#include <Common/SipHash.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <limits>
+#include <mutex>
+#include <string>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -76,6 +80,74 @@ OVERLAPPED makeOffset(size_t offset)
     return overlapped;
 }
 
+/// A console in cooked mode does not deliver UTF-8 through `ReadFile`, even with the input code
+/// page set to `CP_UTF8`: on older Windows 10 releases every non-ASCII character arrives as a NUL
+/// byte, and a line of only such characters reads as zero bytes, which is the end of the stream.
+/// Read UTF-16 with `ReadConsoleW` and convert it here instead. One line can convert to more bytes
+/// than the caller asked for; the rest is kept for the next read. There is one console input per
+/// process, so one buffer is enough.
+Int64 readConsoleAsUTF8(HANDLE handle, char * to, size_t bytes)
+{
+    static std::mutex mutex;
+    static std::string pending;
+    /// A high surrogate that ended the previous read: the console hands over a long line in pieces,
+    /// and a piece can end in the middle of a surrogate pair. Converted alone, either half would
+    /// become U+FFFD, so it waits for the low surrogate that starts the next piece.
+    static wchar_t pending_high_surrogate = 0;
+    std::lock_guard lock(mutex);
+
+    while (pending.empty())
+    {
+        wchar_t wide[4096 + 1];
+        DWORD carried = 0;
+        if (pending_high_surrogate)
+        {
+            wide[0] = pending_high_surrogate;
+            carried = 1;
+        }
+
+        DWORD chars_read = 0;
+        if (!ReadConsoleW(handle, wide + carried, static_cast<DWORD>(std::size(wide) - carried), &chars_read, nullptr))
+        {
+            errno = EIO;
+            return -1;
+        }
+
+        /// Ctrl+Z at the start of the input is the end of the stream, as `ReadFile` reports it.
+        if (chars_read > 0 && wide[carried] == 0x1A)
+            return 0;
+
+        /// Nothing was read but the console is still open (e.g. the read was interrupted by
+        /// Ctrl+C, which is handled elsewhere): wait for the next input rather than report EOF.
+        if (chars_read == 0)
+            continue;
+
+        DWORD chars = carried + chars_read;
+        pending_high_surrogate = 0;
+        if (IS_HIGH_SURROGATE(wide[chars - 1]))
+        {
+            pending_high_surrogate = wide[chars - 1];
+            --chars;
+            if (chars == 0)
+                continue;
+        }
+
+        const int size = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars), nullptr, 0, nullptr, nullptr);
+        if (size <= 0)
+        {
+            errno = EIO;
+            return -1;
+        }
+        pending.resize(size);
+        WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars), pending.data(), size, nullptr, nullptr);
+    }
+
+    const size_t copied = std::min(bytes, pending.size());
+    std::memcpy(to, pending.data(), copied);
+    pending.erase(0, copied);
+    return static_cast<Int64>(copied);
+}
+
 }
 
 Int64 platformRead(int fd, char * to, size_t bytes)
@@ -83,6 +155,9 @@ Int64 platformRead(int fd, char * to, size_t bytes)
     auto * handle = toHandle(fd);
     if (handle == INVALID_HANDLE_VALUE)
         return -1;
+
+    if (DWORD console_mode = 0; GetFileType(handle) == FILE_TYPE_CHAR && GetConsoleMode(handle, &console_mode))
+        return readConsoleAsUTF8(handle, to, bytes);
 
     DWORD bytes_read = 0;
     if (!ReadFile(handle, to, clampCount(bytes), &bytes_read, nullptr))
@@ -250,11 +325,6 @@ int platformTruncate(const std::string & path, UInt64 size)
     return 0;
 }
 
-int platformOpenReadWrite(const std::string & path)
-{
-    return platformOpenFile(path, _O_RDWR, 0);
-}
-
 int platformOpenFile(const std::string & path, int flags, int mode)
 {
     const int fd = ::_wopen(pathFromString(path).c_str(), flags | _O_BINARY, mode);
@@ -360,11 +430,6 @@ int platformSetFileTimes(const std::string & path, time_t access_time, time_t mo
     return 0;
 }
 
-int platformChmod(const std::string & path, mode_t mode)
-{
-    return ::_wchmod(pathFromString(path).c_str(), static_cast<int>(mode));
-}
-
 namespace
 {
 
@@ -385,6 +450,22 @@ int fileVersionFromHandle(HANDLE handle, PlatformFileVersion & out)
     out.mtime_nsec = static_cast<Int64>(ticks % ticks_per_second) * 100;
     out.device_id = info.dwVolumeSerialNumber;
     out.file_id = (static_cast<UInt64>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+
+    /// The 64-bit index above is a legacy view of a 128-bit file ID, and on ReFS two files can
+    /// share it. `FileIdInfo` reports the full ID with a 64-bit volume serial. On NTFS its upper
+    /// half is zero and the lower half is the index above, so the identity stays exact there; for a
+    /// full 128-bit ID keep a hash of it, whose chance of a collision is negligible, rather than a
+    /// truncation that is documented to collide.
+    if (FILE_ID_INFO id_info{}; GetFileInformationByHandleEx(handle, FileIdInfo, &id_info, sizeof(id_info)))
+    {
+        UInt64 id_low = 0;
+        UInt64 id_high = 0;
+        static_assert(sizeof(id_info.FileId.Identifier) == sizeof(id_low) + sizeof(id_high));
+        std::memcpy(&id_low, id_info.FileId.Identifier, sizeof(id_low));
+        std::memcpy(&id_high, id_info.FileId.Identifier + sizeof(id_low), sizeof(id_high));
+        out.device_id = id_info.VolumeSerialNumber;
+        out.file_id = id_high == 0 ? id_low : sipHash64(reinterpret_cast<const char *>(id_info.FileId.Identifier), sizeof(id_info.FileId.Identifier));
+    }
     out.size = (static_cast<UInt64>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     out.is_regular_file = !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
     return 0;
@@ -435,7 +516,10 @@ int platformIsDescriptorUnlinked(int fd)
         errno = EIO;
         return -1;
     }
-    return info.DeletePending || info.NumberOfLinks == 0;
+    /// Not `DeletePending`: it is about the link this handle was opened by, and is set as soon as that
+    /// one name is removed, while the file may still be reachable by another hard link. `NumberOfLinks`
+    /// does not count the links whose delete is pending, so it is zero exactly when no name is left.
+    return info.NumberOfLinks == 0;
 }
 
 int platformOpenDirectory(const std::string & path)
@@ -515,11 +599,6 @@ int platformTruncate(const std::string & path, UInt64 size)
     return ::truncate(path.c_str(), static_cast<off_t>(size));
 }
 
-int platformOpenReadWrite(const std::string & path)
-{
-    return ::open(path.c_str(), O_RDWR);
-}
-
 int platformOpenDirectory(const std::string & path)
 {
     /// macOS has no `O_DIRECTORY`; a plain read-only open of a directory works there.
@@ -556,11 +635,6 @@ int platformSetFileTimes(const std::string & path, time_t access_time, time_t mo
     times.actime = access_time;
     times.modtime = modification_time;
     return ::utime(path.c_str(), &times);
-}
-
-int platformChmod(const std::string & path, mode_t mode)
-{
-    return ::chmod(path.c_str(), mode);
 }
 
 namespace

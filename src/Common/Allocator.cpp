@@ -11,11 +11,11 @@
 #include <base/errnoToString.h>
 #include <base/getPageSize.h>
 
+#include <Poco/Environment.h>
+#include <Poco/Logger.h>
 #if !defined(OS_WINDOWS)
 #include <sys/mman.h> /// MADV_POPULATE_WRITE
 #endif
-#include <Poco/Environment.h>
-#include <Poco/Logger.h>
 
 #if USE_JEMALLOC
 #    include <jemalloc/jemalloc.h>
@@ -163,8 +163,7 @@ void * Allocator<clear_memory_, populate>::alloc(size_t size, size_t alignment)
 }
 
 
-template <bool clear_memory_, bool populate>
-void Allocator<clear_memory_, populate>::free(void * buf, size_t size, size_t /* alignment */)
+void AllocatorCommon::free(void * buf, size_t size)
 {
     try
     {

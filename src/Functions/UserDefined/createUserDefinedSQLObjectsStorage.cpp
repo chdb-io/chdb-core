@@ -36,7 +36,7 @@ std::unique_ptr<IUserDefinedSQLObjectsStorage> createUserDefinedSQLObjectsStorag
     {
         global_context->setPath(pathToGenericString(pathFromString(config.getString("path")) / ""));
     }
-    
+
     String default_path = pathToGenericString(pathFromString(global_context->getPath()) / "user_defined" / "");
     String path = config.getString(disk_path_key, default_path);
     return std::make_unique<UserDefinedSQLObjectsDiskStorage>(global_context, path);

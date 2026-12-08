@@ -3,7 +3,6 @@
 #include <Client/ClientBase.h>
 #include <Client/ReplxxLineReader.h>
 #include <Common/Exception.h>
-#include <Common/ErrnoException.h>
 #include <Common/getUserHomePath.h>
 #include <Common/SignalHandlers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -51,7 +50,7 @@ namespace ErrorCodes
 
 LineReader::Patterns DisksApp::query_extenders = {"\\"};
 LineReader::Patterns DisksApp::query_delimiters = {""};
-String DisksApp::word_break_characters = " \t\v\f\a\b\r\n";
+[[clang::no_destroy]] String DisksApp::word_break_characters = " \t\v\f\a\b\r\n";
 
 CommandPtr DisksApp::getCommandByName(const String & command) const
 {
@@ -211,7 +210,7 @@ bool DisksApp::processQueryText(const String & text)
     {
         return true;
     }
-    if (exit_strings.contains(text))
+    if (isExitString(text))
         return false;
     CommandPtr command;
 
@@ -279,8 +278,13 @@ void DisksApp::runInteractiveReplxx()
         .word_break_characters = word_break_characters,
         .highlighter = {},
     };
-    ReplxxLineReader lr(std::move(reader_options));
-    lr.enableBracketedPaste();
+    /// See `ReplxxLineReader::canRenderTo`.
+    std::unique_ptr<LineReader> lr;
+    if (ReplxxLineReader::canRenderTo(STDOUT_FILENO))
+        lr = std::make_unique<ReplxxLineReader>(std::move(reader_options));
+    else
+        lr = std::make_unique<LineReader>(history_file, /* multiline */ false, query_extenders, query_delimiters);
+    lr->enableBracketedPaste();
 
     while (true)
     {
@@ -288,7 +292,7 @@ void DisksApp::runInteractiveReplxx()
         String prompt = "\x1b[1;34m" + disk_with_path.getDisk()->getName() + "\x1b[0m:" + "\x1b[1;31m" + disk_with_path.getCurrentPath()
             + "\x1b[0m$ ";
 
-        auto input = lr.readLine(prompt, "\x1b[1;31m:-] \x1b[0m");
+        auto input = lr->readLine(prompt, "\x1b[1;31m:-] \x1b[0m");
         if (input.empty())
             break;
 
@@ -436,19 +440,6 @@ void DisksApp::initializeHistoryFile()
         history_file = config().getString("history-file");
     else
         history_file = home_path + "/.disks-file-history";
-
-    if (!history_file.empty() && !fs::exists(pathFromString(history_file)))
-    {
-        try
-        {
-            FS::createFile(history_file);
-        }
-        catch (const ErrnoException & e)
-        {
-            if (e.getErrno() != EEXIST)
-                throw;
-        }
-    }
 
     history_max_entries = config().getUInt("history-max-entries", 1000000);
 }

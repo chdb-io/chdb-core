@@ -7,6 +7,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <base/EnumReflection.h>
 #include <base/getFQDNOrHostName.h>
+#include <base/sanitizer_defs.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Poco/Net/HTTPRequest.h>
@@ -166,6 +167,7 @@ ClientInfo::ClientInfo()
     initial_address = Poco::Net::SocketAddress();
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 std::optional<Poco::Net::SocketAddress> ClientInfo::getLastForwardedFor() const
 {
     if (forwarded_for.empty())
@@ -344,6 +346,16 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         else
             writeBinary(static_cast<UInt8>(0), out);
     }
+
+    /// Both are sent for all interfaces, `http_host` too: the interface of a query that came over HTTP
+    /// does not stay `HTTP` on every hop (a server that got the query through a cluster with a secret
+    /// forwards it as `TCP_INTERSERVER`, the web terminal runs it as `LOCAL`), and the host name
+    /// under which the client addressed the cluster has to survive that.
+    if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+    {
+        writeBinary(http_host, out);
+        writeBinary(tls_sni, out);
+    }
 }
 
 
@@ -499,6 +511,12 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         else
             current_roles.reset();
     }
+
+    if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+    {
+        readStringBinaryGrowing(http_host, in);
+        readStringBinaryGrowing(tls_sni, in);
+    }
 }
 
 
@@ -547,15 +565,6 @@ void ClientInfo::setInitiatorVersionIfUnset()
         return;
 
     setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
-}
-
-bool ClientInfo::clientVersionEquals(const ClientInfo & other, bool compare_patch) const
-{
-    bool patch_equals = compare_patch ? client_version_patch == other.client_version_patch : true;
-    return client_version_major == other.client_version_major &&
-           client_version_minor == other.client_version_minor &&
-           patch_equals &&
-           client_tcp_protocol_version == other.client_tcp_protocol_version;
 }
 
 const String & ClientInfo::getClientHostName() const
@@ -630,12 +639,20 @@ void ClientInfo::setFromHTTPRequest(const Poco::Net::HTTPRequest & request)
     else if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD)
         http_method = ClientInfo::HTTPMethod::HEAD;
 
+    http_host = request.get("Host", "");
     http_user_agent = request.get("User-Agent", "");
     http_referer = request.get("Referer", "");
-    forwarded_for = request.get("X-Forwarded-For", "");
+    forwarded_for.clear();
 
     for (const auto & header : request)
     {
+        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
+        {
+            if (!forwarded_for.empty())
+                forwarded_for += ", ";
+            forwarded_for += header.second;
+        }
+
         /// These headers can contain authentication info and shouldn't be accessible by the user.
         String key_lowercase = Poco::toLower(header.first);
         if (key_lowercase.starts_with("x-clickhouse") || key_lowercase == "authentication" || key_lowercase == "authorization")

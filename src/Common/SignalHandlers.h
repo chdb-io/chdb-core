@@ -108,7 +108,7 @@ private:
     sigset_t saved_mask{};
 };
 
-/// Reset the deadly signal handlers to SIG_DFL (like HandledSignals::reset(false)), idempotently.
+/// Reset the deadly signal handlers to their previous actions (like HandledSignals::reset(false)), idempotently.
 /// Safe to call from the sanitizer death callback: it does not construct HandledSignals,
 /// and `lock` must be false there (std::mutex is not async-signal-safe).
 void resetHandledSignals(bool lock = true);
@@ -168,7 +168,10 @@ private:
 
 struct HandledSignals
 {
-    std::vector<int> handled_signals;
+#if defined(OS_HAS_SIGNAL_HANDLERS)
+    /// Each registered signal with the action `reset` restores, in reverse order.
+    std::vector<std::pair<int, struct sigaction>> handled_signals;
+#endif
     /// Serializes all non-signal-context accesses to `handled_signals`.
     /// chdb appends (addSignalHandler) and clears (reset / chdb_reset_signal_handlers)
     /// happen from several threads under different outer mutexes (CHDB_MUTEX,

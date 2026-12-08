@@ -5,6 +5,8 @@ if (USE_CLANG_TIDY)
 endif ()
 
 configure_file(GitHash.cpp.in GitHash.generated.cpp)
+# Changes with every commit.
+clickhouse_add_no_lto_sources(common ${CMAKE_CURRENT_BINARY_DIR}/GitHash.generated.cpp)
 
 set (SRCS
     argsToConfig.cpp
@@ -54,6 +56,11 @@ if (OS_WINDOWS)
     list (APPEND SRCS ../glibc-compatibility/musl/lgamma.c)
     # Third-party code, compiled as is: it has no prototype for `lgamma_r` and falls through `case`s.
     set_source_files_properties (../glibc-compatibility/musl/lgamma.c PROPERTIES COMPILE_OPTIONS "-w")
+endif ()
+
+# The UBSan runtime of a CFI diagnostic build lists modules through `dl_iterate_phdr` with a callback that has no CFI type.
+if (ENABLE_CFI_DIAGNOSTICS)
+    set_source_files_properties (phdr_cache.cpp PROPERTIES COMPILE_OPTIONS "-fno-sanitize=cfi-icall")
 endif ()
 
 add_library (common ${SRCS})

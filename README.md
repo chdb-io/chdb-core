@@ -587,6 +587,25 @@ Progress options: `progress=auto` | `progress=tty` | `progress=err` | `progress=
 </details>
 
 <details>
+<summary><b>KeeperMap with the Embedded Keeper</b></summary>
+
+`embedded_keeper=1` runs a single-node ClickHouse Keeper inside the engine, stored under the database path, so
+[KeeperMap](https://clickhouse.com/docs/en/engines/table-engines/special/keeper-map) tables work without a ZooKeeper
+or Keeper server. It is off by default and needs a persistent path.
+
+```python
+import chdb
+
+conn = chdb.connect("mydata.db?embedded_keeper=1")
+conn.query("CREATE TABLE IF NOT EXISTS leases (k String, owner String) ENGINE = KeeperMap('/leases') PRIMARY KEY k")
+conn.query("INSERT INTO leases SETTINGS keeper_map_strict_mode = 1 VALUES ('job-1', 'worker-a')")
+```
+
+See [docs/EMBEDDED_KEEPER.md](docs/EMBEDDED_KEEPER.md) for the data layout, durability, readiness and shutdown.
+
+</details>
+
+<details>
 <summary><b>AI-assisted SQL Generation</b></summary>
 
 ```python

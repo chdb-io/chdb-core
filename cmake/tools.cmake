@@ -22,6 +22,10 @@ endif ()
 message (STATUS "Using compiler:\n${COMPILER_SELF_IDENTIFICATION}")
 
 # Require minimum compiler versions
+set (CLANG_MINIMUM_VERSION 22)
+# chdb: upstream requires Clang 22 (ClickHouse#137065) because Clang 21 reports -Wpsabi in x86-64 builds below AVX
+# (X86_ARCH_LEVEL 1 or 2). chDB builds x86-64 at the default level 3, and its CI and build machines install Clang 21
+# (`llvm.sh 21` in .github/workflows), so Clang 21 stays allowed until they move to Clang 22.
 set (CLANG_MINIMUM_VERSION 21)
 if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
     message (FATAL_ERROR "Compilation with Clang version ${CMAKE_CXX_COMPILER_VERSION} is unsupported, the minimum required version is ${CLANG_MINIMUM_VERSION}.")
@@ -53,7 +57,7 @@ macro(ch_find_program var)
 endmacro()
 
 if (NOT LINKER_NAME)
-    if (OS_LINUX AND NOT ARCH_S390X)
+    if (OS_LINUX)
         ch_find_program (LLD_PATH NAMES "ld.lld-${COMPILER_VERSION_MAJOR}" "ld.lld")
     elseif (OS_DARWIN)
         ch_find_program (LLD_PATH NAMES "ld64.lld-${COMPILER_VERSION_MAJOR}" "ld64.lld" "ld")
@@ -81,12 +85,21 @@ if (LINKER_NAME)
     set (CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} --ld-path=${LLD_PATH}")
 endif ()
 
+# Ask the linker what it is: `LINKER_NAME` can be an alias such as `ld` for `lld`.
+set (LINKER_IS_LLD 0)
+if (LINKER_NAME AND NOT USING_DUMMY_LAUNCHERS)
+    execute_process (COMMAND "${LLD_PATH}" --version OUTPUT_VARIABLE LINKER_VERSION_OUTPUT ERROR_QUIET)
+    if (LINKER_VERSION_OUTPUT MATCHES "LLD [0-9]")
+        set (LINKER_IS_LLD 1)
+    endif ()
+endif ()
+
 if (LINKER_NAME)
     message(STATUS "Using linker: ${LINKER_NAME}")
 elseif (OS_WASM)
     # `emcc` drives `wasm-ld` itself and takes no `--ld-path`.
     message(STATUS "Using linker: <wasm-ld, through emcc>")
-elseif (NOT ARCH_S390X AND NOT OS_FREEBSD AND NOT OS_SUNOS)
+elseif (NOT OS_FREEBSD AND NOT OS_SUNOS)
     message (FATAL_ERROR "The only supported linker is LLVM's LLD, but we cannot find it.")
 else ()
     message(STATUS "Using linker: <default>")
@@ -117,6 +130,9 @@ message(STATUS "Using install-name-tool: ${CMAKE_INSTALL_NAME_TOOL}")
 ch_find_program (OBJCOPY_PATH NAMES "llvm-objcopy-${COMPILER_VERSION_MAJOR}" "llvm-objcopy" "objcopy")
 if (OBJCOPY_PATH)
     message (STATUS "Using objcopy: ${OBJCOPY_PATH}")
+    # The Rust symbol post-processing scripts are invoked with CMAKE_OBJCOPY, so keep it in sync with
+    # the objcopy resolved above, as is already done for CMAKE_AR and CMAKE_RANLIB.
+    set (CMAKE_OBJCOPY "${OBJCOPY_PATH}")
 else ()
     # objcopy is only needed for split_debug_symbols (keeper), which is disabled in chdb builds.
     # On macOS without Homebrew LLVM, llvm-objcopy is not shipped by Xcode CLT — downgrade to warning.

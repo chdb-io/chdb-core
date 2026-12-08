@@ -34,11 +34,42 @@ if(CHDB_CROSSCOMPILING)
 
     message(STATUS "Cross-compiling: Using Python ${Python_VERSION} include directory: ${Python_INCLUDE_DIRS}")
 else()
+    # chdb: ClickHouse blocks `find_library`, `find_path` and `find_file` at configure time
+    # (cmake/block_build_time_checks.cmake), and the Development component of FindPython needs them.
+    # Only the version and the headers of the interpreter are used here (nothing links libpython),
+    # so ask the interpreter for them, as FindPython itself does; `find_program` stays allowed.
     if (DEFINED PYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION)
-        find_package(Python ${PYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION} EXACT REQUIRED COMPONENTS Interpreter Development)
+        set(CHDB_PYTHON_NAMES "python${PYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION}" python3 python)
     else()
-        find_package(Python REQUIRED COMPONENTS Interpreter Development)
+        set(CHDB_PYTHON_NAMES python3 python)
     endif()
+    if (NOT Python_EXECUTABLE)
+        find_program(Python_EXECUTABLE NAMES ${CHDB_PYTHON_NAMES} REQUIRED)
+    endif()
+    execute_process(
+        COMMAND "${Python_EXECUTABLE}" -c "import sys, sysconfig; print(sys.version_info[0]); print(sys.version_info[1]); print(sys.version_info[2]); print(sysconfig.get_paths()['include'])"
+        OUTPUT_VARIABLE CHDB_PYTHON_INFO
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE CHDB_PYTHON_RESULT)
+    if (NOT CHDB_PYTHON_RESULT EQUAL 0)
+        message(FATAL_ERROR "Cannot get the version and the include directory of Python from ${Python_EXECUTABLE}")
+    endif()
+    string(REPLACE "\n" ";" CHDB_PYTHON_INFO "${CHDB_PYTHON_INFO}")
+    list(GET CHDB_PYTHON_INFO 0 Python_VERSION_MAJOR)
+    list(GET CHDB_PYTHON_INFO 1 Python_VERSION_MINOR)
+    list(GET CHDB_PYTHON_INFO 2 Python_VERSION_PATCH)
+    list(GET CHDB_PYTHON_INFO 3 Python_INCLUDE_DIRS)
+    set(Python_VERSION "${Python_VERSION_MAJOR}.${Python_VERSION_MINOR}.${Python_VERSION_PATCH}")
+    # As `find_package(Python <version> EXACT)` did.
+    if (DEFINED PYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION
+        AND NOT "${Python_VERSION_MAJOR}.${Python_VERSION_MINOR}" STREQUAL "${PYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION}")
+        message(FATAL_ERROR "Python ${PYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION} is required, but ${Python_EXECUTABLE} is Python ${Python_VERSION}")
+    endif()
+    if (NOT EXISTS "${Python_INCLUDE_DIRS}/Python.h")
+        message(FATAL_ERROR "Python.h of ${Python_EXECUTABLE} is not in ${Python_INCLUDE_DIRS}")
+    endif()
+    set(Python_FOUND TRUE)
+    message(STATUS "Using Python ${Python_VERSION} from ${Python_EXECUTABLE}, headers in ${Python_INCLUDE_DIRS}")
 endif()
 
 set(LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/pybind11/")

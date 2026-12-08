@@ -393,17 +393,14 @@ void DistributedSink::waitForJobs()
 }
 
 
-ThreadPool::Job
+NamedJob
 DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, size_t num_shards)
 {
-    auto thread_group = CurrentThread::getGroup();
-    return [this, thread_group, &job, &current_block, num_shards]()
+    return attachedJob(ThreadName::DISTRIBUTED_SINK, [this, &job, &current_block, num_shards]()
     {
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
-
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -572,7 +569,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
         job.blocks_written += 1;
         job.rows_written += rows;
-    };
+    });
 }
 
 
@@ -700,12 +697,11 @@ void DistributedSink::onFinish()
                 {
                     if (job.executor)
                     {
-                        pool->scheduleOrThrowOnError([&job, thread_group = CurrentThread::getGroup()]()
+                        pool->scheduleOrThrowOnError(attachedJob(ThreadName::DISTRIBUTED_SINK, [&job]()
                         {
-                            ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
                             job.executor->finish();
-                        });
+                        }));
                     }
                 }
             }
@@ -1038,6 +1034,12 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             /// as `client_agent`.
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
             writeStringBinary(context->getClientInfo().http_request_url, header_buf);
+
+            /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
+            /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same
+            /// layout-compatibility reason as `client_agent`.
+            writeStringBinary(context->getClientInfo().http_host, header_buf);
+            writeStringBinary(context->getClientInfo().tls_sni, header_buf);
 
             /// Add new fields here, for example:
             /// writeVarUInt(my_new_data, header_buf);

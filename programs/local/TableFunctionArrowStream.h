@@ -32,7 +32,7 @@ private:
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
     String stream_name;
-    CHDB::ArrowStreamRegistry::ArrowStreamInfo stream_info;
+    CHDB::ArrowRegistrationWeakPtr registration;
 };
 
 }

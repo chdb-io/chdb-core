@@ -10,6 +10,7 @@ if (OS_WASM)
         ChdbSettingsOverrides.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
         ChdbClient.cpp
@@ -25,6 +26,7 @@ else()
         ChdbSettingsOverrides.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
         ChdbClient.cpp
@@ -39,11 +41,22 @@ else()
         chdb-arrow-insert.cpp
         chdb-arrow-output.cpp
         chdb-adbc.cpp
+        chdb-udf.cpp
+        ArrowStreamRegistry.cpp
         ArrowStreamSource.cpp
+        ArrowUDFConversion.cpp
+        CApiScalarUDF.cpp
         StorageArrowStream.cpp
         TableFunctionArrowStream.cpp
     )
-    set (CLICKHOUSE_LOCAL_SOURCES ${CLICKHOUSE_LOCAL_SOURCES} ${CHDB_ARROW_SOURCES})
+    # Host columns: tables read from the caller's memory and results kept as
+    # column views, also in both libchdb and the Python module.
+    set (CHDB_COLUMNS_SOURCES
+        chdb-columns.cpp
+        ColumnsResult.cpp
+        HostColumns.cpp
+    )
+    set (CLICKHOUSE_LOCAL_SOURCES ${CLICKHOUSE_LOCAL_SOURCES} ${CHDB_ARROW_SOURCES} ${CHDB_COLUMNS_SOURCES})
 endif()
 
 # Add force function references only for static library builds
@@ -62,6 +75,7 @@ if (USE_PYTHON)
         LocalChdb.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
         ChdbClient.cpp

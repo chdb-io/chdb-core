@@ -1038,6 +1038,57 @@ std::string Path::buildVMS() const
 
 std::string Path::transcode(const std::string& path)
 {
+#if defined(POCO_OS_FAMILY_WINDOWS)
+	/// For a library that takes a narrow path and gives it to the narrow functions of the C runtime
+	/// (OpenSSL looks up the certificates of a hashed directory with `_stat`), which read it in the
+	/// active code page, not as UTF-8. A name the code page cannot represent is replaced by its short
+	/// (8.3) form, which is ASCII where such names are enabled; so is a name whose bytes in the code page
+	/// would be read as another name in UTF-8. Failing both, the path stays UTF-8, which OpenSSL still
+	/// opens a file by (`BIO_new_file` tries UTF-8 first).
+	std::wstring widePath;
+	UnicodeConverter::toUTF16(path, widePath);
+
+	auto toCodePage = [](const std::wstring & wide, std::string & result) -> bool
+	{
+		if (wide.empty())
+			return false;
+		BOOL usedDefaultChar = 0;
+		const int length = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, &usedDefaultChar);
+		if (length <= 0 || usedDefaultChar)
+			return false;
+		result.assign(length, '\0');
+		if (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()), result.data(), length, nullptr, &usedDefaultChar) != length
+			|| usedDefaultChar)
+			return false;
+
+		/// OpenSSL opens a file by its name read as UTF-8 first, and reads it in the code page only if
+		/// that fails. So the bytes in the code page must not be valid UTF-8 of another name: `Ã©` in
+		/// code page 1252 is `C3 A9`, which is `é` in UTF-8, and would open a different file.
+		const int utf8Length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, result.data(), static_cast<int>(result.size()), nullptr, 0);
+		if (utf8Length <= 0)
+			return true;
+		std::wstring asUtf8(utf8Length, L'\0');
+		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, result.data(), static_cast<int>(result.size()), asUtf8.data(), utf8Length);
+		return asUtf8 == wide;
+	};
+
+	std::string result;
+	if (toCodePage(widePath, result))
+		return result;
+
+	const DWORD shortLength = GetShortPathNameW(widePath.c_str(), nullptr, 0);
+	if (shortLength > 0)
+	{
+		std::wstring shortPath(shortLength, L'\0');
+		const DWORD written = GetShortPathNameW(widePath.c_str(), shortPath.data(), shortLength);
+		if (written > 0 && written < shortLength)
+		{
+			shortPath.resize(written);
+			if (toCodePage(shortPath, result))
+				return result;
+		}
+	}
+#endif
 	return path;
 }
 

@@ -45,16 +45,14 @@ void TableFunctionArrowStream::parseArguments(const ASTPtr & ast_function, Conte
                           [](char c) { return c == '\'' || c == '\"' || c == '`'; }),
             stream_name.end());
 
-        auto stream_opt = CHDB::ArrowStreamRegistry::instance().getArrowStream(stream_name);
-        if (!stream_opt)
+        registration = CHDB::ArrowStreamRegistry::instance().get(stream_name);
+        if (registration.expired())
         {
             throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                            "ArrowStream '{}' not found in registry. "
                            "Please register it first using chdb_arrow_scan.",
                            stream_name);
         }
-
-        stream_info = *stream_opt;
     }
     catch (const Exception &)
     {
@@ -77,14 +75,15 @@ StoragePtr TableFunctionArrowStream::executeImpl(
     ColumnsDescription /*cached_columns*/,
     bool is_insert_query) const
 {
-    if (stream_name.empty() || !stream_info.stream)
+    if (stream_name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ArrowStream name not initialized");
 
     auto columns = getActualTableStructure(context, is_insert_query);
 
     auto storage = std::make_shared<StorageArrowStream>(
         StorageID(getDatabaseName(), table_name),
-        stream_info,
+        registration,
+        stream_name,
         columns,
         context);
 
@@ -95,10 +94,12 @@ StoragePtr TableFunctionArrowStream::executeImpl(
 ColumnsDescription TableFunctionArrowStream::getActualTableStructure(
     ContextPtr context, bool /*is_insert_query*/) const
 {
-    auto * arrow_stream = reinterpret_cast<ArrowArrayStream *>(stream_info.stream);
-    CHDB::ArrowSchemaWrapper schema;
+    auto registered = registration.lock();
+    if (!registered)
+        throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "ArrowStream '{}' was unregistered", stream_name);
 
-    if (arrow_stream->get_schema(arrow_stream, &schema.arrow_schema) != 0)
+    CHDB::ArrowSchemaWrapper schema;
+    if (registered->getSchema(schema.arrow_schema) != 0)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Failed to get schema from ArrowStream '{}'", stream_name);

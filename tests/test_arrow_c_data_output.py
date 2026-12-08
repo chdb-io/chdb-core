@@ -117,6 +117,13 @@ def _bind(lib):
     lib.chdb_destroy_query_result.restype = None
     lib.chdb_result_error.argtypes = [ctypes.c_void_p]
     lib.chdb_result_error.restype = ctypes.c_char_p
+    lib.chdb_result_rows_written.argtypes = [ctypes.c_void_p]
+    lib.chdb_result_rows_written.restype = ctypes.c_uint64
+    lib.chdb_result_column_count.argtypes = [ctypes.c_void_p]
+    lib.chdb_result_column_count.restype = ctypes.c_int
+    for accessor in (lib.chdb_result_column_name, lib.chdb_result_column_type):
+        accessor.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        accessor.restype = ctypes.c_char_p
 
     # Streaming parameter-binding variant; absent when running against an older lib.
     if hasattr(lib, "chdb_stream_query_arrow_with_params"):
@@ -216,6 +223,45 @@ class TestArrowCDataOutput(unittest.TestCase):
         self.assertEqual(_json_value(tbl.column("j")[0]), {"a": 1, "b": [2, 3]})
         self.assertEqual(_json_value(tbl.column("d")[0]), 1)
 
+    def _query_arrow_with_result(self, sql):
+        """Run sql via chdb_query_arrow; return the table and the rows the result says it wrote."""
+        stream = ArrowArrayStream()
+        result = LIBCHDB.chdb_query_arrow(self.conn, sql.encode("utf-8"), ctypes.byref(stream), None)
+        try:
+            err = LIBCHDB.chdb_result_error(result)
+            if err:
+                raise RuntimeError(err.decode())
+            table = pa.RecordBatchReader._import_from_c(ctypes.addressof(stream)).read_all()
+            return table, LIBCHDB.chdb_result_rows_written(result)
+        finally:
+            LIBCHDB.chdb_destroy_query_result(result)
+
+    def test_several_statements_give_the_last_result_set(self):
+        # Each statement's chunks used to pile up under the last header: rows of
+        # the wrong shape, or an out-of-bounds abort when an earlier statement had
+        # fewer columns.
+        tbl = self._query_arrow_table("SELECT 1 AS x; SELECT 'a' AS y, toDate('2024-01-01') AS z")
+        self.assertEqual(tbl.schema.names, ["y", "z"])
+        self.assertEqual(tbl.num_rows, 1)
+        self.assertEqual(tbl.column("y").to_pylist(), ["a"])
+        tbl = self._query_arrow_table("SELECT number AS n FROM numbers(3); SELECT 2 AS m")
+        self.assertEqual(tbl.schema.names, ["m"])
+        self.assertEqual(tbl.column("m").to_pylist(), [2])
+
+    def test_statement_without_result_set_gives_empty_stream(self):
+        # DDL, INSERT and SET used to fail with "Missing result header" after
+        # they had run.
+        tbl, _ = self._query_arrow_with_result("CREATE TABLE arrow_no_result (x UInt8) ENGINE = Memory")
+        self.assertEqual((tbl.num_columns, tbl.num_rows), (0, 0))
+        tbl, written = self._query_arrow_with_result("INSERT INTO arrow_no_result VALUES (1), (2)")
+        self.assertEqual((tbl.num_columns, tbl.num_rows), (0, 0))
+        self.assertEqual(written, 2)
+        tbl, _ = self._query_arrow_with_result("SET max_threads = 2")
+        self.assertEqual(tbl.num_columns, 0)
+        tbl = self._query_arrow_table("SELECT count() AS n FROM arrow_no_result")
+        self.assertEqual(tbl.column("n").to_pylist(), [2])
+        self._query_arrow_table("DROP TABLE arrow_no_result")
+
     def test_datetime_is_uint32(self):
         # The new C ABI matches ClickHouse format="ArrowStream" — DateTime
         # exports as raw uint32 (Unix seconds). Callers that want a
@@ -223,6 +269,64 @@ class TestArrowCDataOutput(unittest.TestCase):
         sql = "SELECT toDateTime('2024-01-02 03:04:05','UTC') AS dt"
         tbl = self._query_arrow_table(sql)
         self.assertEqual(tbl.schema.field(0).type, pa.uint32())
+
+    def _result_columns(self, result):
+        return [
+            (LIBCHDB.chdb_result_column_name(result, i).decode(), LIBCHDB.chdb_result_column_type(result, i).decode())
+            for i in range(LIBCHDB.chdb_result_column_count(result))
+        ]
+
+    def _query_arrow_columns(self, sql):
+        """Run sql via chdb_query_arrow and return the columns its result reports."""
+        stream = ArrowArrayStream()
+        result = LIBCHDB.chdb_query_arrow(self.conn, sql.encode("utf-8"), ctypes.byref(stream), None)
+        try:
+            err = LIBCHDB.chdb_result_error(result)
+            if err:
+                raise RuntimeError(err.decode())
+            pa.RecordBatchReader._import_from_c(ctypes.addressof(stream)).read_all()
+            return self._result_columns(result)
+        finally:
+            LIBCHDB.chdb_destroy_query_result(result)
+
+    def test_result_reports_column_types(self):
+        # The Arrow types cannot tell DateTime from UInt32 or Enum8 from Int8;
+        # the ClickHouse types the result reports can.
+        sql = (
+            "SELECT toDateTime('2024-01-02 03:04:05', 'UTC') AS dt, toUInt32(1) AS u, "
+            "CAST('b' AS Enum8('a' = 1, 'b' = 2)) AS e, toInt8(1) AS i, "
+            "CAST(NULL AS Nullable(Int64)) AS n"
+        )
+        self.assertEqual(
+            self._query_arrow_columns(sql),
+            [
+                ("dt", "DateTime('UTC')"),
+                ("u", "UInt32"),
+                ("e", "Enum8('a' = 1, 'b' = 2)"),
+                ("i", "Int8"),
+                ("n", "Nullable(Int64)"),
+            ],
+        )
+
+    def test_empty_result_reports_columns(self):
+        self.assertEqual(
+            self._query_arrow_columns("SELECT number FROM numbers(10) WHERE number > 100"),
+            [("number", "UInt64")],
+        )
+
+    def test_streaming_reports_columns_after_first_fetch(self):
+        stream_result = LIBCHDB.chdb_stream_query_arrow(
+            self.conn, b"SELECT number, toString(number) AS s FROM numbers(10)", None)
+        try:
+            err = LIBCHDB.chdb_result_error(stream_result)
+            if err:
+                self.fail(err.decode())
+            batch = ArrowArrayStream()
+            self.assertEqual(LIBCHDB.chdb_stream_fetch_arrow(self.conn, stream_result, ctypes.byref(batch)), 0)
+            pa.RecordBatchReader._import_from_c(ctypes.addressof(batch)).read_all()
+            self.assertEqual(self._result_columns(stream_result), [("number", "UInt64"), ("s", "String")])
+        finally:
+            LIBCHDB.chdb_destroy_query_result(stream_result)
 
     def test_datetime64_maps_to_timestamp(self):
         # The kernel's DateTime64 path produces arrow::timestamp(unit, tz).

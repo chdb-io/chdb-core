@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <base/phdr_cache.h>
+#include <base/safeExit.h>
 #include <base/scope_guard.h>
 #include <base/defines.h>
 #include <base/sanitizer_options.h>
@@ -15,9 +16,11 @@
 #include "config_tools.h"
 
 #include <fcntl.h>
-#include <sys/resource.h>
 #include <unistd.h>
+#if !defined(OS_WINDOWS)
 #include <sched.h>
+#include <sys/resource.h>
+#endif
 
 #if defined(OS_WINDOWS)
 #include <Poco/Net/Net.h>
@@ -264,6 +267,8 @@ static MainFunc getStandaloneKeeperApp(std::vector<char *> & argv)
 // ///
 // /// Keep this guard identical to the one in `programs/keeper/keeper_main.cpp`.
 // #if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM))
+// /// Exported even under `-fvisibility=hidden`: otherwise libc would use its real `dlopen`.
+// #pragma GCC visibility push(default)
 // extern "C"
 // {
 //     void * dlopen(const char *, int);
@@ -287,6 +292,7 @@ static MainFunc getStandaloneKeeperApp(std::vector<char *> & argv)
 //         return "ClickHouse does not allow dynamic library loading";
 //     }
 // }
+// #pragma GCC visibility pop
 // #endif
 // chdb_spec
 
@@ -379,10 +385,10 @@ static __attribute__((constructor(0))) void init_je_malloc_message()
 }
 #endif
 
-#if defined(OS_LINUX) && !defined(USE_MUSL) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
+#if defined(OS_LINUX) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
 /// Linux grows the descriptor table of a multithreaded process only after an RCU grace period, and threads that open
-/// files meanwhile wait. Grow it from `.preinit_array`, which glibc runs before any constructor, so before jemalloc
-/// starts its background thread. Sanitizer runtimes initialize from `.preinit_array` too and intercept these calls.
+/// files meanwhile wait. Grow it before jemalloc starts its background thread: from `.preinit_array` on glibc, from a
+/// priority 0 constructor on musl, which skips it. Sanitizer runtimes would intercept these calls uninitialized.
 static void reserveFileDescriptorTable(int, char **, char **)
 {
     rlimit rlim{};
@@ -406,8 +412,15 @@ static void reserveFileDescriptorTable(int, char **, char **)
     [[maybe_unused]] int err = close(fd);
 }
 
+#if defined(USE_MUSL)
+static __attribute__((constructor(0))) void reserveFileDescriptorTableAtStart()
+{
+    reserveFileDescriptorTable(0, nullptr, nullptr);
+}
+#else
 __attribute__((section(".preinit_array"), used))
 static void (* const reserve_file_descriptor_table)(int, char **, char **) = reserveFileDescriptorTable;
+#endif
 #endif
 
 /// OpenSSL early initialization.
@@ -457,6 +470,33 @@ static bool getUtf8Argv(int & argc, char **& argv)
 }
 #endif
 
+#if defined(OS_WINDOWS)
+/// What `main` changed in the console, to be put back on exit. Plain data, set before the function below is
+/// registered and never changed after: the function runs on the console control handler's thread as well,
+/// possibly while the main thread is exiting too, so it only reads them, and restoring twice is harmless.
+static UINT original_console_output_code_page = 0;
+static UINT original_console_input_code_page = 0;
+static std::pair<HANDLE, DWORD> original_console_output_modes[2];
+static size_t original_console_output_modes_size = 0;
+/// The input mode as it was at startup. Raw input (no line input, no echo) is set temporarily by the
+/// line editor, the keystroke interceptor of the progress table and the passphrase prompt, each of
+/// which restores it on its own way out - but not on `safeExit`, which skips their cleanup.
+static HANDLE original_console_input_handle = nullptr;
+static DWORD original_console_input_mode = 0;
+
+static void restoreConsoleState()
+{
+    if (original_console_input_handle)
+        SetConsoleMode(original_console_input_handle, original_console_input_mode);
+    for (size_t i = original_console_output_modes_size; i > 0; --i)
+        SetConsoleMode(original_console_output_modes[i - 1].first, original_console_output_modes[i - 1].second);
+    if (original_console_input_code_page != 0)
+        SetConsoleCP(original_console_input_code_page);
+    if (original_console_output_code_page != 0)
+        SetConsoleOutputCP(original_console_output_code_page);
+}
+#endif
+
 /// This allows to implement assert to forbid initialization of a class in static constructors.
 /// Usage:
 ///
@@ -488,16 +528,16 @@ int main(int argc_, char ** argv_)
     /// Query results are written as UTF-8 bytes, and a console renders the bytes written to it in its
     /// output code page. Select UTF-8 for the lifetime of the process and restore the user's code page
     /// on exit. Redirected output has no console code page and receives the bytes as they are.
-    static const UINT original_console_output_code_page = GetConsoleOutputCP();
-    if (original_console_output_code_page != 0 && original_console_output_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
-        std::atexit([] { SetConsoleOutputCP(original_console_output_code_page); });
+    const UINT console_output_code_page = GetConsoleOutputCP();
+    if (console_output_code_page != 0 && console_output_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
+        original_console_output_code_page = console_output_code_page;
 
     /// The input code page is separate. It decides the bytes that narrow reads of the console
     /// (`ReadFile` of stdin, as by a `File` table over it in `clickhouse-local`) produce from the
     /// characters typed. Redirected input has no console code page and is read as it is.
-    static const UINT original_console_input_code_page = GetConsoleCP();
-    if (original_console_input_code_page != 0 && original_console_input_code_page != CP_UTF8 && SetConsoleCP(CP_UTF8))
-        std::atexit([] { SetConsoleCP(original_console_input_code_page); });
+    const UINT console_input_code_page = GetConsoleCP();
+    if (console_input_code_page != 0 && console_input_code_page != CP_UTF8 && SetConsoleCP(CP_UTF8))
+        original_console_input_code_page = console_input_code_page;
 
     /// Formatting of `Pretty` formats, the progress bar and cursor control are written as ANSI escape
     /// sequences, and a console interprets them only with `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set on
@@ -506,7 +546,6 @@ int main(int argc_, char ** argv_)
     /// the flag) and restores exactly that after reading a query, so the query output keeps it too.
     /// Standard output and standard error usually share one screen buffer: the second one then
     /// already has the flag and is left alone. Redirected output is not a console and is skipped.
-    static std::vector<std::pair<HANDLE, DWORD>> original_console_output_modes;
     for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
     {
         HANDLE handle = GetStdHandle(std_handle);
@@ -514,14 +553,24 @@ int main(int argc_, char ** argv_)
         if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
             continue;
         if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-            original_console_output_modes.emplace_back(handle, mode);
+            original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
     }
-    if (!original_console_output_modes.empty())
-        std::atexit([]
+
+    if (HANDLE input = GetStdHandle(STD_INPUT_HANDLE); input != nullptr && input != INVALID_HANDLE_VALUE)
+    {
+        DWORD mode = 0;
+        if (GetConsoleMode(input, &mode))
         {
-            for (auto it = original_console_output_modes.rbegin(); it != original_console_output_modes.rend(); ++it)
-                SetConsoleMode(it->first, it->second);
-        });
+            original_console_input_mode = mode;
+            original_console_input_handle = input;
+        }
+    }
+
+    /// The console is shared with the parent process and keeps what was set after this process is gone,
+    /// so it is given back on every exit: `atexit` covers the normal one, and `safeExit`, which skips
+    /// `atexit`, is how the console control handler leaves on an interrupt.
+    std::atexit(restoreConsoleState);
+    setSafeExitCallback(restoreConsoleState);
 #endif
 
     /// PHDR cache is required for query profiler to work reliably

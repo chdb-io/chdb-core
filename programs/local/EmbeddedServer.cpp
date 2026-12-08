@@ -69,6 +69,7 @@
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/registerStorages.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <base/argsToConfig.h>
 #include <base/getMemoryAmount.h>
 #include <boost/algorithm/string/split.hpp>
@@ -225,9 +226,10 @@ extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
 extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
 extern const ServerSettingsString query_condition_cache_policy;
 extern const ServerSettingsString unique_key_bitmap_cache_policy;
+extern const ServerSettingsString unique_key_sst_reader_cache_policy;
 extern const ServerSettingsUInt64 query_condition_cache_size;
 extern const ServerSettingsDouble query_condition_cache_size_ratio;
-extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
+extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
 extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
 extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
 extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
@@ -721,6 +723,9 @@ void EmbeddedServer::cleanup()
         if (global_context)
         {
             global_context->shutdown();
+            /// The tables and the ZooKeeper client are shut down by now, so nothing uses Keeper anymore.
+            if (embedded_keeper)
+                embedded_keeper->shutdown();
             global_context.reset();
             context_cleaned = true;
         }
@@ -742,6 +747,9 @@ void EmbeddedServer::cleanup()
         (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
     }
     last_cleanup_succeeded.store(context_cleaned, std::memory_order_release);
+
+    /// Also when the context failed to shut down: Keeper writes into the locked directory.
+    embedded_keeper.reset();
 
     try
     {
@@ -911,6 +919,8 @@ try
             /// Don't initialize DateLUT
             registerFunctions();
             registerAggregateFunctions();
+            /// Window functions have a factory of their own (ClickHouse#131687), as in LocalServer.
+            registerWindowFunctions();
 
             registerTableFunctions();
             auto & table_function_factory = TableFunctionFactory::instance();
@@ -1292,6 +1302,9 @@ void EmbeddedServer::processConfig()
     /// Initialize a dummy UNIQUE KEY delete-bitmap cache.
     global_context->setDeleteBitmapCache(server_settings[ServerSetting::unique_key_bitmap_cache_policy], 0, 0);
 
+    /// The UNIQUE KEY SST reader cache, as LocalServer sets it up; size 0 leaves it off (its readers open the SST directly).
+    global_context->setUniqueKeySSTReaderCache(server_settings[ServerSetting::unique_key_sst_reader_cache_policy], 0, 0);
+
     /// Initialize a dummy encryption header cache (0 size disables it; still needed because
     /// system.server_settings dereferences its getter without a null check).
     global_context->setEncryptionHeaderCache(DEFAULT_ENCRYPTION_HEADER_CACHE_POLICY, 0, 0);
@@ -1354,6 +1367,15 @@ void EmbeddedServer::processConfig()
             writeMissingDatabaseMetadataFile(*DatabaseCatalog::instance().getDatabase(server_default_database), global_context);
 #endif
 
+        /// Under the directory lock, and before any table is loaded: KeeperMap tables, even the dropped ones
+        /// cleaned up below, need Keeper to have recovered.
+        if (EmbeddedKeeper::isRequested(config()))
+            embedded_keeper = EmbeddedKeeper::start(global_context, config(), path, !temporary_directory_to_delete);
+
+        /// As in the server: system.zookeeper* with a Keeper configured, system.keeper_* with the embedded Keeper.
+        const bool has_zookeeper = global_context->hasZooKeeper();
+        const bool has_keeper_server = embedded_keeper != nullptr;
+
         const bool metadata_exists = fs::exists(pathFromString(path) / "metadata");
         if (metadata_exists)
         {
@@ -1365,7 +1387,10 @@ void EmbeddedServer::processConfig()
                 waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
 
                 attachSystemTablesServer(
-                    global_context, *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE), false, false);
+                    global_context,
+                    *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE),
+                    has_zookeeper,
+                    has_keeper_server);
                 attached_system_database = true;
             }
 
@@ -1391,14 +1416,21 @@ void EmbeddedServer::processConfig()
 
         if (!attached_system_database)
             attachSystemTablesServer(
-                global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE), false, false);
+                global_context,
+                *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE),
+                has_zookeeper,
+                has_keeper_server);
 
         if (fs::exists(pathFromString(path) / "user_defined"))
             global_context->getUserDefinedSQLObjectsStorage().loadObjects();
     }
     else if (!config().has("no-system-tables"))
     {
-        attachSystemTablesServer(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE), false, false);
+        attachSystemTablesServer(
+            global_context,
+            *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE),
+            global_context->hasZooKeeper(),
+            false);
         attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA));
         attachInformationSchema(
             global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE));
@@ -1623,6 +1655,15 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
         (query_setting_names.contains(String(name)) ? server_level_ignored : ignored).push_back(std::move(entry));
     }
 
+    /// Keeper runs or not for the whole engine, and a connection that asks for it would otherwise fail on its
+    /// first KeeperMap query, or silently share another engine's coordination.
+    if (requested_config->has(EmbeddedKeeper::config_key))
+    {
+        const bool requested_keeper = EmbeddedKeeper::isRequested(*requested_config);
+        if (requested_keeper != static_cast<bool>(embedded_keeper))
+            refused.push_back(fmt::format("{}={} (running: {})", EmbeddedKeeper::config_key, requested_keeper, static_cast<bool>(embedded_keeper)));
+    }
+
     if (!refused.empty())
         throw DB::Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -1808,13 +1849,16 @@ void EmbeddedServer::initializeWithArgs(int argc, char ** argv)
         }
         argsToConfig(arg_vec, config(), 100);
         /// argsToConfig drops a value-less flag that appears last, so capture the
-        /// boolean `--stacktrace` flag explicitly to make it position-independent
-        /// (bare `--stacktrace` works like in clickhouse-local). Only fall back
-        /// when argsToConfig did not capture a usable value, so explicit forms
-        /// like `--stacktrace=0` or `--stacktrace 0` keep the user's value.
-        if (config().getString("stacktrace", "").empty()
-            && std::ranges::any_of(args, [](const auto & arg) { return arg == "--stacktrace"; }))
-            config().setBool("stacktrace", true);
+        /// boolean `--stacktrace` and `--embedded_keeper` flags explicitly to make them
+        /// position-independent (bare `--stacktrace` works like in clickhouse-local).
+        /// Only fall back when argsToConfig did not capture a usable value, so explicit
+        /// forms like `--stacktrace=0` or `--stacktrace 0` keep the user's value.
+        for (const std::string flag : {"stacktrace", EmbeddedKeeper::config_key})
+        {
+            if (config().getString(flag, "").empty()
+                && std::ranges::any_of(args, [&](const auto & arg) { return arg == "--" + flag; }))
+                config().setBool(flag, true);
+        }
 
         initialize(*this);
         int ret = main(args);
