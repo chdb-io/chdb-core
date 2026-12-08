@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 
 import os
+import sys
 import unittest
 from chdb.session import Session
 
 
 # The full build links ICU (lowerUTF8 and the other Unicode case functions), the NLP functions
-# and libstemmer (stem, system.stemmers) on Linux and macOS. chdb-core-lite leaves them out, so
-# there the functions raise Code 46 and the table Code 60.
-_LITE = os.environ.get("CHDB_LITE") == "1"
+# and libstemmer (stem, system.stemmers) on Linux and macOS. chdb-core-lite and the Windows
+# build leave them out, so there the functions raise Code 46 and the table Code 60.
+_MISSING = os.environ.get("CHDB_LITE") == "1" or sys.platform == "win32"
 
 
 class TestUnicodeCaseAndStem(unittest.TestCase):
@@ -37,7 +38,7 @@ class TestUnicodeCaseAndStem(unittest.TestCase):
         ]
         for sql, expected in cases:
             with self.subTest(sql=sql):
-                if _LITE:
+                if _MISSING:
                     self._expect_lite_missing(sql)
                 else:
                     self.assertEqual(self._value(sql), expected)
@@ -55,7 +56,7 @@ class TestUnicodeCaseAndStem(unittest.TestCase):
         ]
         for sql, expected in cases:
             with self.subTest(sql=sql):
-                if _LITE:
+                if _MISSING:
                     self._expect_lite_missing(sql)
                 else:
                     self.assertEqual(self._value(sql), expected)
@@ -69,13 +70,13 @@ class TestUnicodeCaseAndStem(unittest.TestCase):
         ]
         for sql, expected in cases:
             with self.subTest(sql=sql):
-                if _LITE:
+                if _MISSING:
                     self._expect_lite_missing(sql)
                 else:
                     self.assertEqual(self._value(sql), expected)
 
     def test_stem_unknown_language(self):
-        if _LITE:
+        if _MISSING:
             self._expect_lite_missing("SELECT stem('english', 'running')")
             return
         # The word comes first: the language is the second argument.
@@ -85,7 +86,7 @@ class TestUnicodeCaseAndStem(unittest.TestCase):
 
     def test_system_stemmers(self):
         sql = "SELECT count() > 10, countIf(name = 'english') FROM system.stemmers"
-        if _LITE:
+        if _MISSING:
             self._expect_lite_missing(sql, "Code: 60")
             return
         self.assertEqual(self._value(sql), "1\t1")
@@ -96,14 +97,14 @@ class TestUnicodeCaseAndStem(unittest.TestCase):
             "SELECT detectLanguage('Je pense que je ne parviendrai jamais à parler français comme un natif.') "
             "SETTINGS allow_experimental_nlp_functions = 1"
         )
-        if _LITE:
+        if _MISSING:
             self._expect_lite_missing(sql)
             return
         self.assertEqual(self._value(sql), "fr")
 
     def test_materialized_columns(self):
         # The shape of the materialized columns Loom's schema creates.
-        if _LITE:
+        if _MISSING:
             self._expect_lite_missing("SELECT lowerUTF8('x'), stem('x', 'en')")
             return
         self.session.query("CREATE DATABASE IF NOT EXISTS nlp_test")

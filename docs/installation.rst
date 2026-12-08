@@ -115,6 +115,10 @@ version or later is on PyPI:
   Blob Storage, MySQL and MongoDB are.
 - **Delta Lake and WebAssembly UDFs** are not available. They need Rust components that are
   not built for Windows.
+- **The ICU and NLP functions** are not available: the Unicode case and normalization functions
+  such as ``lowerUTF8``, ``upperUTF8`` and ``normalizeUTF8NFC``, ICU collations (``COLLATE``),
+  and ``stem``, ``detectLanguage`` and ``system.stemmers``. ``lower`` and ``upper`` work, for
+  ASCII letters.
 - **Executable UDFs** are not available, because running external commands is not implemented
   on Windows. This covers the legacy ``@chdb_udf`` decorator and functions defined through
   ``user_defined_executable_functions_config``. Use the in-process ``@chdb.udf.func`` decorator
