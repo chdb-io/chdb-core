@@ -351,12 +351,13 @@ func main() {
 		{"SELECT isPrime(17)", "1"},
 		{"SELECT arraySort(x -> naturalSortKey(x), ['a10', 'a2'])", "['a2','a10']"},
 		{"SELECT length(toString(generateUUIDv7()))", "36"},
+		{"SELECT lowerUTF8('ÄÖÜ')", "äöü"},
+		{"SELECT caseFoldUTF8('Straße')", "strasse"},
 	}
-	// ICU, which these need, is enabled in the Linux static build only.
-	if runtime.GOOS == "linux" {
+	// libstemmer, which stem needs, is left out of an archive built with CHDB_ENABLE_NLP=0.
+	if os.Getenv("CHDB_ENABLE_NLP") != "0" {
 		registrationChecks = append(registrationChecks,
-			struct{ query, expected string }{"SELECT lowerUTF8('ÄÖÜ')", "äöü"},
-			struct{ query, expected string }{"SELECT caseFoldUTF8('Straße')", "strasse"},
+			struct{ query, expected string }{"SELECT stem('running', 'english')", "run"},
 		)
 	}
 	fmt.Println("\nFunctions kept by ForceFunctionReferences.cpp:")

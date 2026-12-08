@@ -122,6 +122,7 @@ copy_debug_symbols() {
 
 HDFS="-DENABLE_HDFS=1 -DENABLE_GSASL_LIBRARY=1 -DENABLE_KRB5=1"
 MYSQL="-DENABLE_MYSQL=1"
+ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=0"
 RUST_FEATURES="-DENABLE_RUST=0"
 # check current os type
 if [ "$(uname)" == "Darwin" ]; then
@@ -129,7 +130,8 @@ if [ "$(uname)" == "Darwin" ]; then
     UNWIND="-DUSE_UNWIND=0"
     JEMALLOC="-DENABLE_JEMALLOC=0"
     HDFS="-DENABLE_HDFS=0 -DENABLE_GSASL_LIBRARY=0 -DENABLE_KRB5=0"
-    ICU="-DENABLE_ICU=0"
+    # ICU with a trimmed data set (135 KB instead of 33 MB), see contrib/icudata-minimal.
+    ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=1"
     SED_INPLACE="sed -i ''"
     # Enable Rust solely to build the WebAssembly UDF runtime (wasmtime). Keep
     # delta-kernel-rs and other Rust crates off to minimize the build surface.
@@ -165,7 +167,6 @@ elif [ "$(uname)" == "Linux" ]; then
     GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=1 -DUSE_MUSL=0"
     UNWIND="-DUSE_UNWIND=1"
     JEMALLOC="-DENABLE_JEMALLOC=1"
-    ICU="-DENABLE_ICU=1"
     SED_INPLACE="sed -i"
     # x86_64: AVX + embedded compiler. aarch64: embedded compiler too — the
     # regexp JIT (min_count_to_compile_regular_expression) and compiled
