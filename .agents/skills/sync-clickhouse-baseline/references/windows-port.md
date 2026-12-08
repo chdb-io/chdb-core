@@ -25,6 +25,8 @@ on sync pull requests too.
 - `cmake/target.cmake`: `ARROW_STATIC`, `PARQUET_STATIC`, `UTF8PROC_STATIC`; libfiu and
   libarchive not forced off. `cmake/windows/toolchain-x86_64.cmake`: `MINGW_SYSROOT` reaches
   `try_compile`.
+- `src/Common/mysqlxx/Transport.cpp`: the native MySQL client's sockets through Winsock; no
+  Unix sockets.
 - `contrib/*-cmake`: the Windows builds of arrow (`#undef OPTIONAL` for the generated
   Parquet code), avro, aws, azure, google-protobuf, libarchive, libfiu, pybind11, thrift
   (`_thrift` without sockets) and usearch, with forwarding headers for MSVC-cased includes;

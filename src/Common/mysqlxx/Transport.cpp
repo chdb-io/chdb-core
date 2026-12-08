@@ -23,6 +23,11 @@
 #include <cstddef>
 #include <cstring>
 
+#if defined(OS_WINDOWS)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <Poco/UnWindows.h>
+#else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -32,6 +37,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
 
 namespace mysqlxx
@@ -53,6 +59,159 @@ constexpr size_t tls_buffer_size = 65536;
 constexpr int send_flags = MSG_NOSIGNAL;
 #else
 constexpr int send_flags = 0;
+#endif
+
+/// chdb_spec: the socket calls of this file, for Winsock too. A Winsock call reports its error through
+/// `WSAGetLastError` instead of `errno`, which the code here reads, so on failure the wrappers set `errno` from it.
+/// A `SOCKET` is kept in the `int` the class has: Windows gives out small handle values, and `INVALID_SOCKET`
+/// becomes -1.
+#if defined(OS_WINDOWS)
+using SocketOptionSize = int;
+
+int errnoFromSocketError(int error, bool connecting = false)
+{
+    switch (error)
+    {
+        case 0: return 0;
+        /// A non-blocking `connect` that goes on in the background reports `WSAEWOULDBLOCK`.
+        case WSAEWOULDBLOCK: return connecting ? EINPROGRESS : EWOULDBLOCK;
+        case WSAEINPROGRESS: return EINPROGRESS;
+        case WSAEINTR: return EINTR;
+        case WSAETIMEDOUT: return ETIMEDOUT;
+        case WSAECONNREFUSED: return ECONNREFUSED;
+        case WSAECONNRESET: return ECONNRESET;
+        case WSAECONNABORTED: return ECONNABORTED;
+        case WSAENOTCONN: return ENOTCONN;
+        case WSAENETUNREACH: return ENETUNREACH;
+        case WSAEHOSTUNREACH: return EHOSTUNREACH;
+        case WSAEADDRNOTAVAIL: return EADDRNOTAVAIL;
+        case WSAEAFNOSUPPORT: return EAFNOSUPPORT;
+        default: return EIO;
+    }
+}
+
+int failWithWinsockError(bool connecting = false)
+{
+    errno = errnoFromSocketError(WSAGetLastError(), connecting);
+    return -1;
+}
+
+SOCKET toSocket(int fd) { return static_cast<SOCKET>(fd); }
+
+int createSocket(int family, int type, int protocol)
+{
+    const SOCKET socket = ::socket(family, type, protocol);
+    if (socket == INVALID_SOCKET)
+        return failWithWinsockError();
+    /// What `FD_CLOEXEC` does: a process started by the host does not inherit the connection.
+    if (!SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0))
+    {
+        ::closesocket(socket);
+        errno = EIO;
+        return -1;
+    }
+    return static_cast<int>(socket);
+}
+
+int closeSocket(int fd) { return ::closesocket(toSocket(fd)) == 0 ? 0 : failWithWinsockError(); }
+
+int setNonBlocking(int fd)
+{
+    u_long enable = 1;
+    return ioctlsocket(toSocket(fd), FIONBIO, &enable) == 0 ? 0 : failWithWinsockError();
+}
+
+int setSocketOption(int fd, int level, int name, const void * value, int size)
+{
+    return setsockopt(toSocket(fd), level, name, static_cast<const char *>(value), size) == 0 ? 0 : failWithWinsockError();
+}
+
+int getSocketOption(int fd, int level, int name, void * value, int * size)
+{
+    return getsockopt(toSocket(fd), level, name, static_cast<char *>(value), size) == 0 ? 0 : failWithWinsockError();
+}
+
+int connectSocketTo(int fd, const void * address, unsigned size)
+{
+    return ::connect(toSocket(fd), static_cast<const sockaddr *>(address), static_cast<int>(size)) == 0
+        ? 0 : failWithWinsockError(/* connecting = */ true);
+}
+
+int pollSocket(int fd, short events, int timeout_ms, short * revents = nullptr)
+{
+    WSAPOLLFD poll_fd{};
+    poll_fd.fd = toSocket(fd);
+    poll_fd.events = events;
+    const int rc = WSAPoll(&poll_fd, 1, timeout_ms);
+    if (rc < 0)
+        return failWithWinsockError();
+    if (revents)
+        *revents = poll_fd.revents;
+    return rc;
+}
+
+ssize_t receiveFromSocket(int fd, char * to, size_t max_size)
+{
+    const int rc = ::recv(toSocket(fd), to, static_cast<int>(std::min<size_t>(max_size, INT_MAX)), 0);
+    return rc >= 0 ? rc : failWithWinsockError();
+}
+
+ssize_t sendToSocket(int fd, const char * from, size_t size)
+{
+    const int rc = ::send(toSocket(fd), from, static_cast<int>(std::min<size_t>(size, INT_MAX)), 0);
+    return rc >= 0 ? rc : failWithWinsockError();
+}
+
+/// Winsock does not take `POLLPRI` (`WSAPoll` fails with `WSAEINVAL`): urgent data is not used anyway.
+constexpr short poll_pending_input = POLLIN;
+#else
+using SocketOptionSize = socklen_t;
+
+int errnoFromSocketError(int error) { return error; }
+
+int createSocket(int family, int type, int protocol)
+{
+    const int fd = ::socket(family, type, protocol);
+    if (fd != -1 && fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
+    {
+        const int saved_errno = errno;
+        ::close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    return fd;
+}
+
+int closeSocket(int fd) { return ::close(fd); }
+
+int setNonBlocking(int fd)
+{
+    const int flags = fcntl(fd, F_GETFL, 0);
+    return flags == -1 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+int setSocketOption(int fd, int level, int name, const void * value, socklen_t size) { return setsockopt(fd, level, name, value, size); }
+
+int getSocketOption(int fd, int level, int name, void * value, socklen_t * size) { return getsockopt(fd, level, name, value, size); }
+
+int connectSocketTo(int fd, const void * address, unsigned size) { return ::connect(fd, static_cast<const sockaddr *>(address), size); }
+
+int pollSocket(int fd, short events, int timeout_ms, short * revents = nullptr)
+{
+    pollfd poll_fd{};
+    poll_fd.fd = fd;
+    poll_fd.events = events;
+    const int rc = poll(&poll_fd, 1, timeout_ms);
+    if (revents)
+        *revents = poll_fd.revents;
+    return rc;
+}
+
+ssize_t receiveFromSocket(int fd, char * to, size_t max_size) { return ::recv(fd, to, max_size, 0); }
+
+ssize_t sendToSocket(int fd, const char * from, size_t size) { return ::send(fd, from, size, send_flags); }
+
+constexpr short poll_pending_input = POLLIN | POLLPRI;
 #endif
 
 std::string getTLSErrors()
@@ -250,7 +409,7 @@ void Transport::close() noexcept
     tls.reset();
     if (fd != -1)
     {
-        [[maybe_unused]] int err = ::close(fd);
+        [[maybe_unused]] int err = closeSocket(fd);
         fd = -1;
     }
     is_unix_socket = false;
@@ -258,9 +417,7 @@ void Transport::close() noexcept
 
 bool Transport::wait(bool for_read) const
 {
-    pollfd poll_fd{};
-    poll_fd.fd = fd;
-    poll_fd.events = for_read ? POLLIN : POLLOUT;
+    const short events = for_read ? POLLIN : POLLOUT;
 
     const bool bounded = timeout_ms > 0;
     const UInt64 start_ns = bounded ? clock_gettime_ns(CLOCK_MONOTONIC) : 0;
@@ -272,7 +429,7 @@ bool Transport::wait(bool for_read) const
         if (cancellable)
             poll_timeout_ms = bounded ? std::min(remaining_ms, cancellation_check_period_ms) : cancellation_check_period_ms;
 
-        const int rc = poll(&poll_fd, 1, static_cast<int>(std::min<int64_t>(poll_timeout_ms, INT_MAX)));
+        const int rc = pollSocket(fd, events, static_cast<int>(std::min<int64_t>(poll_timeout_ms, INT_MAX)));
         if (rc > 0)
             return true;
         if (rc < 0 && errno != EINTR)
@@ -304,12 +461,9 @@ bool Transport::hasPendingInput() const
     if (fd == -1)
         return true;
 
-    pollfd poll_fd{};
-    poll_fd.fd = fd;
-    poll_fd.events = POLLIN | POLLPRI;
-
-    const int rc = poll(&poll_fd, 1, 0);
-    return rc > 0 && (poll_fd.revents & (POLLIN | POLLPRI));
+    short revents = 0;
+    const int rc = pollSocket(fd, poll_pending_input, 0, &revents);
+    return rc > 0 && (revents & poll_pending_input);
 }
 
 bool Transport::isCancelled() const
@@ -326,10 +480,10 @@ void Transport::waitForLocalConnection(const void * address, unsigned address_si
     /// for as long as the timeout of sending allows, and that is the period of the checks below.
     timeval period{};
     period.tv_usec = cancellation_check_period_ms * 1000;
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &period, sizeof(period)) == -1)
+    if (setSocketOption(fd, SOL_SOCKET, SO_SNDTIMEO, &period, sizeof(period)) == -1)
         throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
 
-    while (::connect(fd, static_cast<const sockaddr *>(address), address_size) == -1)
+    while (connectSocketTo(fd, address, address_size) == -1)
     {
         if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
             throw TransportError("cannot connect", CR_CONNECTION_ERROR, errno);
@@ -340,28 +494,22 @@ void Transport::waitForLocalConnection(const void * address, unsigned address_si
     }
 
     const timeval no_timeout{};
-    const int flags = fcntl(fd, F_GETFL, 0);
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &no_timeout, sizeof(no_timeout)) == -1
-        || flags == -1
-        || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
+    if (setSocketOption(fd, SOL_SOCKET, SO_SNDTIMEO, &no_timeout, sizeof(no_timeout)) == -1 || setNonBlocking(fd) == -1)
         throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
 }
 
 void Transport::connectSocket(int family, int type, int protocol, const void * address, unsigned address_size)
 {
-    fd = ::socket(family, type, protocol);
+    fd = createSocket(family, type, protocol);
     if (fd == -1)
         throw TransportError("cannot create a socket", CR_IPSOCK_ERROR, errno);
 
     try
     {
-        if (fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
-            throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
-
 #if defined(SO_NOSIGPIPE)
         /// Where `MSG_NOSIGNAL` does not exist, this is what makes a write to a closed connection an error instead of a signal.
         const int enable = 1;
-        (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof(enable));
+        (void)setSocketOption(fd, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof(enable));
 #endif
 
         /// A non-blocking `connect` to a Unix socket does not go on in the background like the one of TCP:
@@ -372,11 +520,10 @@ void Transport::connectSocket(int family, int type, int protocol, const void * a
             return;
         }
 
-        const int flags = fcntl(fd, F_GETFL, 0);
-        if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
+        if (setNonBlocking(fd) == -1)
             throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
 
-        int rc = ::connect(fd, static_cast<const sockaddr *>(address), address_size);
+        int rc = connectSocketTo(fd, address, address_size);
 
         /// An interrupted `connect` goes on in the background, like a non-blocking one.
         if (rc == -1 && (errno == EINPROGRESS || errno == EINTR))
@@ -385,9 +532,11 @@ void Transport::connectSocket(int family, int type, int protocol, const void * a
                 throw TransportError("cannot connect", CR_CONNECTION_ERROR, errno);
 
             int error = 0;
-            socklen_t error_size = sizeof(error);
-            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_size) == -1)
+            SocketOptionSize error_size = sizeof(error);
+            if (getSocketOption(fd, SOL_SOCKET, SO_ERROR, &error, &error_size) == -1)
                 error = errno;
+            else
+                error = errnoFromSocketError(error);
             if (error)
                 throw TransportError("cannot connect", CR_CONNECTION_ERROR, error);
             rc = 0;
@@ -439,8 +588,8 @@ void Transport::connectTCP(const std::string & host, uint16_t port)
 
         const int enable = 1;
         /// Commands are written as a whole, so there is nothing to wait for before sending.
-        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
-        (void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
+        (void)setSocketOption(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
+        (void)setSocketOption(fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
         return;
     }
 
@@ -452,6 +601,11 @@ void Transport::connectTCP(const std::string & host, uint16_t port)
 void Transport::connectUnixSocket(const std::string & path)
 {
     close();
+
+#if defined(OS_WINDOWS)
+    /// chdb_spec: a MySQL server on Windows listens on a named pipe or on TCP, not on a Unix socket.
+    throw ConnectionFailed(fmt::format("Can't connect to local server through socket '{}': not supported on Windows", path), CR_CONNECTION_ERROR);
+#else
 
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -493,13 +647,14 @@ void Transport::connectUnixSocket(const std::string & path)
     }
 
     throw ConnectionFailed(fmt::format("Can't connect to local server through socket '{}' ({})", path, error), CR_CONNECTION_ERROR);
+#endif
 }
 
 size_t Transport::readFromSocket(char * to, size_t max_size)
 {
     while (true)
     {
-        const ssize_t res = ::recv(fd, to, max_size, 0);
+        const ssize_t res = receiveFromSocket(fd, to, max_size);
         if (res > 0)
             return static_cast<size_t>(res);
         if (res == 0)
@@ -519,7 +674,7 @@ void Transport::writeToSocket(const char * from, size_t size)
 {
     while (size)
     {
-        const ssize_t res = ::send(fd, from, size, send_flags);
+        const ssize_t res = sendToSocket(fd, from, size);
         if (res > 0)
         {
             from += res;
