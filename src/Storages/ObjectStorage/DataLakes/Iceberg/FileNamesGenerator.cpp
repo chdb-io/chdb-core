@@ -1,7 +1,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 
 #include <Common/Exception.h>
-#include <base/pathToString.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <fmt/format.h>
