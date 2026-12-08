@@ -20,7 +20,9 @@ if (TARGET ch_contrib::rdkafka)
     set(USE_RDKAFKA 1)
 endif()
 # The Pulsar client is implemented in `src/Storages/Pulsar/Client` on top of protobuf and the compression libraries.
-if (TARGET ch_contrib::protobuf AND TARGET ch_contrib::snappy)
+# chdb_spec: not on Windows, where its connection code (POSIX sockets and `poll`) does not build; like Kafka, the
+# Windows wheel has no Pulsar.
+if (TARGET ch_contrib::protobuf AND TARGET ch_contrib::snappy AND NOT OS_WINDOWS)
     set(USE_PULSAR 1)
 endif()
 if (TARGET ch_rust::prql)

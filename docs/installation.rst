@@ -111,7 +111,7 @@ version or later is on PyPI:
 - **Paths in SQL**: ClickHouse unescapes backslashes in SQL string literals, so write paths
   inside SQL with forward slashes, ``file('C:/data/x.parquet')``, or double the backslashes,
   ``file('C:\\data\\x.parquet')``. In Python, ``path.replace("\\", "/")`` converts a path.
-- **HDFS, Kafka, PostgreSQL** and similar network services are not available. S3, GCS, Azure
+- **HDFS, Kafka, Pulsar, PostgreSQL** and similar network services are not available. S3, GCS, Azure
   Blob Storage, MySQL and MongoDB are.
 - **Delta Lake and WebAssembly UDFs** are not available. They need Rust components that are
   not built for Windows.

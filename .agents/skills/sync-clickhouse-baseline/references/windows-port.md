@@ -24,7 +24,7 @@ on sync pull requests too.
   (`python3.lib`, `.def` exports, DLL entry point); no `--unresolved-symbols=ignore-all`.
 - `cmake/target.cmake`: `ARROW_STATIC`, `PARQUET_STATIC`, `UTF8PROC_STATIC`; libfiu and
   libarchive not forced off. `cmake/windows/toolchain-x86_64.cmake`: `MINGW_SYSROOT` reaches
-  `try_compile`.
+  `try_compile`. `src/configure_config.cmake`: no Pulsar (POSIX sockets).
 - `src/Common/mysqlxx/Transport.cpp`: the native MySQL client's sockets through Winsock; no
   Unix sockets.
 - `contrib/*-cmake`: the Windows builds of arrow (`#undef OPTIONAL` for the generated
