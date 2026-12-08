@@ -125,10 +125,11 @@ version or later is on PyPI:
 - **libchdb** (``libchdb.dll``), the C library, and the language bindings built on it are not
   built for Windows. Only the Python module is.
 - **Crashes** print no stack trace.
-- **Time zone**: the default time zone is UTC, not the Windows time zone. To use another one,
-  set the ``session_timezone`` setting, for example ``SET session_timezone = 'Europe/Berlin'``.
-  Setting the ``TZ`` environment variable to such a name also works for chDB, but the Windows C
-  runtime reads ``TZ`` too, in its own format, so Python's own local time would then be wrong.
+- **Time zone**: the default time zone is the Windows one, by its IANA name (UTC if Windows
+  reports a zone the time zone database does not know). To use another one, set the
+  ``session_timezone`` setting, for example ``SET session_timezone = 'Europe/Berlin'``. Setting
+  the ``TZ`` environment variable to such a name also works for chDB, but the Windows C runtime
+  reads ``TZ`` too, in its own format, so Python's own local time would then be wrong.
 
 System Requirements
 -------------------

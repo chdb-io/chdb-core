@@ -7,9 +7,8 @@ description: Sync chdb-core to a newer ClickHouse release without losing chDB-sp
 
 Move chdb-core from one ClickHouse release to another with a small, reviewable change. Keep intentional chDB behavior and take normal upstream fixes.
 
-Before changing files, read the matching [guide](references/guide.md). The tree also
-carries ClickHouse PR #112824 (Windows) ahead of upstream; see
-[windows-port.md](references/windows-port.md).
+Before changing files, read the matching [guide](references/guide.md). For what chDB
+builds for Windows beyond upstream, see [windows-port.md](references/windows-port.md).
 
 `main` also takes ClickHouse master every day through `.github/workflows/daily_sync.yml`
 (see `.github/nightly/README.md`); its conflicts follow the `resolve-sync-conflicts`
