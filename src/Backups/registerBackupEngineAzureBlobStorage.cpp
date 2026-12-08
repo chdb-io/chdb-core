@@ -12,14 +12,13 @@
 #include <Backups/BackupLocatorArchive.h>
 #include <Backups/BackupSourceAccess.h>
 #include <Common/NamedCollections/NamedCollections.h>
+#include <Common/ObjectStorageKey.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 
 #include <Poco/URI.h>
-
-#include <filesystem>
 
 #endif
 
@@ -185,7 +184,7 @@ namespace
         const auto location = resolveAzureBackupLocation(backup_info, context);
         target.uri = location.archive_name.empty()
             ? location.blob_path
-            : String(std::filesystem::path(location.blob_path) / location.archive_name);
+            : appendObjectStorageKeySegment(location.blob_path, location.archive_name);
         return target;
     }
 

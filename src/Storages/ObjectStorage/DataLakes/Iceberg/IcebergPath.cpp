@@ -29,14 +29,36 @@ std::string_view trimTrailingSlashes(std::string_view str)
     return str;
 }
 
+/// chdb_spec: on Windows a path that starts with a drive (`C:/x`) is an absolute local path, not a URI with the
+/// one-letter scheme `c`, and `file:C:/x` (RFC 8089, what PyIceberg writes there), `file:/C:/x` and `file:///C:/x`
+/// name it. Upstream does not build the Iceberg code for Windows.
+bool isDrivePath([[maybe_unused]] std::string_view path)
+{
+#if defined(OS_WINDOWS)
+    return path.size() >= 3 && isAlphaASCII(path[0]) && path[1] == ':' && path[2] == '/';
+#else
+    return false;
+#endif
+}
+
 /// Length of `<scheme>` in a `<scheme>:/` prefix of `path`, 0 if there is none.
 size_t uriSchemeLength(std::string_view path)
 {
-    if (path.empty() || !isAlphaASCII(path[0]))
+    if (path.empty() || !isAlphaASCII(path[0]) || isDrivePath(path))
         return 0;
     size_t i = 1;
     while (i < path.size() && (isAlphaNumericASCII(path[i]) || path[i] == '+' || path[i] == '.' || path[i] == '-'))
         ++i;
+#if defined(OS_WINDOWS)
+    if (i == 4 && i < path.size() && path[i] == ':' && Poco::toLower(String(path.substr(0, i))) == "file")
+    {
+        auto rest = path.substr(i + 1);
+        while (rest.starts_with('/'))
+            rest.remove_prefix(1);
+        if (isDrivePath(rest))
+            return i;
+    }
+#endif
     return i + 1 < path.size() && path[i] == ':' && path[i + 1] == '/' ? i : 0;
 }
 
@@ -248,7 +270,8 @@ IcebergPathResolver::IcebergPathResolver(String table_location_, String table_ro
     , blob_storage(std::move(blob_storage_))
 {
     /// Normalize: non-URI table_location should start with '/'
-    const bool location_is_relative = !table_location.empty() && !hasIcebergURIScheme(table_location) && table_location[0] != '/';
+    const bool location_is_relative
+        = !table_location.empty() && !hasIcebergURIScheme(table_location) && table_location[0] != '/' && !isDrivePath(table_location);
     if (location_is_relative)
         table_location = "/" + table_location;
 

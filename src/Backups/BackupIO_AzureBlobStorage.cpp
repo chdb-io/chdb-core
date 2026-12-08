@@ -3,6 +3,7 @@
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Common/maskURIPassword.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Interpreters/Context.h>
 #include <IO/SharedThreadPools.h>
@@ -20,10 +21,6 @@
 #include <azure/core/url.hpp>
 #include <azure/storage/common/storage_credential.hpp>
 
-#include <filesystem>
-
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -187,20 +184,21 @@ std::map<String, String> BackupReaderAzureBlobStorage::getSerializedSettings() c
 
 bool BackupReaderAzureBlobStorage::fileExists(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
+    /// Blob names are object storage keys, not filesystem paths: joined in string space, so the separator is `/` on every host.
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     return object_storage->exists(StoredObject(key));
 }
 
 UInt64 BackupReaderAzureBlobStorage::getFileSize(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     ObjectMetadata object_metadata = object_storage->getObjectMetadata(key, /*with_tags=*/ false);
     return object_metadata.size_bytes;
 }
 
 std::unique_ptr<ReadBufferFromFileBase> BackupReaderAzureBlobStorage::readFile(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     return std::make_unique<ReadBufferFromAzureBlobStorage>(
         client, key, read_settings, settings->max_single_read_retries,
         settings->max_single_download_retries);
@@ -231,7 +229,7 @@ void BackupReaderAzureBlobStorage::copyFileToDisk(const String & path_in_backup,
                 client,
                 destination_disk->getObjectStorage()->getAzureBlobStorageClient(),
                 connection_params.getContainer(),
-                fs::path(blob_path) / path_in_backup,
+                appendObjectStorageKeySegment(blob_path, path_in_backup),
                 file_size,
                 /* dest_container */ dst_blob_path[1],
                 /* dest_path */ dst_blob_path[0],
@@ -323,7 +321,7 @@ bool BackupWriterAzureBlobStorage::copyFileFromDiskNatively(
                     /* src_path */ src_blob_path[0],
                     length,
                     connection_params.getContainer(),
-                    fs::path(blob_path) / path_in_backup,
+                    appendObjectStorageKeySegment(blob_path, path_in_backup),
                     settings,
                     read_settings,
                     std::optional<ObjectAttributes>(),
@@ -390,7 +388,7 @@ bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
         /* src_path */ src_blob_key,
         length,
         connection_params.getContainer(),
-        fs::path(blob_path) / path_in_backup,
+        appendObjectStorageKeySegment(blob_path, path_in_backup),
         settings,
         read_settings,
         std::optional<ObjectAttributes>(),
@@ -406,10 +404,10 @@ void BackupWriterAzureBlobStorage::copyFile(const String & destination, const St
        client,
        client,
        connection_params.getContainer(),
-       fs::path(blob_path)/ source,
+       appendObjectStorageKeySegment(blob_path, source),
        size,
        /* dest_container */ connection_params.getContainer(),
-       /* dest_path */ fs::path(blob_path) / destination,
+       /* dest_path */ appendObjectStorageKeySegment(blob_path, destination),
        settings,
        read_settings,
        std::optional<ObjectAttributes>(),
@@ -429,7 +427,7 @@ void BackupWriterAzureBlobStorage::copyDataToFile(
         length,
         client,
         connection_params.getContainer(),
-        fs::path(blob_path) / path_in_backup,
+        appendObjectStorageKeySegment(blob_path, path_in_backup),
         settings,
         threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(),
         ThreadName::AZURE_BACKUP_WRITER),
@@ -445,20 +443,20 @@ std::map<String, String> BackupWriterAzureBlobStorage::getSerializedSettings() c
 
 bool BackupWriterAzureBlobStorage::fileExists(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     return object_storage->exists(StoredObject(key));
 }
 
 UInt64 BackupWriterAzureBlobStorage::getFileSize(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     ObjectMetadata object_metadata = object_storage->getObjectMetadata(key, /*with_tags=*/ false);
     return object_metadata.size_bytes;
 }
 
 std::unique_ptr<ReadBuffer> BackupWriterAzureBlobStorage::readFile(const String & file_name, size_t /*expected_file_size*/)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     return std::make_unique<ReadBufferFromAzureBlobStorage>(
         client, key, read_settings, settings->max_single_read_retries,
         settings->max_single_download_retries);
@@ -478,7 +476,7 @@ std::unique_ptr<WriteBuffer> BackupWriterAzureBlobStorage::writeFileIfNotExists(
 
 std::unique_ptr<WriteBuffer> BackupWriterAzureBlobStorage::writeFileImpl(const String & file_name, const WriteSettings & file_write_settings)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     return std::make_unique<WriteBufferFromAzureBlobStorage>(
         client,
         key,
@@ -492,7 +490,7 @@ std::unique_ptr<WriteBuffer> BackupWriterAzureBlobStorage::writeFileImpl(const S
 
 void BackupWriterAzureBlobStorage::removeFile(const String & file_name)
 {
-    String key = fs::path(blob_path) / file_name;
+    String key = appendObjectStorageKeySegment(blob_path, file_name);
     StoredObject object(key);
     object_storage->removeObjectIfExists(object);
 }
@@ -501,7 +499,7 @@ void BackupWriterAzureBlobStorage::removeFiles(const Strings & file_names)
 {
     StoredObjects objects;
     for (const auto & file_name : file_names)
-        objects.emplace_back(fs::path(blob_path) / file_name);
+        objects.emplace_back(appendObjectStorageKeySegment(blob_path, file_name));
 
     object_storage->removeObjectsIfExist(objects);
 

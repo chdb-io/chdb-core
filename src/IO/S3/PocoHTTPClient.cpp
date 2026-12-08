@@ -19,6 +19,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/Throttler.h>
 #include <Common/re2.h>
+#include <Common/timespanFromSeconds.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <base/sleep.h>
 #include <IO/Expect404ResponseScope.h>
@@ -264,15 +265,22 @@ static HTTPConnectionTransport getTransport(HTTPConnectionGroupType group)
     return HTTPConnectionTransport::FiberUnaware;
 }
 
+/// The AWS SDK keeps its timeouts in `long` milliseconds, and `long` is 32 bits on Windows: widen before
+/// scaling to microseconds, or a timeout above ~35 minutes overflows there.
+static Poco::Timespan timespanFromMilliseconds(Int64 milliseconds)
+{
+    return Poco::Timespan(milliseconds * Poco::Timespan::MILLISECONDS);
+}
+
 static ConnectionTimeouts getTimeoutsFromConfiguration(const PocoHTTPClientConfiguration & client_configuration)
 {
     return ConnectionTimeouts()
-        .withConnectionTimeout(Poco::Timespan(client_configuration.connectTimeoutMs * 1000))
-        .withSendTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-        .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-        .withTCPKeepAliveTimeout(Poco::Timespan(
-            client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))
-        .withHTTPKeepAliveTimeout(Poco::Timespan(client_configuration.http_keep_alive_timeout, 0))
+        .withConnectionTimeout(timespanFromMilliseconds(client_configuration.connectTimeoutMs))
+        .withSendTimeout(timespanFromMilliseconds(client_configuration.requestTimeoutMs))
+        .withReceiveTimeout(timespanFromMilliseconds(client_configuration.requestTimeoutMs))
+        .withTCPKeepAliveTimeout(timespanFromMilliseconds(
+            client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs : 0))
+        .withHTTPKeepAliveTimeout(timespanFromSeconds(client_configuration.http_keep_alive_timeout))
         .withHTTPKeepAliveMaxRequests(client_configuration.http_keep_alive_max_requests);
 }
 
@@ -296,11 +304,11 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
 
 PocoHTTPClient::PocoHTTPClient(const Aws::Client::ClientConfiguration & client_configuration)
     : timeouts(ConnectionTimeouts()
-       .withConnectionTimeout(Poco::Timespan(client_configuration.connectTimeoutMs * 1000))
-       .withSendTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-       .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-       .withTCPKeepAliveTimeout(Poco::Timespan(
-           client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))),
+       .withConnectionTimeout(timespanFromMilliseconds(client_configuration.connectTimeoutMs))
+       .withSendTimeout(timespanFromMilliseconds(client_configuration.requestTimeoutMs))
+       .withReceiveTimeout(timespanFromMilliseconds(client_configuration.requestTimeoutMs))
+       .withTCPKeepAliveTimeout(timespanFromMilliseconds(
+           client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs : 0))),
     remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter()),
     /// A client of the AWS SDK can ask not to follow redirects, as the clients of Amazon Bedrock do.
     /// A request that is redirected is repeated at the new location with all of its headers, the

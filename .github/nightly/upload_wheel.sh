@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upload a merged sync's wheel to the rolling `nightly` pre-release, creating
 # the release the first time. publish.py moves its tag, prunes it and writes the
-# pip index once all four platforms are done.
+# pip index once every platform is done.
 #
 # Usage: upload_wheel.sh <wheel>...   (GH_TOKEN or GITHUB_TOKEN may write releases)
 

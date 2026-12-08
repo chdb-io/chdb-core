@@ -82,6 +82,12 @@ namespace S3
 #    include <Poco/Net/HTTPRequest.h>
 #    include <Poco/Net/HTTPResponse.h>
 
+// On Windows, <wingdi.h> (reached through Poco's <windows.h>) defines GCP_ERROR as a macro.
+// Undef it to allow use of ErrorCodes::GCP_ERROR below.
+#    ifdef GCP_ERROR
+#        undef GCP_ERROR
+#    endif
+
 namespace ProfileEvents
 {
     extern const Event S3CachedCredentialsProvidersReused;

@@ -30,6 +30,11 @@ StorageType parseStorageTypeFromLocation(const std::string & location);
 StorageType parseStorageTypeFromString(const std::string &type);
 std::optional<StorageType> tryParseStorageTypeFromString(const std::string & type);
 
+/// The path of a location on a Windows drive, `C:/t`, as the end of `location`. Catalogs spell it `file:C:/t` (RFC 8089, PyIceberg),
+/// `file:/C:/t` (Hadoop) or `file:///C:/t`, which `TableMetadata::getLocation` returns as `file://C:/t`.
+/// Always `std::nullopt` elsewhere, where `file:///C:/t` is the path `/C:/t`.
+std::optional<std::string_view> tryGetLocalDrivePath(std::string_view location);
+
 /// Percent-encodes the bytes a URI cannot carry raw (controls, space, DEL, non-ASCII, `?`, `#`) and every `%` that
 /// `S3::URI` would read literally: one that does not start an escape, or any `%` when the URL has a raw `?`.
 std::string encodeLocationForURI(std::string_view location);

@@ -84,12 +84,23 @@ endif ()
 
 # generate a config.h file
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/build/cmake/config.h.in" "${CMAKE_CURRENT_BINARY_DIR}/thrift/config.h")
+if (OS_WINDOWS)
+    # chdb_spec: windows/config.h pulls in winsock2.h and windows.h, whose macros (DELETE, IN, OUT,
+    # ERROR, TRUE, FALSE, ...) would then reach every ClickHouse translation unit that includes the
+    # generated Parquet headers. Undo them the way the rest of the tree does.
+    file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/thrift/config.h"
+        "\n#include \"${ClickHouse_SOURCE_DIR}/base/poco/Foundation/include/Poco/UnWindows.h\"\n")
+endif ()
 
 include_directories("${CMAKE_CURRENT_BINARY_DIR}")
 
 add_library(_thrift_minimal ${thriftcpp_minimal_SOURCES})
 add_library(ch_contrib::thrift_minimal ALIAS _thrift_minimal)
 target_include_directories(_thrift_minimal SYSTEM PUBLIC "${ClickHouse_SOURCE_DIR}/contrib/thrift/lib/cpp/src" ${CMAKE_CURRENT_BINARY_DIR})
+if (OS_WINDOWS)
+    # chdb_spec: on _WIN32 TProtocol.h takes the byte order from boost/predef.
+    target_link_libraries(_thrift_minimal PUBLIC boost::headers_only)
+endif ()
 
 option(ENABLE_THRIFT "Enable Thrift" ${ENABLE_LIBRARIES})
 
@@ -97,6 +108,25 @@ if (NOT ENABLE_THRIFT)
     message (STATUS "Not using thrift")
     return()
 endif()
+
+if (OS_WINDOWS)
+    # chdb_spec: the protocols and the in-memory transports on top of the minimal library. The socket,
+    # HTTP, server and thread sources are POSIX-only and are left out, and thrift's own windows/
+    # helpers stand in for the few POSIX calls the rest makes.
+    add_library(_thrift
+        "${LIBRARY_DIR}/src/thrift/protocol/TBase64Utils.cpp"
+        "${LIBRARY_DIR}/src/thrift/protocol/TDebugProtocol.cpp"
+        "${LIBRARY_DIR}/src/thrift/protocol/TJSONProtocol.cpp"
+        "${LIBRARY_DIR}/src/thrift/transport/TTransportUtils.cpp"
+        "${LIBRARY_DIR}/src/thrift/windows/GetTimeOfDay.cpp"
+        "${LIBRARY_DIR}/src/thrift/windows/WinFcntl.cpp"
+        "${LIBRARY_DIR}/src/thrift/windows/SocketPair.cpp"
+        "${LIBRARY_DIR}/src/thrift/windows/TWinsockSingleton.cpp"
+    )
+    add_library(ch_contrib::thrift ALIAS _thrift)
+    target_link_libraries (_thrift PUBLIC _thrift_minimal boost::headers_only)
+    return()
+endif ()
 
 add_library(_thrift ${thriftcpp_SOURCES} ${thriftcpp_threads_SOURCES})
 add_library(ch_contrib::thrift ALIAS _thrift)

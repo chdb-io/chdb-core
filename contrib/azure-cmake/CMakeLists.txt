@@ -46,6 +46,13 @@ file(GLOB AZURE_SDK_UNIFIED_SRC
     ${AZURE_SDK_SRC}
 )
 
+if (OS_WINDOWS)
+    # Its Windows branch needs Microsoft's WIL headers. ClickHouse authenticates with client
+    # secrets, managed and workload identities, never with a client certificate.
+    list(REMOVE_ITEM AZURE_SDK_UNIFIED_SRC
+        "${AZURE_SDK_LIBRARY_DIR}/identity/azure-identity/src/client_certificate_credential.cpp")
+endif()
+
 add_library(_azure_sdk ${AZURE_SDK_UNIFIED_SRC})
 
 # The default HTTP transport is `AzureSdkGetCustomHttpTransport`, implemented in
@@ -57,7 +64,16 @@ if (TARGET OpenSSL::SSL)
     target_link_libraries(_azure_sdk PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 endif()
 
-target_link_libraries(_azure_sdk PRIVATE ch_contrib::libxml2)
+if (OS_WINDOWS)
+    # On Windows the SDK parses XML with the WebServices API and hashes with BCrypt, not libxml2
+    # and OpenSSL. ClickHouse's fork calls gmtime_r, which mingw-w64 declares only for POSIX code.
+    target_link_libraries(_azure_sdk PRIVATE webservices bcrypt crypt32)
+    target_compile_definitions(_azure_sdk PRIVATE _POSIX_THREAD_SAFE_FUNCTIONS)
+    set_source_files_properties("${AZURE_SDK_LIBRARY_DIR}/storage/azure-storage-common/src/xml_wrapper.cpp"
+        PROPERTIES COMPILE_OPTIONS "-include;${ClickHouse_SOURCE_DIR}/contrib/azure-cmake/windows/webservices_compat.h")
+else()
+    target_link_libraries(_azure_sdk PRIVATE ch_contrib::libxml2)
+endif()
 
 target_include_directories(_azure_sdk SYSTEM BEFORE PUBLIC ${AZURE_SDK_INCLUDES})
 

@@ -32,6 +32,9 @@ As in a monthly upgrade, look it up with Git:
   x86_64 machine reaches; the pull request's CI covers the rest. Its review
   documents, approval stops and commit layout do not: here nobody waits for
   approval, and the workflow commits.
+- The Windows port: chDB builds more for Windows than upstream does. What a sync keeps
+  and adapts for it is in
+  `.agents/skills/sync-clickhouse-baseline/references/windows-port.md`.
 
 ## Procedure
 
@@ -67,7 +70,7 @@ As in a monthly upgrade, look it up with Git:
    carries several changes. Never take a whole side for a file.
 2. **chDB changes must survive.** Code under `CHDB_LITE`, `CHDB_WASM_*`, `OS_WASM`,
    `USE_PYTHON` or another `CHDB*` guard, lines marked `// chdb:`, and embedded-server
-   hooks stay. Upstream decides everything else.
+   hooks stay, and so do chDB's Windows changes. Upstream decides everything else.
 3. **When upstream removed or rewrote code a chDB change depends on**, do not
    resurrect the removed upstream code. Adapt the chDB change to the new upstream
    design when the adaptation is clear. Otherwise take the upstream version, add

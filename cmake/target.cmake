@@ -59,6 +59,11 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Windows")
     # and claiming POSIX conformance on a platform that does not have it makes third-party
     # feature detection pick branches that then fail to link - OpenSSL, for instance,
     # switches `CRYPTO_aligned_alloc` to `posix_memalign`, which mingw-w64 does not provide.
+    #
+    # chdb_spec: Arrow, Parquet and utf8proc are linked statically, but on Windows their headers
+    # mark every declaration `__declspec(dllimport)` unless told otherwise. Set it globally rather
+    # than on the targets: utf8proc's include directory is used without linking the target.
+    add_definitions(-D ARROW_STATIC -D PARQUET_STATIC -D UTF8PROC_STATIC)
 elseif (CMAKE_SYSTEM_NAME MATCHES "Emscripten")
     # WebAssembly, through the Emscripten toolchain. Configure with `emcmake cmake ...`, which
     # sets CMAKE_SYSTEM_NAME and points CMAKE_TOOLCHAIN_FILE at Emscripten's own toolchain file.
@@ -294,12 +299,9 @@ if (CMAKE_CROSSCOMPILING)
         # neither applies to a PE binary.
         set (ENABLE_EMBEDDED_COMPILER OFF CACHE INTERNAL "")
         set (ENABLE_DWARF_PARSER OFF CACHE INTERNAL "")
-        # `libfiu` injects failures through `dlsym` interposition.
-        set (ENABLE_LIBFIU OFF CACHE INTERNAL "")
-        # libarchive does have Windows support upstream, but it needs a hand-written
-        # `config.h` for it (the one in `contrib/libarchive-cmake` describes a POSIX host).
-        # Until that exists, `clickhouse-local` on Windows cannot read archives.
-        set (ENABLE_LIBARCHIVE OFF CACHE INTERNAL "")
+        # chdb_spec: libfiu and libarchive are left to the build's options. ClickHouse uses only
+        # libfiu's core (contrib/libfiu-cmake builds it without the POSIX-only remote control),
+        # and contrib/libarchive-cmake has a Windows config.h.
         # `liburing`/`numactl`/`librseq` are Linux kernel interfaces.
         set (ENABLE_LIBURING OFF CACHE INTERNAL "")
         set (ENABLE_NUMACTL OFF CACHE INTERNAL "")
