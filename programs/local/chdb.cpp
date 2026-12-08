@@ -16,6 +16,8 @@
 #    include <PythonTableCache.h>
 #endif
 #include <IO/SharedThreadPools.h>
+/// chdb: `DB::LocalServer app` below needs the types LocalServer.h only declares (its unique_ptr members).
+#include <Server/TCPServer.h>
 #include <Common/AsynchronousMetrics.h>
 #include <Common/EventNotifier.h>
 #include <Common/MemoryTracker.h>
@@ -1738,6 +1740,7 @@ chdb_state chdb_shutdown(void)
 
 void chdb_reset_signal_handlers(void)
 {
+#if defined(OS_HAS_SIGNAL_HANDLERS)
     /// No instance means chDB never installed a handler, so there is nothing of ours
     /// to take back. Do not construct the singleton just to find that out.
     auto * instance = HandledSignals::tryGetInstance();
@@ -1762,12 +1765,15 @@ void chdb_reset_signal_handlers(void)
     /// deadly signals instead would hand SIG_DFL to signals the embedding process owns,
     /// which is fatal for a host that recovers from them as a matter of course -- a JVM
     /// turns SIGSEGV into NullPointerException and SIGFPE into ArithmeticException.
-    /// setupCommonDeadlySignalHandlers() appends the same signals again on every call,
-    /// so walk the list through a seen-set to keep this linear in signals, not in calls.
+    /// A signal can have several records (one per handler that replaced another), so walk
+    /// the list through a seen-set to reset each signal once.
     sigset_t already_reset;
     sigemptyset(&already_reset);
-    for (int sig : instance->handled_signals)
+    /// `handled_signals` also records the action each install replaced (HandledSignals::reset()
+    /// restores those, ClickHouse#133286); this function keeps its documented SIG_DFL.
+    for (const auto & handled_signal : instance->handled_signals)
     {
+        const int sig = handled_signal.first;
         if (sigismember(&already_reset, sig) == 1)
             continue;
         sigaddset(&already_reset, sig);
@@ -1775,4 +1781,5 @@ void chdb_reset_signal_handlers(void)
     }
 
     instance->handled_signals.clear();
+#endif
 }

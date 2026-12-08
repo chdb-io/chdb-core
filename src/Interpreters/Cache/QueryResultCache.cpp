@@ -10,6 +10,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -143,59 +144,67 @@ struct HasNonDeterministicFunctionsMatcher
                 data.has_non_deterministic_functions = true;
                 return;
             }
+            visitFunction(function->name, data);
+        }
+        /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
+        /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
+        else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
+            visitFunction(apply->func_name, data);
+    }
 
-            /// The `eval` table function hides its real query inside an opaque string argument, so the
-            /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
-            /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
-            /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
-            if (function->name == "eval")
+    static void visitFunction(const String & name, Data & data)
+    {
+        /// The `eval` table function hides its real query inside an opaque string argument, so the
+        /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
+        /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
+        /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
+        if (name == "eval")
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto func = FunctionFactory::instance().tryGet(name, data.context))
+        {
+            if (!func->isDeterministic())
+                data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        {
+            /// Driver-created executable functions are also persisted in the SQL-object storage,
+            /// but their determinism is described by the generated executable UDF configuration checked below.
+            if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
             {
+                /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
                 data.has_non_deterministic_functions = true;
                 return;
             }
-            if (const auto func = FunctionFactory::instance().tryGet(function->name, data.context))
-            {
-                if (!func->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
-            if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-            {
-                /// Driver-created executable functions are also persisted in the SQL-object storage,
-                /// but their determinism is described by the generated executable UDF configuration checked below.
-                if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
-                {
-                    /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
-                    data.has_non_deterministic_functions = true;
-                    return;
-                }
-            }
-            if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(function->name, data.context))
-            {
-                if (!udf_executable->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
-            if (CHDB::PythonUDFFactory::instance().tryGetFunction(function->name))
-            {
+        }
+        if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
+        {
+            if (!udf_executable->isDeterministic())
                 data.has_non_deterministic_functions = true;
-                return;
-            }
-            /// A host can drop a function registered through the C API and register another one
-            /// under the same name, so a cached result of a call can be stale even when the
-            /// function is deterministic.
-            if (CHDB::CApiScalarUDFFactory::instance().has(function->name))
-            {
-                data.has_non_deterministic_functions = true;
-                return;
-            }
-            /// Same reasoning for Python aggregate functions. The matcher sees the raw AST
-            /// name, so combinator suffixes (myudafIf, myudafState, ...) must be stripped.
-            if (CHDB::isPythonUDAFName(function->name))
-            {
-                data.has_non_deterministic_functions = true;
-                return;
-            }
+            return;
+        }
+        if (CHDB::PythonUDFFactory::instance().tryGetFunction(name))
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        /// A host can drop a function registered through the C API and register another one
+        /// under the same name, so a cached result of a call can be stale even when the
+        /// function is deterministic.
+        if (CHDB::CApiScalarUDFFactory::instance().has(name))
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        /// Same reasoning for Python aggregate functions. The matcher sees the raw AST
+        /// name, so combinator suffixes (myudafIf, myudafState, ...) must be stripped.
+        if (CHDB::isPythonUDAFName(name))
+        {
+            data.has_non_deterministic_functions = true;
+            return;
         }
     }
 };
@@ -1356,6 +1365,17 @@ bool QueryResultCache::entrySizeLimitsAllowEntries() const
 size_t QueryResultCache::maxSizeInBytes() const
 {
     return cache.maxSizeInBytes();
+}
+
+size_t QueryResultCache::maxCount() const
+{
+    return cache.maxCount();
+}
+
+size_t QueryResultCache::maxEntrySizeInBytes() const
+{
+    std::lock_guard lock(mutex);
+    return max_entry_size_in_bytes;
 }
 
 size_t QueryResultCache::sizeInBytes() const

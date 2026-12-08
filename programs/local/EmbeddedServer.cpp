@@ -69,6 +69,7 @@
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/registerStorages.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <base/argsToConfig.h>
 #include <base/getMemoryAmount.h>
 #include <boost/algorithm/string/split.hpp>
@@ -210,9 +211,10 @@ extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
 extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
 extern const ServerSettingsString query_condition_cache_policy;
 extern const ServerSettingsString unique_key_bitmap_cache_policy;
+extern const ServerSettingsString unique_key_sst_reader_cache_policy;
 extern const ServerSettingsUInt64 query_condition_cache_size;
 extern const ServerSettingsDouble query_condition_cache_size_ratio;
-extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
+extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
 extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
 extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
 extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
@@ -825,6 +827,8 @@ try
             /// Don't initialize DateLUT
             registerFunctions();
             registerAggregateFunctions();
+            /// Window functions have a factory of their own (ClickHouse#131687), as in LocalServer.
+            registerWindowFunctions();
 
             registerTableFunctions();
             auto & table_function_factory = TableFunctionFactory::instance();
@@ -1205,6 +1209,9 @@ void EmbeddedServer::processConfig()
 
     /// Initialize a dummy UNIQUE KEY delete-bitmap cache.
     global_context->setDeleteBitmapCache(server_settings[ServerSetting::unique_key_bitmap_cache_policy], 0, 0);
+
+    /// The UNIQUE KEY SST reader cache, as LocalServer sets it up; size 0 leaves it off (its readers open the SST directly).
+    global_context->setUniqueKeySSTReaderCache(server_settings[ServerSetting::unique_key_sst_reader_cache_policy], 0, 0);
 
     /// Initialize a dummy encryption header cache (0 size disables it; still needed because
     /// system.server_settings dereferences its getter without a null check).
