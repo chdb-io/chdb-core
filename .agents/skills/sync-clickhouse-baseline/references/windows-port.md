@@ -44,7 +44,9 @@ on sync pull requests too.
   Azure configurations, `DatabaseS3`, the S3 disk's URI, the S3 and Azure HTTP clients'
   timeouts, `Credentials.cpp` (wingdi's `GCP_ERROR`), the Glue, REST, Paimon REST,
   S3 Tables and Unity catalogs, Iceberg's and Paimon's metadata paths;
-  `DataLake::tryGetLocalDrivePath` (`ICatalog.cpp`) for `file:C:/...` table locations;
+  `DataLake::tryGetLocalDrivePath` (`ICatalog.cpp`) for `file:C:/...` table locations, and
+  Iceberg's path resolver (`IcebergPath.cpp`), which takes `C:/x` as an absolute local path and
+  `file:C:/x` as a file URI;
   UTF-8 archive names in `LibArchiveReader`/`Writer`; `DatabaseMySQL`'s disk paths.
 
 ## Fixes to offer upstream
