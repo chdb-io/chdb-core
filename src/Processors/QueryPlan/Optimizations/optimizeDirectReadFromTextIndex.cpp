@@ -166,12 +166,26 @@ String optimizationInfoToString(const IndexReadTasks & index_read_tasks, const N
     return result;
 }
 
+/// Whether the function of the search query is one of the three scoring functions.
+bool isScoringSearchFunction(const TextSearchQuery & search_query)
+{
+    const auto & function_name = search_query.getFunctionName();
+    return function_name == "hasToken" || function_name == "hasAnyTokens" || function_name == "hasAllTokens";
+}
+
 /// Whether the predicate of the search query can be scored by BM25: only the three scoring functions can.
 bool isScoringSearchQuery(const TextSearchQuery & search_query)
 {
-    const auto & function_name = search_query.getFunctionName();
-    return (function_name == "hasToken" || function_name == "hasAnyTokens" || function_name == "hasAllTokens") && !search_query.getTokens().empty();
+    return isScoringSearchFunction(search_query) && !search_query.getTokens().empty();
 }
+
+/// The scoring text indexes that have a scoring-eligible predicate in the filters of the query.
+struct ScoringPredicateIndexes : NameSet
+{
+    /// A scoring-eligible predicate without tokens (e.g. `hasAnyTokens(s, '')`) is not in the set: it matches no row
+    /// and has no score. If the query has no other scoring predicate, `bm25()` is zero.
+    bool has_predicate_without_tokens = false;
+};
 
 /// Whether the index is a text index created with `scoring = 'bm25'`.
 bool isScoringTextIndex(const IMergeTreeIndex * index)
@@ -489,7 +503,7 @@ public:
         ActionsDAG & actions_dag_,
         const TextIndexReadInfos & text_index_read_infos_,
         bool direct_read_from_text_index_,
-        NameSet * scoring_predicate_indexes_ = nullptr)
+        ScoringPredicateIndexes * scoring_predicate_indexes_ = nullptr)
         : actions_dag(actions_dag_)
         , text_index_read_infos(text_index_read_infos_)
         , direct_read_from_text_index(direct_read_from_text_index_)
@@ -613,7 +627,7 @@ private:
     bool direct_read_from_text_index = false;
     /// When set, collects the names of scoring-enabled text indexes that have a scoring-eligible
     /// text-search predicate (`hasToken` / `hasAnyTokens` / `hasAllTokens`) in this filter DAG.
-    NameSet * scoring_predicate_indexes = nullptr;
+    ScoringPredicateIndexes * scoring_predicate_indexes = nullptr;
     /// Input nodes of the virtual columns in the DAG, by column name.
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
@@ -714,7 +728,12 @@ private:
     void collectScoringPredicateIndex(const String & index_name, const TextIndexReadInfo & info, const TextSearchQuery & search_query) const
     {
         const IMergeTreeIndex * index = info.index ? info.index->index.get() : info.index_helper.get();
-        if (isScoringSearchQuery(search_query) && isScoringTextIndex(index))
+        if (!isScoringSearchFunction(search_query) || !isScoringTextIndex(index))
+            return;
+
+        if (search_query.getTokens().empty())
+            scoring_predicate_indexes->has_predicate_without_tokens = true;
+        else
             scoring_predicate_indexes->insert(index_name);
     }
 
@@ -1518,7 +1537,7 @@ public:
     /// makes the DAGs that do not compute the score take it as an input, and updates the headers of the steps.
     void apply(
         ReadFromMergeTree & read_step,
-        const NameSet & scoring_predicate_indexes,
+        const ScoringPredicateIndexes & scoring_predicate_indexes,
         const Stack & stack,
         Stack::const_reverse_iterator walk_begin,
         Stack::const_reverse_iterator walk_end)
@@ -1534,6 +1553,14 @@ public:
                     "Function bm25 requires the text-search predicate on the scoring text index '{}' "
                     "to be evaluated by the direct read from the text index, but it is evaluated row-wise in this query",
                     *scoring_predicate_indexes.begin());
+            }
+
+            /// The scoring predicates of the query have no tokens (an empty search string): they match no row and
+            /// add nothing to the score, so `bm25()` is zero for the rows that the rest of the filter keeps.
+            if (scoring_predicate_indexes.has_predicate_without_tokens)
+            {
+                replaceBM25CallsWithZeros(read_step, walk_begin, walk_end);
+                return;
             }
 
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -1629,6 +1656,72 @@ private:
 
     bool isUsedAbove(size_t position) const { return position < last_position; }
 
+    /// Replaces the `bm25()` calls of `dag` by zeros of the same name and type. Returns false if there is no call.
+    static bool replaceBM25CallsWithZerosInDAG(ActionsDAG & dag, const ContextPtr & context)
+    {
+        auto calls = collectBM25Calls(dag);
+        if (calls.empty())
+            return false;
+
+        auto type = std::make_shared<DataTypeFloat32>();
+        const auto & zero = dag.addColumn(type->createColumnConst(1, Float32(0)), type, "_CAST(0, 'Float32')");
+        auto materialize = FunctionFactory::instance().get("materialize", context);
+
+        /// Not a constant: the calls are not constants either, so the headers of the steps do not change.
+        NodesReplacementMap replacements;
+        std::map<String, const ActionsDAG::Node *> zeros_by_name;
+        for (const auto * call : calls)
+        {
+            auto [it, inserted] = zeros_by_name.try_emplace(call->result_name);
+            if (inserted)
+                it->second = &dag.addFunction(materialize, {&zero}, call->result_name);
+            replacements[call] = it->second;
+        }
+
+        for (auto & output : dag.getOutputs())
+            output = replaceNodes(dag, output, replacements, /*keep_names=*/ true);
+
+        dag.removeUnusedActions(/*allow_remove_inputs=*/ false);
+        return true;
+    }
+
+    /// Replaces the `bm25()` calls of the PREWHERE and of the steps of the walk by zeros.
+    static void replaceBM25CallsWithZeros(ReadFromMergeTree & read_step, Stack::const_reverse_iterator walk_begin, Stack::const_reverse_iterator walk_end)
+    {
+        const auto & context = read_step.getContext();
+
+        if (auto prewhere_info = read_step.getPrewhereInfo())
+        {
+            auto new_prewhere_info = prewhere_info->clone();
+            if (replaceBM25CallsWithZerosInDAG(new_prewhere_info.prewhere_actions, context))
+                read_step.updatePrewhereInfo(std::make_shared<PrewhereInfo>(std::move(new_prewhere_info)));
+        }
+
+        for (auto it = walk_begin; it != walk_end; ++it)
+        {
+            QueryPlan::Node * node = it->node;
+            IQueryPlanStep * step = node->step.get();
+            auto * filter_step = typeid_cast<FilterStep *>(step);
+            auto * expression_step = typeid_cast<ExpressionStep *>(step);
+            if (!filter_step && !expression_step)
+                continue;
+
+            ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
+            if (!replaceBM25CallsWithZerosInDAG(dag, context))
+                continue;
+
+            const SharedHeader & input_header = step->getInputHeaders().front();
+            if (filter_step)
+            {
+                auto new_filter_step = std::make_unique<FilterStep>(input_header, dag.clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+                new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+                node->step = std::move(new_filter_step);
+            }
+            else
+                node->step = std::make_unique<ExpressionStep>(input_header, dag.clone());
+        }
+    }
+
     /// Computes the score ahead of the PREWHERE of the read step, which takes it as an input in place of its calls.
     /// A read step without a PREWHERE gets the dynamic top-k filter as one: it filters the score by the threshold
     /// of the sorting (see `tryOptimizeTopK`) and outputs it.
@@ -1670,7 +1763,7 @@ static std::optional<String> processAndOptimizeTextIndexDAG(
     const TextIndexReadInfos & text_index_read_infos,
     const String & filter_column_name,
     bool direct_read_from_text_index,
-    NameSet * scoring_predicate_indexes,
+    ScoringPredicateIndexes * scoring_predicate_indexes,
     BM25Rewrite * bm25_rewrite,
     size_t bm25_position)
 {
@@ -1741,7 +1834,7 @@ static bool applyTextIndexInject(
     ActionsDAG & dag,
     const TextIndexReadInfos & text_index_infos,
     const NameToNameMap & source_columns,
-    NameSet * scoring_predicate_indexes,
+    ScoringPredicateIndexes * scoring_predicate_indexes,
     const String & filter_column_name)
 {
     /// The filter output is looked up before the inputs are renamed: it can be one of them.
@@ -1791,7 +1884,7 @@ static bool processAndOptimizeTextIndexFunctionsInPrewhere(
     const PrewhereInfoPtr & prewhere_info,
     const TextIndexReadInfos & text_index_read_infos,
     bool direct_read_from_text_index,
-    NameSet * scoring_predicate_indexes,
+    ScoringPredicateIndexes * scoring_predicate_indexes,
     BM25Rewrite * bm25_rewrite)
 {
     read_from_merge_tree_step.updatePrewhereInfo({});
@@ -1878,7 +1971,7 @@ void processAndOptimizeTextIndexFunctions(
     bool already_has_direct_read = !read_from_merge_tree_step->getIndexReadTasks().empty();
 
     /// Scoring text indexes with a scoring-eligible predicate in any of the query's filters,
-    NameSet scoring_predicate_indexes;
+    ScoringPredicateIndexes scoring_predicate_indexes;
 
     /// A first-pass optimization can leave an `ExpressionStep` on top of the read step and hide the
     /// filter. Merge it into the filter above so direct read stays possible.
