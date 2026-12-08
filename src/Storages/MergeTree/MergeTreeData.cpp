@@ -143,6 +143,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityAdaptive.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeOneRowPerBlockLayout.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -1734,6 +1735,21 @@ void MergeTreeData::checkProperties(
     if (new_metadata.secondary_indices.hasType("vector_similarity") && (*getSettings())[MergeTreeSetting::index_granularity_bytes] == 0)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Vector similarity index can only be used with MergeTree setting 'index_granularity_bytes' != 0");
+
+    /// The organization of a ClusteredVectorMergeTree table is checked on every change of the metadata, e.g. ALTER of the vector or cluster id column. The samples
+    /// table is checked only at CREATE (old and new metadata are the same object then), since on ATTACH it may not be loaded yet
+    /// or may have been dropped later.
+    if (new_metadata.hasIvfOrganization())
+    {
+        const bool is_create = (&new_metadata == &old_metadata);
+        checkIvfOrganizationForTable(
+            new_metadata,
+            new_primary_key,
+            /*check_samples_table=*/ !attach && is_create,
+            /*check_cluster_id_expression=*/ !attach,
+            getStorageID(),
+            local_context ? local_context : getContext());
+    }
 
     /// TTL on a UNIQUE KEY table cannot be honored: TTL delete / recompression /
     /// GROUP BY are enforced during merges, and merges are disabled on UNIQUE KEY
@@ -6350,6 +6366,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             continue;
 
         const char * verb = command.clear ? "CLEAR" : "DROP";
+
+        /// The cluster id column is computed from the vector column when a row is inserted: clearing the vectors would keep their
+        /// cluster ids (dropping the vector column is refused by the check of the organization).
+        if (command.clear && old_metadata.hasIvfOrganization()
+            && command.column_name == parseIvfOrganization(old_metadata.ivf_organization).vector_column)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CLEAR COLUMN of the vector column {} is not supported for ClusteredVectorMergeTree tables",
+                backQuoteIfNeed(command.column_name));
 
         /// A special column of the engine is named by its role, which explains the refusal better than
         /// "a part of key expression". It has to be checked here as well, because such a column may also
@@ -13825,6 +13849,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(IStorage & sour
                         "Table {} supports attachPartitionFrom only for MergeTree family of table engines. Got {}",
                         source_table.getStorageID().getNameForLogs(), source_table.getName());
 
+    /// The cluster ids of a table organized by IVF (ClusteredVectorMergeTree) refer to its own centroids, so its parts can not be
+    /// used by another table.
+    if (src_data != this && (my_snapshot->hasIvfOrganization() || src_snapshot->hasIvfOrganization()))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Partitions can not be attached, replaced or moved between tables when one of them is a ClusteredVectorMergeTree table");
+
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
@@ -14373,6 +14403,27 @@ bool MergeTreeData::canReplacePartition(const DataPartPtr & src_part) const
         return false;
 
     return true;
+}
+
+void MergeTreeData::checkTableCanBeRenamed(const StorageID & new_name) const
+{
+    if (new_name.getDatabaseName() == getStorageID().getDatabaseName())
+        return;
+    const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
+    if (metadata->hasIvfOrganization())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "ClusteredVectorMergeTree table {} can not be moved to another database", getStorageID().getNameForLogs());
+}
+
+void MergeTreeData::checkTableCanBeRenamedByDatabaseRename(const String & /*new_database_name*/) const
+{
+    /// The cluster id column refers to the centroids dictionary by a name qualified with the database (see __ivfAssign). The check is
+    /// also made by the hidden centroids table, which stays attached when its table is detached (RENAME DATABASE does not check
+    /// detached tables).
+    const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
+    if (metadata->hasIvfOrganization() || isIvfInnerObject(getStorageID()))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The database of ClusteredVectorMergeTree table {} can not be renamed", getStorageID().getNameForLogs());
 }
 
 void MergeTreeData::checkTableCanBeDropped(ContextPtr query_context) const
