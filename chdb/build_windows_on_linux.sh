@@ -55,9 +55,10 @@ MINGW_SYSROOT="${DEPS_DIR}/mingw/usr/x86_64-w64-mingw32ucrt"
 # Windows feature set: the engine with the formats the Python API relies on (Arrow, Parquet, JSON,
 # Protobuf, Avro), archives (libarchive, with bzip2), the sqids and ULID functions, vector similarity
 # indexes (usearch), the MySQL and MongoDB integrations, S3 (with GCS) and Azure Blob Storage, Keeper
-# (NuRaft) for the embedded Keeper and KeeperMap, and fail points (libfiu), which the tests use. No
-# HDFS yet. ENABLE_LIBRARIES=0 turns every optional contrib off; the ones the module needs are
-# enabled explicitly.
+# (NuRaft) for the embedded Keeper and KeeperMap, ICU with the macOS builds' trimmed data, the NLP
+# functions and libstemmer, and fail points (libfiu), which the tests use. No HDFS yet.
+# ENABLE_LIBRARIES=0 turns every optional contrib off; the ones the module needs are enabled
+# explicitly.
 CMAKE_ARGS=(
     -G Ninja
     -DCMAKE_TOOLCHAIN_FILE="${PROJ_DIR}/cmake/windows/toolchain-x86_64.cmake"
@@ -71,7 +72,7 @@ CMAKE_ARGS=(
     -DENABLE_SQIDS=1 -DENABLE_ULID=1 -DENABLE_USEARCH=1 -DENABLE_SIMSIMD=1
     -DENABLE_PROTOBUF=1 -DENABLE_AVRO=1 -DENABLE_LIBARCHIVE=1 -DENABLE_BZIP2=1 -DENABLE_LIBFIU=1
     -DENABLE_MYSQL=1 -DENABLE_MONGODB=1
-    -DENABLE_ARROW_FLIGHT=0 -DENABLE_ICU=0 -DENABLE_NURAFT=1
+    -DENABLE_ARROW_FLIGHT=0 -DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=1 -DENABLE_NURAFT=1
     -DENABLE_AWS_S3=1 -DENABLE_AZURE_BLOB_STORAGE=1 -DENABLE_HDFS=0
     -DENABLE_JEMALLOC=0 -DENABLE_RUST=0 -DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0
     -DGLIBC_COMPATIBILITY=0 -DENABLE_CLIENT_AI=0
@@ -79,7 +80,7 @@ CMAKE_ARGS=(
     -DENABLE_FUZZING=0 -DENABLE_BUZZHOUSE=0 -DENABLE_FUZZER_TEST=0
     -DENABLE_THINLTO=0 -DENABLE_XRAY=0 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=0
     -DENABLE_CLICKHOUSE_ALL=0 -DENABLE_CLICKHOUSE_LOCAL=1
-    -DENABLE_NLP=0 -DWITH_LIBSTEMMER=0
+    -DENABLE_NLP=1 -DWITH_LIBSTEMMER=1
     -DENABLE_PYTHON=1 -DCHDB_CROSSCOMPILING=1
     -DPYBIND11_NONLIMITEDAPI_PYTHON_HEADERS_VERSION=3.9
     -DCHDB_PYTHON_INCLUDE_DIR_PREFIX="${DEPS_DIR}/python"

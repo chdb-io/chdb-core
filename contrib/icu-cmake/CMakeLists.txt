@@ -487,6 +487,13 @@ enable_language(ASM)
 if (OS_DARWIN)
     # Fine for both x86 and ARM
     set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/darwin/icudt78l_dat.S")
+elseif (OS_WINDOWS)
+    # chdb_spec: the COFF assembler does not take the ELF directives of the other files. Only the trimmed
+    # data has a Windows file (contrib/icudata-minimal/generate.sh).
+    if (NOT CHDB_ICU_MINIMAL_DATA)
+        message(FATAL_ERROR "ICU on Windows needs -DCHDB_ICU_MINIMAL_DATA=1")
+    endif ()
+    set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/windows/icudt78l_dat.S")
 elseif (ARCH_S390X)
     set(ICUDATA_SOURCE_FILE "${ICUDATA_SOURCE_DIR}/icudt78b_dat.S")
 else ()
@@ -550,3 +557,12 @@ target_compile_definitions(_icui18n PRIVATE -DU_I18N_IMPLEMENTATION)
 add_library(_icu INTERFACE)
 target_link_libraries(_icu INTERFACE _icui18n _icuuc _icudata)
 add_library(ch_contrib::icu ALIAS _icu)
+
+if (OS_WINDOWS)
+    # chdb_spec: ICU is linked statically. Without U_STATIC_IMPLEMENTATION its headers declare the API
+    # dllimport for the code that uses it and dllexport for ICU itself, so the module would import ICU
+    # from itself and export every ICU symbol.
+    target_compile_definitions(_icuuc PRIVATE U_STATIC_IMPLEMENTATION)
+    target_compile_definitions(_icui18n PRIVATE U_STATIC_IMPLEMENTATION)
+    target_compile_definitions(_icu INTERFACE U_STATIC_IMPLEMENTATION)
+endif ()

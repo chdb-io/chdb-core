@@ -4,7 +4,8 @@ ClickHouse merged its Windows port, ClickHouse PR #112824, on 2026-12-06; main h
 the sync to `512a233a6dd`. Upstream builds `clickhouse.exe` with `ENABLE_LIBRARIES=OFF` and
 runs it under Wine only. chDB's Windows wheel (`chdb/build_windows_on_linux.sh`) builds more:
 the Python module, Arrow, Parquet, Protobuf, Avro, libarchive, usearch, MySQL, MongoDB,
-libfiu, S3, Azure and NuRaft (Keeper: the embedded Keeper and KeeperMap).
+libfiu, S3, Azure, NuRaft (Keeper: the embedded Keeper and KeeperMap), ICU with the trimmed
+data of `contrib/icudata-minimal`, cld2 and libstemmer.
 `.github/workflows/build_windows_x86_wheels.yml` tests it on Windows, on sync pull requests too.
 
 ## In a sync
@@ -28,9 +29,11 @@ libfiu, S3, Azure and NuRaft (Keeper: the embedded Keeper and KeeperMap).
 - `src/Common/mysqlxx/Transport.cpp`: the native MySQL client's sockets through Winsock; no
   Unix sockets.
 - `contrib/*-cmake`: the Windows builds of arrow (`#undef OPTIONAL` for the generated
-  Parquet code), avro, aws, azure, google-protobuf, libarchive, libfiu, nuraft (boost.asio
-  parsed before `Poco/UnWindows.h` drops `TRUE`/`FALSE`, asio's threads on), pybind11, thrift
-  (`_thrift` without sockets) and usearch, with forwarding headers for MSVC-cased includes;
+  Parquet code), avro, aws, azure, google-protobuf, icu (the COFF data file
+  `contrib/icudata-minimal/windows/`, `U_STATIC_IMPLEMENTATION`), libarchive, libfiu,
+  nuraft (boost.asio parsed before `Poco/UnWindows.h` drops `TRUE`/`FALSE`, asio's threads on),
+  pybind11, thrift (`_thrift` without sockets) and usearch, with forwarding headers for MSVC-cased
+  includes;
   libc++, libc++abi (`getentropy` into `cxa_thread_atexit_chdb.cpp`) and libunwind not
   exported from each DLL.
 - `base/base/time.h`: `gmtime_r`. `base/poco/Foundation/src/Glob.cpp`: globbing from the
