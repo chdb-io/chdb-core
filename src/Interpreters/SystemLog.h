@@ -1754,9 +1754,13 @@ LIST_OF_ALL_SYSTEM_LOGS(FORWARD_DECLARATION)
 bool hasAnySystemLogConfigured(const Poco::Util::AbstractConfiguration & config);
 
 /// Removes data directories left behind by system log tables of a previous run whose metadata was
-/// not persisted. Only applies to a `system` database with the Memory engine, i.e. every
-/// application except the server. Call before initializeSystemLogs().
+/// not persisted. Only applies to a `system` database with the Memory engine, which every
+/// application except the server has unless it asks for a persistent one. Call before initializeSystemLogs().
 void removeOrphanedSystemLogData(ContextPtr context, const Poco::Util::AbstractConfiguration & config);
+
+/// Returns the table names, in the `system` database, of the system logs the configuration enables.
+/// A name may be empty if the configuration sets an empty table name.
+std::vector<String> getConfiguredSystemLogTables(const Poco::Util::AbstractConfiguration & config);
 
 /// System logs should be destroyed in destructor of the last Context and before tables,
 ///  because SystemLog destruction makes insert query while flushing data into underlying tables

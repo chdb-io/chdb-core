@@ -94,6 +94,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #endif
 #include <Common/ErrorHandlers.h>
+#include <Common/escapeForFileName.h>
 #include <Common/EventNotifier.h>
 #include <Common/Exception.h>
 #include <Common/IMemoryReleasableCache.h>
@@ -472,6 +473,60 @@ static DatabasePtr createMemoryDatabaseIfNotExists(ContextPtr context, const Str
         DatabaseCatalog::instance().attachDatabase(database_name, system_database);
     }
     return system_database;
+}
+
+/// Whether the `system` database can be created with the `Atomic` engine in `path`, which has no `metadata/system.sql`.
+/// A `system` database of the `Memory` engine, used before on the path, keeps the data of the system log tables in real
+/// directories in `data/system`, and the `Atomic` engine refuses to load them (it expects symbolic links there). The
+/// directories of the configured logs go: their metadata is lost, and removeOrphanedSystemLogData would remove them
+/// anyway. Any other one may hold the history of a log configured under another name, so it is left alone, and the
+/// `system` database stays in memory, as before.
+static bool prepareForPersistentSystemDatabase(const fs::path & path, const Poco::Util::AbstractConfiguration & config, LoggerRawPtr log)
+{
+    const fs::path system_data_path = path / "data" / DatabaseCatalog::SYSTEM_DATABASE;
+    if (!fs::is_directory(system_data_path))
+        return true;
+
+    std::unordered_set<String> configured_tables;
+    for (const auto & table : getConfiguredSystemLogTables(config))
+        if (!table.empty())
+            configured_tables.insert(escapeForFileName(table));
+
+    std::vector<fs::path> orphaned_paths;
+    for (const auto & entry : fs::directory_iterator(system_data_path))
+    {
+        if (entry.is_symlink())
+            continue;
+
+        if (!configured_tables.contains(pathToString(entry.path().filename())))
+        {
+            LOG_WARNING(log,
+                "The system log tables are not kept between runs, because {} was left by an older version with a "
+                "non-persistent `system` database. Move it away to keep the system log tables",
+                pathToString(entry.path()));
+            return false;
+        }
+        orphaned_paths.push_back(entry.path());
+    }
+
+    for (const auto & orphaned_path : orphaned_paths)
+    {
+        LOG_INFO(log,
+            "Removing orphaned data directory {} left by a system log table of an older version: its metadata was not "
+            "kept, so the table has to be created anew",
+            pathToString(orphaned_path));
+
+        std::error_code ec;
+        fs::remove_all(orphaned_path, ec);
+        if (ec)
+        {
+            LOG_WARNING(log,
+                "The system log tables are not kept between runs, because {} cannot be removed: {}",
+                pathToString(orphaned_path), ec.message());
+            return false;
+        }
+    }
+    return true;
 }
 
 #if defined(OS_WINDOWS)
@@ -1377,22 +1432,33 @@ void EmbeddedServer::processConfig()
         const bool has_keeper_server = embedded_keeper != nullptr;
 
         const bool metadata_exists = fs::exists(pathFromString(path) / "metadata");
+        const bool has_system_database_metadata = metadata_exists && fs::exists(pathFromString(path) / "metadata" / "system.sql");
+
+        /// System log tables keep their data in this directory. In a `system` database with the `Memory` engine their
+        /// metadata, and with it their history, would be lost when the engine stops. So, as clickhouse-local does, when
+        /// system logs are enabled on a persistent path, make the `system` database persistent. Later engines on the
+        /// path load it even without system logs enabled, so the history stays queryable.
+        const bool persistent_system_database = !has_system_database_metadata && !temporary_directory_to_delete
+            && systemLogsRequested() && prepareForPersistentSystemDatabase(pathFromString(path), config(), log);
+
+        /// Before the other databases, like the server does.
+        if (has_system_database_metadata || persistent_system_database)
+        {
+            LoadTaskPtrs load_system_metadata_tasks
+                = loadMetadataSystem(global_context, /* async_load_system_database */ false, persistent_system_database);
+            waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
+
+            attachSystemTablesServer(
+                global_context,
+                *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE),
+                has_zookeeper,
+                has_keeper_server);
+            attached_system_database = true;
+        }
+
         if (metadata_exists)
         {
             LOG_DEBUG(log, "Loading metadata from {}", path);
-
-            if (fs::exists(pathFromString(path) / "metadata" / "system.sql"))
-            {
-                LoadTaskPtrs load_system_metadata_tasks = loadMetadataSystem(global_context);
-                waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
-
-                attachSystemTablesServer(
-                    global_context,
-                    *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE),
-                    has_zookeeper,
-                    has_keeper_server);
-                attached_system_database = true;
-            }
 
             if (!config().has("only-system-tables"))
             {
@@ -1468,15 +1534,18 @@ void EmbeddedServer::setupSystemLogs()
     /// and /etc/clickhouse-local/config.*, and spawning a background flush thread per log because
     /// a config file happens to sit in the host process' working directory is not a reasonable
     /// thing for an embedded engine to do.
-    if (config().has("no-system-tables") || config().has("only-system-tables"))
-        return;
-
-    if (!config_file_passed_explicitly || !hasAnySystemLogConfigured(config()))
+    if (!systemLogsRequested())
         return;
 
     removeOrphanedSystemLogData(global_context, config());
 
     global_context->initializeSystemLogs();
+}
+
+bool EmbeddedServer::systemLogsRequested() const
+{
+    return !config().has("no-system-tables") && !config().has("only-system-tables") && config_file_passed_explicitly
+        && hasAnySystemLogConfigured(config());
 }
 
 void EmbeddedServer::applyCmdOptions(ContextMutablePtr context)
