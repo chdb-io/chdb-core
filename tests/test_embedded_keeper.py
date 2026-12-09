@@ -74,6 +74,13 @@ def listening_sockets(pid="self"):
     return result
 
 
+def thread_count():
+    """The number of threads in this process: from /proc on Linux, from psutil on Windows."""
+    if sys.platform == "win32":
+        return psutil.Process().num_threads()
+    return len(os.listdir("/proc/self/task"))
+
+
 def scalar(conn, sql):
     return str(conn.query(sql, "TSV")).strip()
 
@@ -127,7 +134,7 @@ conn.query("INSERT INTO kv VALUES ('a', 'left open')")
 
 @unittest.skipUnless(
     sys.platform.startswith("linux") or (sys.platform == "win32" and psutil is not None),
-    "lists the listening sockets through /proc, or through psutil on Windows",
+    "lists the listening sockets and threads through /proc, or through psutil on Windows",
 )
 class TestEmbeddedKeeper(unittest.TestCase):
     @classmethod
@@ -456,7 +463,7 @@ class TestEmbeddedKeeper(unittest.TestCase):
             finally:
                 conn.close()
             self.assertEqual(listening_sockets(), before)
-            threads.append(len(os.listdir("/proc/self/task")))
+            threads.append(thread_count())
         # Idle pool threads may linger, but a Keeper's worth of threads per cycle would add up.
         self.assertLessEqual(threads[-1], threads[1] + 4, threads)
 

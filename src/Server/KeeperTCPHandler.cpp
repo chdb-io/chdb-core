@@ -123,7 +123,16 @@ struct SocketInterruptablePollWrapper
     void signalResponse()
     {
         pending_responses.fetch_add(1);
-        wakeup.notify();
+        /// Like the pipe write on POSIX, a failed wakeup does not fail the response, which is already queued
+        /// and counted: the next wakeup, request or poll timeout sends it.
+        try
+        {
+            wakeup.notify();
+        }
+        catch (...)
+        {
+            tryLogCurrentException("KeeperTCPHandler", "Cannot wake the connection for a response");
+        }
     }
 
     PollResult poll(Poco::Timespan remaining_time, ReadBuffer & in)
