@@ -21,6 +21,7 @@
 #include <Common/logger_useful.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Util/MapConfiguration.h>
+#include <base/pathToString.h>
 
 #include <filesystem>
 #include <thread>
@@ -256,6 +257,26 @@ void EmbeddedKeeper::shutdown()
     global_context.reset();
 }
 
+String EmbeddedKeeper::reopenHint(const String & error_message, const String & path, bool has_zookeeper)
+{
+    /// The table's error is nested in the message of its load job.
+    if (error_message.find("'keeper_map_path_prefix' config is not defined") == String::npos)
+        return {};
+
+    const fs::path storage_path = pathFromString(path) / "coordination";
+    std::error_code ec;
+    if (!fs::is_directory(storage_path, ec))
+        return {};
+
+    auto hint = fmt::format(
+        "The directory has the state of an embedded Keeper in {}. If its KeeperMap tables were created with embedded_keeper=1, "
+        "reopen it with embedded_keeper=1 (--embedded_keeper=1 as a chdb_connect argument)",
+        pathToString(storage_path));
+    if (has_zookeeper)
+        hint += " instead of the <zookeeper> configuration. To use the configured ZooKeeper or Keeper, set keeper_map_path_prefix";
+    return hint;
+}
+
 #else
 
 EmbeddedKeeper::EmbeddedKeeper(ContextMutablePtr global_context_)
@@ -269,6 +290,11 @@ std::unique_ptr<EmbeddedKeeper> EmbeddedKeeper::start(
     const ContextMutablePtr &, Poco::Util::LayeredConfiguration &, const String &, bool)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "embedded_keeper is not available: this chDB build has no Keeper (NuRaft) support");
+}
+
+String EmbeddedKeeper::reopenHint(const String &, const String &, bool)
+{
+    return {};
 }
 
 void EmbeddedKeeper::shutdown()

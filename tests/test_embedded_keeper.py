@@ -512,5 +512,111 @@ class TestEmbeddedKeeper(unittest.TestCase):
             shutil.rmtree(other_path, ignore_errors=True)
 
 
+def tree_state(path):
+    """The name, size and modification time of every file under `path`."""
+    state = []
+    for root, _, names in os.walk(path):
+        for name in names:
+            file = os.path.join(root, name)
+            st = os.stat(file)
+            state.append((os.path.relpath(file, path), st.st_size, st.st_mtime_ns))
+    return sorted(state)
+
+
+class TestReopenWithoutEmbeddedKeeper(unittest.TestCase):
+    """Startup only, so it runs on every platform."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not keeper_available():
+            raise unittest.SkipTest("this build has no Keeper (NuRaft) support")
+
+    def setUp(self):
+        self.path = tempfile.mkdtemp(prefix="chdb_keeper_reopen_")
+        self.coordination = os.path.join(self.path, "coordination")
+
+    def tearDown(self):
+        shutil.rmtree(self.path, ignore_errors=True)
+
+    def create_keeper_map_table(self):
+        conn = chdb.connect(f"{self.path}?{KEEPER}")
+        try:
+            conn.query("CREATE TABLE claims (k String, v String) ENGINE = KeeperMap('/reopen') PRIMARY KEY k")
+            conn.query("INSERT INTO claims VALUES ('job', 'saved')")
+        finally:
+            conn.close()
+
+    def assert_reopens_with_keeper(self):
+        conn = chdb.connect(f"{self.path}?{KEEPER}")
+        try:
+            self.assertEqual(scalar(conn, "SELECT v FROM claims WHERE k = 'job'"), "saved")
+        finally:
+            conn.close()
+
+    def test_error_suggests_the_option(self):
+        self.create_keeper_map_table()
+        before = tree_state(self.coordination)
+        with self.assertRaises(Exception) as cm:
+            chdb.connect(self.path)
+        message = str(cm.exception)
+        self.assertRegex(message, r"embedded Keeper in \S*coordination\. ")
+        hint = "reopen it with embedded_keeper=1 (--embedded_keeper=1 as a chdb_connect argument). Waited job failed"
+        self.assertIn(hint, message)
+        self.assertNotIn("<zookeeper>", message)
+        # The load error, its code and the table's error follow the hint.
+        self.assertIn("(ASYNC_LOAD_WAIT_FAILED)", message)
+        self.assertIn("KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined", message)
+        self.assertIn("(BAD_ARGUMENTS)", message)
+        # No Keeper was started over the state, and the failed connect released the lock.
+        self.assertEqual(tree_state(self.coordination), before)
+        self.assert_reopens_with_keeper()
+
+    def test_error_with_external_keeper_config(self):
+        self.create_keeper_map_table()
+        with self.assertRaises(Exception) as cm:
+            chdb.connect(f"{self.path}?zookeeper.node.host=127.0.0.1&zookeeper.node.port=1")
+        message = str(cm.exception)
+        self.assertIn("'keeper_map_path_prefix' config is not defined", message)
+        self.assertIn(
+            "reopen it with embedded_keeper=1 (--embedded_keeper=1 as a chdb_connect argument) instead of the <zookeeper> "
+            "configuration. To use the configured ZooKeeper or Keeper, set keeper_map_path_prefix. Waited job failed",
+            message,
+        )
+        self.assert_reopens_with_keeper()
+
+    def test_no_hint_without_keeper_state(self):
+        self.create_keeper_map_table()
+        moved = self.coordination + "_moved"
+        os.rename(self.coordination, moved)
+        try:
+            with self.assertRaises(Exception) as cm:
+                chdb.connect(self.path)
+            message = str(cm.exception)
+            self.assertIn("'keeper_map_path_prefix' config is not defined", message)
+            self.assertNotIn("embedded_keeper=1", message)
+        finally:
+            os.rename(moved, self.coordination)
+        self.assert_reopens_with_keeper()
+
+    def test_keeper_state_without_keeper_map_tables_opens(self):
+        conn = chdb.connect(f"{self.path}?{KEEPER}")
+        try:
+            conn.query("CREATE TABLE dropped (k String, v String) ENGINE = KeeperMap('/dropped') PRIMARY KEY k")
+            conn.query("INSERT INTO dropped VALUES ('a', 'b')")
+            conn.query("DROP TABLE dropped SYNC")
+            conn.query("CREATE TABLE plain (x UInt32) ENGINE = MergeTree ORDER BY x")
+            conn.query("INSERT INTO plain VALUES (7)")
+        finally:
+            conn.close()
+        self.assertTrue(os.path.isdir(self.coordination))
+
+        conn = chdb.connect(self.path)
+        try:
+            self.assertEqual(scalar(conn, "SELECT x FROM plain"), "7")
+        finally:
+            conn.close()
+        self.assertTrue(os.path.isdir(self.coordination))
+
+
 if __name__ == "__main__":
     unittest.main()

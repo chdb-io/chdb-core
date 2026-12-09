@@ -34,6 +34,11 @@ public:
     static std::unique_ptr<EmbeddedKeeper> start(
         const ContextMutablePtr & global_context, Poco::Util::LayeredConfiguration & config, const String & path, bool persistent_path);
 
+    /// For an engine started without the embedded Keeper: if the tables of `path` failed to load with `error_message` because
+    /// KeeperMap has no keeper_map_path_prefix, and `path` has the state of an embedded Keeper, says how to reopen the
+    /// directory. Empty otherwise.
+    static String reopenHint(const String & error_message, const String & path, bool has_zookeeper);
+
     ~EmbeddedKeeper();
 
     /// Stops the listener, closes the client connections and shuts Keeper down. Call it after the context
