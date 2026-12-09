@@ -210,13 +210,23 @@ static void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, co
 }
 
 #if defined(OS_WINDOWS)
-/// chdb_spec: on Windows `DiskLocal::renameExchange` swaps the metadata files of two tables under a journal. Complete
-/// the exchanges a crash interrupted before any metadata is read; a second call finds nothing to do.
+/// chdb_spec: on Windows `DiskLocal::renameExchange` swaps the metadata files of two tables under a journal in the
+/// root of the database's disk. Complete the exchanges a crash interrupted before any metadata is read, on the
+/// database disk and on every other local disk, which a database's `disk` setting can make its metadata disk. A
+/// second call finds nothing to do.
 static void recoverInterruptedTableExchanges()
 {
-    const auto disk = Context::getGlobalContextInstance()->getDatabaseDisk();
-    if (const auto * local_disk = dynamic_cast<const DiskLocal *>(disk.get()))
-        DiskLocal::recoverInterruptedExchanges(local_disk->getPath());
+    const auto context = Context::getGlobalContextInstance();
+    std::set<String> recovered;
+    const auto recover = [&](const DiskPtr & disk)
+    {
+        const auto * local_disk = dynamic_cast<const DiskLocal *>(disk.get());
+        if (local_disk && recovered.insert(pathToGenericString(fs::weakly_canonical(pathFromString(local_disk->getPath())))).second)
+            DiskLocal::recoverInterruptedExchanges(local_disk->getPath());
+    };
+    recover(context->getDatabaseDisk());
+    for (const auto & [name, disk] : context->getDisksMap())
+        recover(disk);
 }
 #endif
 

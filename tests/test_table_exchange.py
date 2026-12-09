@@ -108,7 +108,7 @@ import sys, chdb
 conn = chdb.connect(sys.argv[1])
 conn.query("SYSTEM ENABLE FAILPOINT " + sys.argv[2])
 try:
-    conn.query("EXCHANGE TABLES db.a AND db.b")
+    conn.query("EXCHANGE TABLES " + sys.argv[3])
 except Exception as exc:
     print(exc, flush=True)
     sys.exit(3)
@@ -122,14 +122,18 @@ class TestTableExchangeJournal(TableExchangeTestCase):
         journal_dir = os.path.join(self.path, "exchange_journal")
         return os.listdir(journal_dir) if os.path.isdir(journal_dir) else []
 
-    def exchange_with_fail_point(self, fail_point):
+    def exchange_with_fail_point(self, fail_point, tables="db.a AND db.b"):
         conn = self.connect()
         try:
             create_tables(conn)
+            conn.query("CREATE TABLE a (v String) ENGINE = MergeTree ORDER BY v")
+            conn.query("CREATE TABLE b (v String) ENGINE = MergeTree ORDER BY v")
+            conn.query("INSERT INTO a VALUES ('from a')")
+            conn.query("INSERT INTO b VALUES ('from b')")
         finally:
             conn.close()
         return subprocess.run(
-            [sys.executable, "-c", CHILD_EXCHANGE_WITH_FAIL_POINT, self.path, fail_point],
+            [sys.executable, "-c", CHILD_EXCHANGE_WITH_FAIL_POINT, self.path, fail_point, tables],
             capture_output=True,
             text=True,
             errors="replace",
@@ -144,6 +148,60 @@ class TestTableExchangeJournal(TableExchangeTestCase):
         self.assertEqual(len(self.journals()), 1, child.stdout + child.stderr)
         self.assertTables({"db.a": "from b", "db.b": "from a", "other.c": "from c"})
         self.assertEqual(self.journals(), [])
+
+    def test_crash_in_the_default_database_is_completed_on_start(self):
+        # The default database keeps its metadata under an absolute path, unlike the others.
+        child = self.exchange_with_fail_point("rename_exchange_exit_after_first_file", "a AND b")
+        self.assertEqual(child.returncode, 1, child.stdout + child.stderr)
+        self.assertTables({"a": "from b", "b": "from a", "db.a": "from a"})
+        self.assertEqual(self.journals(), [])
+
+    def test_journal_that_cannot_be_removed_is_not_replayed(self):
+        conn = self.connect()
+        try:
+            create_tables(conn)
+            conn.query("SYSTEM ENABLE FAILPOINT rename_exchange_fail_to_remove_journal")
+            conn.query("EXCHANGE TABLES db.a AND db.b")
+            # The journal stays, voided by a marker.
+            self.assertEqual(len(self.journals()), 2, self.journals())
+            # Swapped back: a start that applied the first journal now would swap them once more.
+            conn.query("EXCHANGE TABLES db.a AND db.b")
+        finally:
+            conn.close()
+        self.assertTables({"db.a": "from a", "db.b": "from b"})
+        self.assertEqual(self.journals(), [])
+
+    def test_exchange_while_a_metadata_file_is_open(self):
+        import ctypes
+        from ctypes import wintypes
+
+        if hasattr(ctypes.WinDLL("ntdll"), "wine_get_version"):
+            self.skipTest("Wine does not replace an open file, not even with POSIX rename semantics")
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        GENERIC_READ, OPEN_EXISTING = 0x80000000, 3
+        SHARE_ALL = 0x1 | 0x2 | 0x4  # read, write, delete: how the engine opens its own files
+
+        conn = self.connect()
+        try:
+            create_tables(conn)
+            metadata = scalar(conn, "SELECT metadata_path FROM system.tables WHERE database = 'db' AND name = 'a'")
+            metadata = os.path.join(self.path, metadata)
+            # As while SHOW CREATE TABLE or system.tables reads it.
+            handle = kernel32.CreateFileW(metadata, GENERIC_READ, SHARE_ALL, None, OPEN_EXISTING, 0, None)
+            self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+            try:
+                conn.query("EXCHANGE TABLES db.a AND db.b")
+            finally:
+                kernel32.CloseHandle(handle)
+            self.assertEqual(scalar(conn, "SELECT v FROM db.a"), "from b")
+        finally:
+            conn.close()
+        self.assertTables({"db.a": "from b", "db.b": "from a"})
 
     def test_error_between_the_files_is_undone(self):
         child = self.exchange_with_fail_point("rename_exchange_fail_after_first_file")
