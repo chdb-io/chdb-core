@@ -4,6 +4,7 @@
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/logger_useful.h>
 
 #include <fmt/ranges.h>
@@ -903,12 +904,11 @@ bool KeeperMemNodesStorage::visitUncommittedRecursive(std::string_view root_path
                     uncommitted_ref = {uncommitted_node_it};
                 }
 
-                std::filesystem::path current_path_fs(path);
                 const auto & children = node_it->value.getChildren();
 
                 for (const auto & child_name : children)
                 {
-                    auto child_path = (current_path_fs / child_name).generic_string();
+                    auto child_path = zkutil::joinZooKeeperPath(path, child_name);
 
                     if (processed_uncommitted_children.contains(child_path))
                         continue;

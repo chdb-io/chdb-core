@@ -35,13 +35,21 @@
 
 #    include <boost/algorithm/string/trim.hpp>
 
-#    include <sys/socket.h>
-
-
-#    ifdef POCO_HAVE_FD_EPOLL
-#        include <sys/epoll.h>
+#    if defined(OS_WINDOWS)
+#        include <atomic>
+#        include <Common/Socket.h>
+#        include <Common/WakeupFd.h>
+#        include <Poco/UnWindows.h>
+#        include <winsock2.h>
 #    else
-#        include <poll.h>
+#        include <sys/socket.h>
+
+
+#        ifdef POCO_HAVE_FD_EPOLL
+#            include <sys/epoll.h>
+#        else
+#            include <poll.h>
+#        endif
 #    endif
 
 namespace ProfileEvents
@@ -95,6 +103,70 @@ struct PollResult
     bool error{false};
 };
 
+#if defined(OS_WINDOWS)
+/// chdb_spec: the Windows counterpart of the wrapper below, which Windows cannot build: `WSAPoll` waits on
+/// sockets only, not on a pipe. A `WakeupFd`, a loopback socket pair there, wakes the handler, and the
+/// responses to send are counted beside it rather than as bytes in the pipe. The count stays exact: a
+/// response is pushed into the queue before it is counted, and every count is followed by a wakeup.
+struct SocketInterruptablePollWrapper
+{
+    Socket socket;
+    WakeupFd wakeup;
+    std::atomic<size_t> pending_responses{0};
+
+    explicit SocketInterruptablePollWrapper(const Poco::Net::StreamSocket & poco_socket_)
+        : socket(poco_socket_.impl()->sockfd())
+    {
+    }
+
+    /// After a response is pushed into the queue.
+    void signalResponse()
+    {
+        pending_responses.fetch_add(1);
+        wakeup.notify();
+    }
+
+    PollResult poll(Poco::Timespan remaining_time, ReadBuffer & in)
+    {
+        bool socket_ready = in.poll(0);
+        bool fd_ready = pending_responses.load() != 0;
+
+        int rc = 0;
+        if (!fd_ready)
+        {
+            WSAPOLLFD poll_buf[2]{};
+            poll_buf[0].fd = static_cast<SOCKET>(socket.handle);
+            poll_buf[0].events = POLLRDNORM;
+            poll_buf[1].fd = static_cast<SOCKET>(static_cast<unsigned int>(wakeup.fd()));
+            poll_buf[1].events = POLLRDNORM;
+
+            rc = ::WSAPoll(poll_buf, 2, static_cast<int>(remaining_time.totalMilliseconds()));
+            if (rc > 0)
+            {
+                /// A peer that closed the connection or reset it reports a hangup or an error rather
+                /// than readable data; reading the socket then reports it.
+                if (poll_buf[0].revents & (POLLRDNORM | POLLHUP | POLLERR))
+                    socket_ready = true;
+                if (poll_buf[1].revents & POLLRDNORM)
+                    fd_ready = true;
+            }
+        }
+
+        PollResult result{};
+        result.has_requests = socket_ready;
+        if (fd_ready)
+        {
+            wakeup.drain();
+            result.responses_count = pending_responses.exchange(0);
+        }
+
+        if (rc < 0)
+            result.error = true;
+
+        return result;
+    }
+};
+#else
 struct SocketInterruptablePollWrapper
 {
     int sockfd;
@@ -247,6 +319,7 @@ struct SocketInterruptablePollWrapper
     }
 #endif
 };
+#endif
 
 KeeperTCPHandler::KeeperTCPHandler(
     const Poco::Util::AbstractConfiguration & config_ref,
@@ -549,8 +622,12 @@ void KeeperTCPHandler::runImpl()
             return false;
         }
 
+#if defined(OS_WINDOWS)
+        my_poll_wrapper->signalResponse();
+#else
         UInt8 single_byte = 1;
         [[maybe_unused]] ssize_t result = write(my_poll_wrapper->getResponseFD(), &single_byte, sizeof(single_byte));
+#endif
 
         return true; // will call onResponseDeallocated on dequeue
     };
@@ -1070,7 +1147,11 @@ static void shutdownSocketDescriptor(const Poco::Net::StreamSocket & socket)
     if (fd == POCO_INVALID_SOCKET)
         return;
 
+#if defined(OS_WINDOWS)
+    [[maybe_unused]] const int rc = ::shutdown(fd, SD_BOTH);
+#else
     [[maybe_unused]] const int rc = ::shutdown(fd, SHUT_RDWR);
+#endif
 }
 
 void KeeperTCPHandler::closeAllConnections()

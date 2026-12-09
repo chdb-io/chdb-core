@@ -99,6 +99,7 @@ version or later is on PyPI:
 - Iceberg tables on local files, through ``icebergLocal()`` and through DataLakeCatalog
 - Backups and archives through libarchive (tar, tar.gz, 7z, ...)
 - The MySQL and MongoDB table functions and table engines
+- KeeperMap tables with the embedded Keeper (``embedded_keeper=1`` on a persistent path)
 - Vector similarity indexes
 - Querying pandas DataFrames with ``Python(df)``, and DataFrame and Arrow output
 - In-process Python UDFs (``@chdb.udf.func``) and aggregate functions (``@chdb.udf.agg``)

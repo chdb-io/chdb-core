@@ -17,6 +17,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/logger_useful.h>
 #include <Common/shuffle.h>
@@ -829,12 +830,11 @@ processLocal(const Coordination::ZooKeeperListRecursiveRequest & zk_request, Sto
     for (size_t frontier = 0; frontier < response->children.size(); ++frontier)
     {
         const std::string & current_path = response->children[frontier];
-        std::filesystem::path current_path_fs(current_path);
 
         std::vector<std::string> children_names = storage.nodes.listCommittedChildrenNames(current_path);
         for (const std::string & child_name : children_names)
         {
-            std::string child_path = (current_path_fs / child_name).generic_string();
+            std::string child_path = zkutil::joinZooKeeperPath(current_path, child_name);
 
             if (check_acl)
             {

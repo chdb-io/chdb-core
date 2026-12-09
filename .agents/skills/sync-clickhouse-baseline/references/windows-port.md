@@ -4,8 +4,8 @@ ClickHouse merged its Windows port, ClickHouse PR #112824, on 2026-12-06; main h
 the sync to `512a233a6dd`. Upstream builds `clickhouse.exe` with `ENABLE_LIBRARIES=OFF` and
 runs it under Wine only. chDB's Windows wheel (`chdb/build_windows_on_linux.sh`) builds more:
 the Python module, Arrow, Parquet, Protobuf, Avro, libarchive, usearch, MySQL, MongoDB,
-libfiu, S3 and Azure. `.github/workflows/build_windows_x86_wheels.yml` tests it on Windows,
-on sync pull requests too.
+libfiu, S3, Azure and NuRaft (Keeper: the embedded Keeper and KeeperMap).
+`.github/workflows/build_windows_x86_wheels.yml` tests it on Windows, on sync pull requests too.
 
 ## In a sync
 
@@ -28,7 +28,8 @@ on sync pull requests too.
 - `src/Common/mysqlxx/Transport.cpp`: the native MySQL client's sockets through Winsock; no
   Unix sockets.
 - `contrib/*-cmake`: the Windows builds of arrow (`#undef OPTIONAL` for the generated
-  Parquet code), avro, aws, azure, google-protobuf, libarchive, libfiu, pybind11, thrift
+  Parquet code), avro, aws, azure, google-protobuf, libarchive, libfiu, nuraft (boost.asio
+  parsed before `Poco/UnWindows.h` drops `TRUE`/`FALSE`, asio's threads on), pybind11, thrift
   (`_thrift` without sockets) and usearch, with forwarding headers for MSVC-cased includes;
   libc++, libc++abi (`getentropy` into `cxa_thread_atexit_chdb.cpp`) and libunwind not
   exported from each DLL.
@@ -48,6 +49,11 @@ on sync pull requests too.
   Iceberg's path resolver (`IcebergPath.cpp`), which takes `C:/x` as an absolute local path and
   `file:C:/x` as a file URI;
   UTF-8 archive names in `LibArchiveReader`/`Writer`; `DatabaseMySQL`'s disk paths.
+- Keeper (`src/Coordination`, `src/Server/KeeperTCPHandler.cpp`), which upstream does not build
+  for Windows: UTF-8 paths, the changelog directory sync through `platformOpenDirectory` and
+  `platformFDataSync`, znode paths joined with `zkutil::joinZooKeeperPath`, the streaming
+  snapshot loader instead of `mmap`, and the TCP handler's response signal through a `WakeupFd`
+  and a counter instead of a pipe.
 
 ## Fixes to offer upstream
 

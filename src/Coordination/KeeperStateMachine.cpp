@@ -28,7 +28,9 @@
 #include <base/move_extend.h>
 #include <base/scope_guard.h>
 #include <fmt/ranges.h>
+#if !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
@@ -2386,6 +2388,7 @@ struct RemoteSnapshotLoader : public ISnapshotLoader
 namespace
 {
 
+#if !defined(OS_WINDOWS)
 /// Local disk loader: owns fd + mmap for a single follower, RAII cleanup on destruction.
 struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
 {
@@ -2464,6 +2467,7 @@ struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
     }
 
 };
+#endif
 
 /// Remote disk loader for `snapshot_transfer_remote_disk_streaming`: owned by one transfer, so followers
 /// never share a cursor or an error, and no copy of the whole snapshot is kept in memory.
@@ -2588,7 +2592,12 @@ int KeeperStateMachine::read_logical_snp_obj(
 
         std::shared_ptr<ISnapshotLoader> loader;
         if (is_local_disk)
+#if defined(OS_WINDOWS)
+            /// chdb_spec: no `mmap` on Windows, so a local snapshot is read through its disk like a remote one.
+            loader = std::make_shared<StreamingSnapshotLoader>();
+#else
             loader = std::make_shared<LocalSnapshotLoader>();
+#endif
         else if (streaming)
             loader = std::make_shared<StreamingSnapshotLoader>();
         else
