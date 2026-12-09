@@ -378,7 +378,22 @@ int platformStat(const std::string & path, struct stat & out)
 
 int platformUnlink(const std::string & path)
 {
-    return ::_wunlink(pathFromString(path).c_str());
+    const auto native_path = pathFromString(path);
+    if (0 == ::_wunlink(native_path.c_str()))
+        return 0;
+
+    /// `unlink(2)` removes any symlink, but Windows keeps a symlink to a directory, like the ones an
+    /// `Atomic` database keeps for its tables, as a directory: `_wunlink` fails on it with `EACCES`,
+    /// and `_wrmdir` removes the link, leaving its target alone.
+    if (errno != EACCES)
+        return -1;
+    const DWORD attributes = GetFileAttributesW(native_path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        errno = EACCES;
+        return -1;
+    }
+    return ::_wrmdir(native_path.c_str());
 }
 
 int platformRmdir(const std::string & path)
