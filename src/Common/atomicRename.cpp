@@ -205,11 +205,17 @@ static bool renameat2(const std::string &, const std::string &, int)
     return false;
 }
 
-bool supportsAtomicRename(std::string * out_message)
+bool supportsAtomicRename([[maybe_unused]] std::string * out_message)
 {
+#if defined(OS_WINDOWS)
+    /// chdb_spec: Windows has no call that exchanges two paths, but `DiskLocal::renameExchange` exchanges two files
+    /// with a journal there, which is what `RENAME EXCHANGE` of tables needs: their metadata files swapped.
+    return true;
+#else
     if (out_message)
         *out_message = "only Linux and macOS are supported";
     return false;
+#endif
 }
 
 }

@@ -168,19 +168,12 @@ Some features are not available on Windows and fail with ``NOT_IMPLEMENTED``, fo
 .. code-block:: text
 
    Running external commands is not implemented on Windows
-   RENAME EXCHANGE is not supported because exchanging files is not supported by the OS
-   Can't create refreshable materialized view because exchanging files is not supported by the OS
 
 **Solutions**:
 
 - **Executable UDFs**, including the legacy ``@chdb_udf`` decorator and
   ``user_defined_executable_functions_config``: use the in-process ``@chdb.udf.func``
   decorator instead (``@chdb.udf.agg`` for aggregate functions).
-- **EXCHANGE TABLES**, **CREATE OR REPLACE TABLE** of an existing table and ADBC ingest with
-  ``mode="replace"`` need an atomic exchange that Windows builds do not have. Drop the table and
-  create it again instead (for ADBC ingest, ``mode="create"``); this is not atomic.
-- **Refreshable materialized views**: only ``APPEND`` refreshable materialized views work on
-  Windows.
 
 Features that are not built for Windows, such as HDFS, Kafka, Pulsar, PostgreSQL, Delta Lake,
 WebAssembly UDFs and the ICU and NLP functions (``lowerUTF8``, ``stem``), fail with an error such

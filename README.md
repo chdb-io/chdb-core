@@ -119,7 +119,6 @@ later, so it works on Windows once a Windows chdb-core wheel of that version or 
 Not available on Windows: HDFS, Kafka, Pulsar, PostgreSQL and other network services (S3, GCS, Azure
 Blob Storage, MySQL and MongoDB are available); Delta Lake; WebAssembly UDFs; the ICU and NLP
 functions, such as `lowerUTF8` and `stem`; executable UDFs, including the legacy `@chdb_udf` (use `@chdb.udf.func`);
-atomic `RENAME EXCHANGE` (`EXCHANGE TABLES`, `CREATE OR REPLACE TABLE` of an existing table);
 and `libchdb.dll` with the language bindings built on it. Inside SQL string literals, write
 paths with forward slashes, `file('C:/data/x.parquet')`. See the
 [installation guide](docs/installation.rst#windows) for the full list and the

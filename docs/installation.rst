@@ -123,9 +123,6 @@ version or later is on PyPI:
   on Windows. This covers the legacy ``@chdb_udf`` decorator and functions defined through
   ``user_defined_executable_functions_config``. Use the in-process ``@chdb.udf.func`` decorator
   instead.
-- **Atomic table exchange** (``RENAME EXCHANGE``) is not available. ``EXCHANGE TABLES``,
-  ``CREATE OR REPLACE TABLE`` of a table that already exists, refreshable materialized views
-  without ``APPEND``, and ADBC ingest with ``mode="replace"`` fail with ``NOT_IMPLEMENTED``.
 - **libchdb** (``libchdb.dll``), the C library, and the language bindings built on it are not
   built for Windows. Only the Python module is.
 - **Crashes** print no stack trace.

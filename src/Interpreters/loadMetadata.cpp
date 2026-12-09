@@ -18,6 +18,9 @@
 
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/TablesLoader.h>
+#if defined(OS_WINDOWS)
+#include <Disks/DiskLocal.h>
+#endif
 #include <Storages/StorageMaterializedView.h>
 
 
@@ -206,8 +209,22 @@ static void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, co
     }
 }
 
+#if defined(OS_WINDOWS)
+/// chdb_spec: on Windows `DiskLocal::renameExchange` swaps the metadata files of two tables under a journal. Complete
+/// the exchanges a crash interrupted before any metadata is read; a second call finds nothing to do.
+static void recoverInterruptedTableExchanges()
+{
+    const auto disk = Context::getGlobalContextInstance()->getDatabaseDisk();
+    if (const auto * local_disk = dynamic_cast<const DiskLocal *>(disk.get()))
+        DiskLocal::recoverInterruptedExchanges(local_disk->getPath());
+}
+#endif
+
 LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_database_name, bool async_load_databases)
 {
+#if defined(OS_WINDOWS)
+    recoverInterruptedTableExchanges();
+#endif
     auto component_guard = Coordination::setCurrentComponent("loadMetadata");
     auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
 
@@ -617,6 +634,9 @@ void convertDatabasesEnginesIfNeed(const LoadTaskPtrs & load_metadata, ContextMu
 
 LoadTaskPtrs loadMetadataSystem(ContextMutablePtr context, bool async_load_system_database, bool persistent_system_database)
 {
+#if defined(OS_WINDOWS)
+    recoverInterruptedTableExchanges();
+#endif
     auto component_guard = Coordination::setCurrentComponent("loadMetadataSystem");
     loadSystemDatabaseImpl(context, DatabaseCatalog::SYSTEM_DATABASE,
         context->getApplicationType() == Context::ApplicationType::SERVER || persistent_system_database ? "Atomic" : "Memory");

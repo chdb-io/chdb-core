@@ -36,6 +36,14 @@
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 
+#if defined(OS_WINDOWS)
+#include <IO/ReadBufferFromString.h>
+#include <IO/WriteBufferFromString.h>
+#include <base/scope_guard.h>
+#include <Common/FailPoint.h>
+#include <Poco/UnWindows.h>
+#endif
+
 // On illumos, <sys/regset.h> defines FS as a macro (x86 segment register).
 // Undef it to allow use of the FS:: namespace from filesystemHelpers.h.
 #ifdef FS
@@ -59,7 +67,145 @@ namespace ErrorCodes
     extern const int CANNOT_UNLINK;
     extern const int CANNOT_RMDIR;
     extern const int CANNOT_STAT;
+#if defined(OS_WINDOWS)
+    extern const int ATOMIC_RENAME_FAIL;
+    extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
+    extern const int CANNOT_FSYNC;
+    extern const int SYSTEM_ERROR;
+    extern const int FAULT_INJECTED;
+#endif
 }
+
+#if defined(OS_WINDOWS)
+namespace FailPoints
+{
+    extern const char rename_exchange_exit_after_first_file[];
+    extern const char rename_exchange_fail_after_first_file[];
+}
+
+namespace
+{
+
+/// chdb_spec: Windows has no call that exchanges two paths, like `renameat2(RENAME_EXCHANGE)` on Linux or
+/// `renamex_np(RENAME_SWAP)` on macOS. `RENAME EXCHANGE` of tables needs one: `EXCHANGE TABLES`, `CREATE OR
+/// REPLACE` of an existing table or view and the refresh of a refreshable view without `APPEND` swap the metadata
+/// files of two tables. So `renameExchange` swaps the contents of two files under a journal instead:
+///
+/// 1. The journal, with both files' contents, is written and flushed, then moved into `exchange_journal/` under
+///    the disk's root. That move is the commit point.
+/// 2. Each file is replaced by the other's contents: a temporary file is written and flushed, then moved over it
+///    with write-through. NTFS replaces a file atomically.
+/// 3. The journal is removed.
+///
+/// A start that finds a journal writes both files again from it before any metadata is read
+/// (`recoverInterruptedExchanges`), so whatever step a crash interrupts, the exchange is either not started or
+/// completed. Writing a file twice to the same contents is harmless, so recovery can itself be interrupted.
+constexpr auto exchange_journal_dir = "exchange_journal";
+constexpr auto exchange_journal_header = "chDB exchange journal 1\n";
+
+struct ExchangeJournal
+{
+    /// As given to `renameExchange`: relative to the disk's root, so the journal survives moving the directory.
+    String first_path;
+    String first_contents;
+    String second_path;
+    String second_contents;
+};
+
+String readWholeFile(const fs::path & path)
+{
+    /// Shared like the engine's own descriptors (`platformOpenFile`), so an open reader does not block the exchange.
+    HANDLE handle = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open {}, error code {}", pathToString(path), GetLastError());
+    SCOPE_EXIT({ CloseHandle(handle); });
+
+    String contents;
+    char buffer[65536];
+    while (true)
+    {
+        DWORD read = 0;
+        if (!ReadFile(handle, buffer, sizeof(buffer), &read, nullptr))
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read {}, error code {}", pathToString(path), GetLastError());
+        if (read == 0)
+            return contents;
+        contents.append(buffer, read);
+    }
+}
+
+/// Replaces the file at `path`, or creates it, with `contents`: atomically, and durably once this returns. The
+/// temporary file starts with a dot, which the metadata loader skips, should a crash leave it behind.
+void writeFileDurably(const fs::path & path, std::string_view contents)
+{
+    const fs::path tmp_path = path.parent_path() / (L"." + path.filename().native() + L".exchange");
+
+    HANDLE handle = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Cannot create {}, error code {}", pathToString(tmp_path), GetLastError());
+    {
+        SCOPE_EXIT({ CloseHandle(handle); });
+        size_t written = 0;
+        while (written < contents.size())
+        {
+            DWORD chunk = 0;
+            const auto size = static_cast<DWORD>(std::min<size_t>(contents.size() - written, 1 << 20));
+            if (!WriteFile(handle, contents.data() + written, size, &chunk, nullptr))
+                throw Exception(
+                    ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, "Cannot write {}, error code {}", pathToString(tmp_path), GetLastError());
+            written += chunk;
+        }
+        if (!FlushFileBuffers(handle))
+            throw Exception(ErrorCodes::CANNOT_FSYNC, "Cannot flush {}, error code {}", pathToString(tmp_path), GetLastError());
+    }
+
+    if (!MoveFileExW(tmp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        const DWORD error = GetLastError();
+        DeleteFileW(tmp_path.c_str());
+        throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot replace {}, error code {}", pathToString(path), error);
+    }
+}
+
+String serializeExchangeJournal(const ExchangeJournal & journal)
+{
+    WriteBufferFromOwnString out;
+    writeString(exchange_journal_header, out);
+    writeStringBinary(journal.first_path, out);
+    writeStringBinary(journal.first_contents, out);
+    writeStringBinary(journal.second_path, out);
+    writeStringBinary(journal.second_contents, out);
+    return out.str();
+}
+
+ExchangeJournal parseExchangeJournal(const String & data, const fs::path & journal_path)
+{
+    try
+    {
+        ReadBufferFromString in(data);
+        assertString(exchange_journal_header, in);
+        ExchangeJournal journal;
+        readStringBinary(journal.first_path, in);
+        readStringBinary(journal.first_contents, in);
+        readStringBinary(journal.second_path, in);
+        readStringBinary(journal.second_contents, in);
+        assertEOF(in);
+        return journal;
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While reading the exchange journal {}", pathToString(journal_path));
+        throw;
+    }
+}
+
+std::atomic<UInt64> next_exchange_journal{0};
+
+}
+#endif
 
 namespace
 {
@@ -388,8 +534,80 @@ void DiskLocal::replaceFile(const String & from_path, const String & to_path)
 
 void DiskLocal::renameExchange(const std::string & old_path, const std::string & new_path)
 {
+#if defined(OS_WINDOWS)
+    /// chdb_spec: the journaled exchange described at `ExchangeJournal`.
+    const fs::path first = absolutePath(old_path);
+    const fs::path second = absolutePath(new_path);
+    if (!fs::is_regular_file(first) || !fs::is_regular_file(second))
+        throw Exception(ErrorCodes::ATOMIC_RENAME_FAIL, "Paths cannot be exchanged because {} or {} is not a file", old_path, new_path);
+
+    const ExchangeJournal journal{old_path, readWholeFile(first), new_path, readWholeFile(second)};
+    const fs::path journal_dir = pathFromString(disk_path) / exchange_journal_dir;
+    fs::create_directories(journal_dir);
+    const fs::path journal_path = journal_dir / pathFromString(fmt::format("{}_{}.journal", GetCurrentProcessId(), next_exchange_journal++));
+    writeFileDurably(journal_path, serializeExchangeJournal(journal));
+
+    bool first_replaced = false;
+    try
+    {
+        writeFileDurably(first, journal.second_contents);
+        first_replaced = true;
+        /// A crash, or an error, between the two files: the next start, or the undo below, must restore a state.
+        fiu_do_on(FailPoints::rename_exchange_exit_after_first_file, { std::_Exit(1); });
+        fiu_do_on(FailPoints::rename_exchange_fail_after_first_file,
+                  { throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure between the files of an exchange"); });
+        writeFileDurably(second, journal.first_contents);
+    }
+    catch (...)
+    {
+        /// Undo, so that a failed exchange leaves both files as they were, as it does on Linux. The second file is
+        /// only replaced last, by the call that failed, so only the first can need restoring.
+        try
+        {
+            if (first_replaced)
+                writeFileDurably(first, journal.first_contents);
+            fs::remove(journal_path);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(
+                getLogger("DiskLocal"),
+                fmt::format("Cannot undo the failed exchange of {} and {}; the next start completes it", old_path, new_path));
+        }
+        throw;
+    }
+    fs::remove(journal_path);
+#else
     DB::renameExchange(pathToGenericString(absolutePath(old_path)), pathToGenericString(absolutePath(new_path)));
+#endif
 }
+
+#if defined(OS_WINDOWS)
+void DiskLocal::recoverInterruptedExchanges(const String & disk_path)
+{
+    const fs::path root = pathFromString(disk_path);
+    const fs::path journal_dir = root / exchange_journal_dir;
+    std::error_code error;
+    if (!fs::is_directory(journal_dir, error))
+        return;
+
+    for (const auto & entry : fs::directory_iterator(journal_dir))
+    {
+        const fs::path & path = entry.path();
+        if (path.extension() != ".journal")
+        {
+            /// A journal that was being written: its exchange had not started.
+            fs::remove(path);
+            continue;
+        }
+        const ExchangeJournal journal = parseExchangeJournal(readWholeFile(path), path);
+        writeFileDurably(root / pathFromString(journal.first_path), journal.second_contents);
+        writeFileDurably(root / pathFromString(journal.second_path), journal.first_contents);
+        fs::remove(path);
+        LOG_WARNING(getLogger("DiskLocal"), "Completed the exchange of {} and {} that a crash interrupted", journal.first_path, journal.second_path);
+    }
+}
+#endif
 
 bool DiskLocal::renameExchangeIfSupported(const std::string & old_path, const std::string & new_path)
 {

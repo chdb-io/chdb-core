@@ -71,6 +71,12 @@ public:
 
     void renameExchange(const std::string & old_path, const std::string & new_path) override;
 
+#if defined(OS_WINDOWS)
+    /// chdb_spec: completes the exchanges of `renameExchange` that a crash interrupted on the disk at `disk_path`.
+    /// Must run before anything reads the exchanged files; a second run finds nothing to do.
+    static void recoverInterruptedExchanges(const String & disk_path);
+#endif
+
     bool renameExchangeIfSupported(const std::string & old_path, const std::string & new_path) override;
 
     void copyDirectoryContent(
