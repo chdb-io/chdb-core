@@ -1,8 +1,9 @@
-Trimmed ICU data for the chDB macOS builds.
+Trimmed ICU data for the chDB macOS and Windows builds.
 
-The macOS wheels and static libraries pass `-DCHDB_ICU_MINIMAL_DATA=1` (see `contrib/icu-cmake`),
-which links the data in this directory instead of the full set in `contrib/icudata`. The files
-have the same layout and symbol (`icudt78_dat`), but hold only four items, 135 KB instead of 33 MB:
+The macOS wheels and static libraries and the Windows wheel pass `-DCHDB_ICU_MINIMAL_DATA=1` (see
+`contrib/icu-cmake`), which links the data in this directory instead of the full set in
+`contrib/icudata`. The files have the same layout and symbol (`icudt78_dat`), but hold only four
+items, 135 KB instead of 33 MB:
 
 - `nfkc.nrm`: `normalizeUTF8NFKC`, `normalizeUTF8NFKD`
 - `nfkc_cf.nrm`: `normalizeUTF8NFKCCasefold`
@@ -21,5 +22,6 @@ What needs the rest of ICU's data fails with an error in these builds: collation
 `filter.json` is an ICU data filter
 (https://unicode-org.github.io/icu/userguide/icu_data/buildtool.html). To regenerate the files, for
 example after `contrib/icu` moves to a new ICU version, run `./generate.sh`. It builds ICU from
-`contrib/icu` with that filter in a temporary directory and writes `icudt*l_dat.S` and
-`darwin/icudt*l_dat.S` with `genccode`, the tool that produced the files in `contrib/icudata`.
+`contrib/icu` with that filter in a temporary directory and writes `icudt*l_dat.S`,
+`darwin/icudt*l_dat.S` and `windows/icudt*l_dat.S` (COFF) with `genccode`, the tool that produced
+the files in `contrib/icudata`.

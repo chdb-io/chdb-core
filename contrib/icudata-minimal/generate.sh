@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the trimmed ICU data in this directory: builds ICU from contrib/icu in a temporary
-# directory with the data filter in filter.json, then writes the assembly files for Linux and
-# macOS in the same format as contrib/icudata. See README.md.
+# directory with the data filter in filter.json, then writes the assembly files for Linux, macOS
+# and Windows in the same format as contrib/icudata. See README.md.
 
 set -euo pipefail
 
@@ -27,9 +27,10 @@ make -j"${JOBS}" > make.log
 
 DAT=$(ls data/out/icudt*l.dat)
 ENTRY=$(basename "${DAT}" l.dat)
-mkdir -p "${DIR}/darwin"
+mkdir -p "${DIR}/darwin" "${DIR}/windows"
 bin/genccode -a gcc -e "${ENTRY}" -d "${DIR}" "${DAT}"
 bin/genccode -a gcc-darwin -e "${ENTRY}" -d "${DIR}/darwin" "${DAT}"
+bin/genccode -a gcc-mingw64 -e "${ENTRY}" -d "${DIR}/windows" "${DAT}"
 
 echo "$(wc -c < "${DAT}") bytes:"
 bin/icupkg -l "${DAT}"

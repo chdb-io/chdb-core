@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 
 import os
-import sys
 import unittest
 from chdb.session import Session
 
 
 # The full build links ICU (lowerUTF8 and the other Unicode case functions), the NLP functions
-# and libstemmer (stem, system.stemmers) on Linux and macOS. chdb-core-lite and the Windows
-# build leave them out, so there the functions raise Code 46 and the table Code 60.
-_MISSING = os.environ.get("CHDB_LITE") == "1" or sys.platform == "win32"
+# and libstemmer (stem, system.stemmers) on Linux, macOS and Windows. chdb-core-lite leaves them
+# out, so there the functions raise Code 46 and the table Code 60.
+_MISSING = os.environ.get("CHDB_LITE") == "1"
 
 
 class TestUnicodeCaseAndStem(unittest.TestCase):

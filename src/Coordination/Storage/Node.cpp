@@ -334,7 +334,7 @@ NodeRef BlockData::appendNodeNoResize(BlockPtr block, FullNode & node)
 
     /// We put flags in the upper bits of a byte so that new flags can be added to ctime_and_flags
     /// in future without changing format. Serialized size doesn't change as long as we stay within 1 byte.
-    static_assert((DB::KeeperNodeStats::FLAGS_MASK & ~(0xfful << (64 - 8))) == 0); // flags are all in the upper byte
+    static_assert((DB::KeeperNodeStats::FLAGS_MASK & ~(0xffull << (64 - 8))) == 0); // flags are all in the upper byte
     const uint32_t flags = static_cast<uint32_t>((node.stats.ctime_and_flags & DB::KeeperNodeStats::FLAGS_MASK) >> (64 - 8));
 
     DB::GroupVarint4x32::encode(p, path_suffix_size, data_size, node.stats.acl_id, static_cast<uint32_t>(node.stats.version));

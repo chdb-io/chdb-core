@@ -18,6 +18,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <base/find_symbols.h>
+#include <base/pathToString.h>
 
 namespace DB
 {
@@ -86,8 +87,8 @@ bool isLocalDisk(const IDisk & disk)
 
 uint64_t getLogIdxFromSnapshotPath(const std::string & snapshot_path)
 {
-    std::filesystem::path path(snapshot_path);
-    std::string filename = path.stem();
+    const std::filesystem::path path = pathFromString(snapshot_path);
+    std::string filename = pathToString(path.stem());
     std::vector<std::string_view> name_parts;
     splitInto<'_', '.'>(name_parts, filename);
     return parse<uint64_t>(name_parts[1]);
@@ -134,8 +135,8 @@ void moveFileBetweenDisks(
     /// if a copy is complete we don't care from which disk we use the same file
     /// so it's okay if a failure happens after removing of tmp file but before we remove
     /// the file from the source disk
-    auto from_path = fs::path(path_from);
-    auto tmp_file_name = from_path.parent_path() / (std::string{tmp_keeper_file_prefix} + from_path.filename().string());
+    auto from_path = pathFromString(path_from);
+    auto tmp_file_name = pathToString(from_path.parent_path() / pathFromString(std::string{tmp_keeper_file_prefix} + pathToString(from_path.filename())));
 
     const auto & coordination_settings = keeper_context->getFixedCoordinationSettings();
     auto max_retries_on_init = coordination_settings[CoordinationSetting::disk_move_retries_during_init].value;
@@ -185,7 +186,7 @@ void moveFileBetweenDisks(
             "creating temporary file"))
         return;
 
-    if (!run_with_retries([&] { disk_from->copyFile(from_path, *disk_to, path_to, {}); }, "copying file"))
+    if (!run_with_retries([&] { disk_from->copyFile(pathToString(from_path), *disk_to, path_to, {}); }, "copying file"))
         return;
 
     if (!run_with_retries([&] { disk_to->removeFileIfExists(tmp_file_name); }, "removing temporary file"))

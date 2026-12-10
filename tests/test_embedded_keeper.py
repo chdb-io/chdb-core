@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -11,6 +10,11 @@ import threading
 import unittest
 
 import chdb
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 # The embedded Keeper (chdb-io/chdb-core#356): `embedded_keeper=1` on a persistent
 # path runs a single-node ClickHouse Keeper inside the engine, so KeeperMap tables
@@ -33,7 +37,13 @@ def keeper_available():
 
 
 def listening_sockets(pid="self"):
-    """The (address, port) pairs the process listens on over TCP. Linux only."""
+    """The (address, port) pairs the process listens on over TCP: from /proc on Linux, from psutil on
+    Windows."""
+    if sys.platform == "win32":
+        process = psutil.Process() if pid == "self" else psutil.Process(pid)
+        connections = process.net_connections(kind="tcp") if hasattr(process, "net_connections") else process.connections(kind="tcp")
+        return [tuple(c.laddr) for c in connections if c.status == psutil.CONN_LISTEN]
+
     inodes = set()
     fd_dir = f"/proc/{pid}/fd"
     for fd in os.listdir(fd_dir):
@@ -62,6 +72,13 @@ def listening_sockets(pid="self"):
             raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
             result.append((socket.inet_ntop(family, raw), int(port_hex, 16)))
     return result
+
+
+def thread_count():
+    """The number of threads in this process: from /proc on Linux, from psutil on Windows."""
+    if sys.platform == "win32":
+        return psutil.Process().num_threads()
+    return len(os.listdir("/proc/self/task"))
 
 
 def scalar(conn, sql):
@@ -115,7 +132,10 @@ conn.query("INSERT INTO kv VALUES ('a', 'left open')")
 """
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc")
+@unittest.skipUnless(
+    sys.platform.startswith("linux") or (sys.platform == "win32" and psutil is not None),
+    "lists the listening sockets and threads through /proc, or through psutil on Windows",
+)
 class TestEmbeddedKeeper(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -314,7 +334,7 @@ class TestEmbeddedKeeper(unittest.TestCase):
             conn.close()
 
     def kill_writer(self, rows):
-        """Runs CHILD_WRITER until it acknowledged `rows` inserts, then SIGKILLs it. Returns the last acknowledged."""
+        """Runs CHILD_WRITER until it acknowledged `rows` inserts, then kills it. Returns the last acknowledged."""
         child = subprocess.Popen(
             [sys.executable, "-c", CHILD_WRITER, self.path],
             stdout=subprocess.PIPE,
@@ -328,7 +348,8 @@ class TestEmbeddedKeeper(unittest.TestCase):
                 if acknowledged >= rows:
                     break
         finally:
-            child.send_signal(signal.SIGKILL)
+            # SIGKILL on POSIX, TerminateProcess on Windows: no chance to clean up either way.
+            child.kill()
             _, stderr = child.communicate(timeout=60)
         self.assertGreaterEqual(acknowledged, rows, stderr)
         return acknowledged
@@ -442,7 +463,7 @@ class TestEmbeddedKeeper(unittest.TestCase):
             finally:
                 conn.close()
             self.assertEqual(listening_sockets(), before)
-            threads.append(len(os.listdir("/proc/self/task")))
+            threads.append(thread_count())
         # Idle pool threads may linger, but a Keeper's worth of threads per cycle would add up.
         self.assertLessEqual(threads[-1], threads[1] + 4, threads)
 
