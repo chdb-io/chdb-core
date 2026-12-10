@@ -1407,7 +1407,19 @@ void EmbeddedServer::processConfig()
             {
                 DatabaseCatalog::instance().loadMarkedAsDroppedTables();
                 DatabaseCatalog::instance().createBackgroundTasks();
-                waitLoad(loadMetadata(global_context));
+                try
+                {
+                    waitLoad(loadMetadata(global_context));
+                }
+                catch (const Exception & e)
+                {
+                    /// The KeeperMap tables of a directory opened with embedded_keeper=1 do not load without it. The hint
+                    /// goes first: the message ends with the table's stack trace, which is cut off when it is shown.
+                    if (!embedded_keeper)
+                        if (String hint = EmbeddedKeeper::reopenHint(e.message(), path, has_zookeeper); !hint.empty())
+                            throw Exception(e.code(), "{}. {}", hint, e.message());
+                    throw;
+                }
                 DatabaseCatalog::instance().startupBackgroundTasks();
             }
 
