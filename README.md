@@ -606,6 +606,23 @@ See [docs/EMBEDDED_KEEPER.md](docs/EMBEDDED_KEEPER.md) for the data layout, dura
 </details>
 
 <details>
+<summary><b>Running SQL as Another User</b></summary>
+
+Connections run as the `default` user. With `allow_impersonate_user` enabled in the config file, `EXECUTE AS` runs a
+statement under the grants, row policies and settings constraints of a user from the users file. It is off by default.
+
+```python
+import chdb
+
+conn = chdb.connect("mydata.db?config-file=/etc/myapp/config.xml")
+conn.query("EXECUTE AS analyst SELECT count() FROM events")
+```
+
+See [docs/EXECUTE_AS.md](docs/EXECUTE_AS.md) for the config, the grants it needs and its limits.
+
+</details>
+
+<details>
 <summary><b>AI-assisted SQL Generation</b></summary>
 
 ```python
