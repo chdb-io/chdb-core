@@ -22,6 +22,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 #include <base/sort.h>
+#include <base/pathToString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/Stopwatch.h>
@@ -80,7 +81,7 @@ namespace
 
     uint64_t getSnapshotRecoveryGeneration(const std::string & path)
     {
-        const auto name = fs::path(path).filename().string();
+        const auto name = pathToString(pathFromString(path).filename());
         const auto index_end = name.find('_', std::string_view("snapshot_").size());
         constexpr std::string_view recovered_prefix = "_recovered_";
         if (index_end == std::string::npos || !std::string_view(name).substr(index_end).starts_with(recovered_prefix))
@@ -420,7 +421,7 @@ KeeperSnapshotManager::KeeperSnapshotManager(
 
         const auto clean_incomplete_file = [&](const auto & file_path)
         {
-            if (auto incomplete_it = incomplete_files.find(fs::path(file_path).filename()); incomplete_it != incomplete_files.end())
+            if (auto incomplete_it = incomplete_files.find(pathToString(pathFromString(file_path).filename())); incomplete_it != incomplete_files.end())
             {
                 LOG_TRACE(log, "Removing {} from {}", file_path, disk->getName());
                 disk->removeFile(file_path);
@@ -447,7 +448,7 @@ KeeperSnapshotManager::KeeperSnapshotManager(
 
         for (const auto & snapshot_file : snapshot_files)
         {
-            if (clean_incomplete_file(fs::path(snapshot_file).filename()))
+            if (clean_incomplete_file(pathToString(pathFromString(snapshot_file).filename())))
                 continue;
 
             LOG_TRACE(log, "Found {} on {}", snapshot_file, disk->getName());

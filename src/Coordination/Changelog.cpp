@@ -19,6 +19,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
 #include <base/errnoToString.h>
+#include <base/pathToString.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -38,6 +39,10 @@
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/log_entry.hxx>
 #include <libnuraft/raft_server.hxx>
+
+#if defined(OS_WINDOWS)
+#include <IO/PlatformFileIO.h>
+#endif
 
 namespace ProfileEvents
 {
@@ -254,15 +259,24 @@ void syncParentDirectory(const DiskPtr & disk, const std::string & file_path)
     if (!local_disk)
         return;
 
-    const std::string directory = (fs::path(local_disk->getPath()) / file_path).parent_path().string();
+    const std::string directory = pathToString((pathFromString(local_disk->getPath()) / pathFromString(file_path)).parent_path());
+#if defined(OS_WINDOWS)
+    /// chdb_spec: `open` refuses a directory on Windows.
+    int fd = platformOpenDirectory(directory);
+#else
     int fd = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
     if (fd == -1)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open directory {}", directory);
     SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
 
     ProfileEvents::increment(ProfileEvents::DirectorySync);
     Stopwatch watch;
+#if defined(OS_WINDOWS)
+    if (platformFDataSync(fd) == -1)
+#else
     if (::fsync(fd) == -1)
+#endif
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, directory, "Cannot fsync directory {}", directory);
     ProfileEvents::increment(ProfileEvents::DirectorySyncElapsedMicroseconds, watch.elapsedMicroseconds());
 }
@@ -3575,24 +3589,24 @@ void LogEntryStorage::shutdown()
 ChangelogFileDescriptionPtr Changelog::getChangelogFileDescription(const std::filesystem::path & path)
 {
     // we can have .bin.zstd so we cannot use std::filesystem stem and extension
-    std::string filename_with_extension = path.filename();
+    std::string filename_with_extension = pathToString(path.filename());
     std::string_view filename_with_extension_view = filename_with_extension;
 
     auto first_dot = filename_with_extension.find('.');
     if (first_dot == std::string::npos)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid changelog file {}", path.generic_string());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid changelog file {}", pathToGenericString(path));
 
     Strings filename_parts;
     boost::split(filename_parts, filename_with_extension_view.substr(0, first_dot), boost::is_any_of("_"));
     if (filename_parts.size() < 3)
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid changelog {}", path.generic_string());
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid changelog {}", pathToGenericString(path));
 
     auto result = std::make_shared<ChangelogFileDescription>();
     result->prefix = filename_parts[0];
     result->from_log_index = parse<uint64_t>(filename_parts[1]);
     result->to_log_index = parse<uint64_t>(filename_parts[2]);
     result->extension = std::string(filename_with_extension.substr(first_dot + 1));
-    result->path = path.generic_string();
+    result->path = pathToGenericString(path);
     result->is_compressed = chooseCompressionMethod(result->path, "") != CompressionMethod::None;
     return result;
 }
@@ -3677,7 +3691,7 @@ Changelog::Changelog(
 
             const auto clean_incomplete_file = [&](const auto & file_path)
             {
-                if (auto incomplete_it = incomplete_files.find(fs::path(file_path).filename()); incomplete_it != incomplete_files.end())
+                if (auto incomplete_it = incomplete_files.find(pathToString(pathFromString(file_path).filename())); incomplete_it != incomplete_files.end())
                 {
                     LOG_TRACE(log, "Removing {} from {}", file_path, disk->getName());
                     disk->removeFile(file_path);
@@ -3715,7 +3729,7 @@ Changelog::Changelog(
 
             for (const auto & changelog_file : changelog_files)
             {
-                if (clean_incomplete_file(fs::path(changelog_file).filename()))
+                if (clean_incomplete_file(pathToString(pathFromString(changelog_file).filename())))
                     continue;
 
                 auto file_description = getChangelogFileDescription(changelog_file);
@@ -4142,7 +4156,7 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
 {
     auto disk = getDisk();
 
-    const auto timestamp_folder = (fs::path(changelogs_detached_dir) / getCurrentTimestampFolder()).generic_string();
+    const auto timestamp_folder = pathToGenericString(pathFromString(changelogs_detached_dir) / getCurrentTimestampFolder());
 
     for (auto itr = begin; itr != end;)
     {
@@ -4156,23 +4170,23 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
 
         LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
         const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
+        const auto new_path = pathFromString(timestamp_folder) / path.filename();
 
         auto changelog_disk = changelog_description->disk;
         if (changelog_disk == disk)
         {
             try
             {
-                disk->moveFile(path.generic_string(), new_path.generic_string());
+                disk->moveFile(pathToGenericString(path), pathToGenericString(new_path));
             }
             catch (const DB::Exception & e)
             {
                 if (e.code() == DB::ErrorCodes::NOT_IMPLEMENTED)
-                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, pathToGenericString(new_path), keeper_context);
             }
         }
         else
-            moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+            moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, pathToGenericString(new_path), keeper_context);
 
         itr = existing_changelogs.erase(itr);
     }

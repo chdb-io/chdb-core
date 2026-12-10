@@ -45,6 +45,19 @@ set(SRCS
 
 add_library(_nuraft ${SRCS})
 
+if (OS_WINDOWS)
+    # chdb_spec: boost.asio's Windows code uses TRUE and FALSE, which Poco/UnWindows.h undefines for the
+    # rest of the translation unit, and asio_service.cxx includes ClickHouse headers, and with them
+    # UnWindows.h, before asio. Parsed first, asio still sees the macros.
+    set_source_files_properties("${LIBRARY_DIR}/src/asio_service.cxx" PROPERTIES COMPILE_OPTIONS "-include;boost/asio.hpp")
+    # Standalone asio enables threads from compiler macros (`_MT`, `_REENTRANT`, `_POSIX_THREADS`) that clang
+    # does not define for MinGW. Without them its threads and mutexes are the single-threaded null ones, and
+    # the first thread it starts throws `operation_not_supported`.
+    target_compile_definitions(_nuraft PRIVATE BOOST_ASIO_HAS_THREADS=1)
+    # asio's IOCP sockets call AcceptEx and GetAcceptExSockaddrs, which mswsock exports.
+    target_link_libraries(_nuraft PRIVATE mswsock)
+endif ()
+
 
 if(NOT TARGET OpenSSL::Crypto)
     target_compile_definitions(_nuraft PRIVATE USE_BOOST_ASIO=1 BOOST_ASIO_STANDALONE=1 SSL_LIBRARY_NOT_FOUND=1)

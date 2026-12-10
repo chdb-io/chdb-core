@@ -99,6 +99,9 @@ version or later is on PyPI:
 - Iceberg tables on local files, through ``icebergLocal()`` and through DataLakeCatalog
 - Backups and archives through libarchive (tar, tar.gz, 7z, ...)
 - The MySQL and MongoDB table functions and table engines
+- KeeperMap tables with the embedded Keeper (``embedded_keeper=1`` on a persistent path)
+- The Unicode case and normalization functions, such as ``lowerUTF8`` and ``normalizeUTF8NFKC``,
+  and the NLP functions ``stem`` and ``detectLanguage``
 - Vector similarity indexes
 - Querying pandas DataFrames with ``Python(df)``, and DataFrame and Arrow output
 - In-process Python UDFs (``@chdb.udf.func``) and aggregate functions (``@chdb.udf.agg``)
@@ -115,10 +118,9 @@ version or later is on PyPI:
   Blob Storage, MySQL and MongoDB are.
 - **Delta Lake and WebAssembly UDFs** are not available. They need Rust components that are
   not built for Windows.
-- **The ICU and NLP functions** are not available: the Unicode case and normalization functions
-  such as ``lowerUTF8``, ``upperUTF8`` and ``normalizeUTF8NFC``, ICU collations (``COLLATE``),
-  and ``stem``, ``detectLanguage`` and ``system.stemmers``. ``lower`` and ``upper`` work, for
-  ASCII letters.
+- **ICU collations** (``ORDER BY ... COLLATE``) are not available, nor the ``icu`` tokenizer or
+  ``convertCharset`` between charsets other than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII:
+  as in the macOS wheels, ICU's data is trimmed to what the Unicode functions need.
 - **Executable UDFs** are not available, because running external commands is not implemented
   on Windows. This covers the legacy ``@chdb_udf`` decorator and functions defined through
   ``user_defined_executable_functions_config``. Use the in-process ``@chdb.udf.func`` decorator
