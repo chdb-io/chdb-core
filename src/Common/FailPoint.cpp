@@ -28,6 +28,9 @@ namespace DB
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
+    ONCE(rename_exchange_exit_after_first_file) \
+    ONCE(rename_exchange_fail_after_first_file) \
+    ONCE(rename_exchange_fail_to_remove_journal) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \

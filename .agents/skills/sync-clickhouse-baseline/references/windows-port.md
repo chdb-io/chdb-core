@@ -36,6 +36,11 @@ data of `contrib/icudata-minimal`, cld2 and libstemmer.
   includes;
   libc++, libc++abi (`getentropy` into `cxa_thread_atexit_chdb.cpp`) and libunwind not
   exported from each DLL.
+- `src/Disks/DiskLocal.cpp`: `renameExchange` swaps two files under a journal in
+  `exchange_journal/`, which `loadMetadata.cpp` completes before loading after a crash;
+  `supportsAtomicRename` in `atomicRename.cpp` is true, and `FailPoint.cpp` has the
+  `rename_exchange_*` fail points. So `EXCHANGE TABLES`, `CREATE OR REPLACE` and refreshable
+  views without `APPEND` work.
 - `base/base/time.h`: `gmtime_r`. `base/poco/Foundation/src/Glob.cpp`: globbing from the
   wildcard-free prefix (8.3 names).
 - `src/Client/ClientBase.cpp`: the stdin probe without `O_NONBLOCK`.

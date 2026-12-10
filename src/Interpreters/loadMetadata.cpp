@@ -18,6 +18,9 @@
 
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/TablesLoader.h>
+#if defined(OS_WINDOWS)
+#include <Disks/DiskLocal.h>
+#endif
 #include <Storages/StorageMaterializedView.h>
 
 
@@ -206,8 +209,32 @@ static void dropRestoringDatabasesForTableDropping(ContextMutablePtr context, co
     }
 }
 
+#if defined(OS_WINDOWS)
+/// chdb_spec: on Windows `DiskLocal::renameExchange` swaps the metadata files of two tables under a journal in the
+/// root of the database's disk. Complete the exchanges a crash interrupted before any metadata is read, on the
+/// database disk and on every other local disk, which a database's `disk` setting can make its metadata disk. A
+/// second call finds nothing to do.
+static void recoverInterruptedTableExchanges()
+{
+    const auto context = Context::getGlobalContextInstance();
+    std::set<String> recovered;
+    const auto recover = [&](const DiskPtr & disk)
+    {
+        const auto * local_disk = dynamic_cast<const DiskLocal *>(disk.get());
+        if (local_disk && recovered.insert(pathToGenericString(fs::weakly_canonical(pathFromString(local_disk->getPath())))).second)
+            DiskLocal::recoverInterruptedExchanges(local_disk->getPath());
+    };
+    recover(context->getDatabaseDisk());
+    for (const auto & [name, disk] : context->getDisksMap())
+        recover(disk);
+}
+#endif
+
 LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_database_name, bool async_load_databases)
 {
+#if defined(OS_WINDOWS)
+    recoverInterruptedTableExchanges();
+#endif
     auto component_guard = Coordination::setCurrentComponent("loadMetadata");
     auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
 
@@ -617,6 +644,9 @@ void convertDatabasesEnginesIfNeed(const LoadTaskPtrs & load_metadata, ContextMu
 
 LoadTaskPtrs loadMetadataSystem(ContextMutablePtr context, bool async_load_system_database, bool persistent_system_database)
 {
+#if defined(OS_WINDOWS)
+    recoverInterruptedTableExchanges();
+#endif
     auto component_guard = Coordination::setCurrentComponent("loadMetadataSystem");
     loadSystemDatabaseImpl(context, DatabaseCatalog::SYSTEM_DATABASE,
         context->getApplicationType() == Context::ApplicationType::SERVER || persistent_system_database ? "Atomic" : "Memory");

@@ -36,6 +36,14 @@
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 
+#if defined(OS_WINDOWS)
+#include <IO/ReadBufferFromString.h>
+#include <IO/WriteBufferFromString.h>
+#include <base/scope_guard.h>
+#include <Common/FailPoint.h>
+#include <Poco/UnWindows.h>
+#endif
+
 // On illumos, <sys/regset.h> defines FS as a macro (x86 segment register).
 // Undef it to allow use of the FS:: namespace from filesystemHelpers.h.
 #ifdef FS
@@ -59,7 +67,324 @@ namespace ErrorCodes
     extern const int CANNOT_UNLINK;
     extern const int CANNOT_RMDIR;
     extern const int CANNOT_STAT;
+#if defined(OS_WINDOWS)
+    extern const int ATOMIC_RENAME_FAIL;
+    extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
+    extern const int CANNOT_FSYNC;
+    extern const int SYSTEM_ERROR;
+    extern const int FAULT_INJECTED;
+#endif
 }
+
+#if defined(OS_WINDOWS)
+namespace FailPoints
+{
+    extern const char rename_exchange_exit_after_first_file[];
+    extern const char rename_exchange_fail_after_first_file[];
+    extern const char rename_exchange_fail_to_remove_journal[];
+}
+
+namespace
+{
+
+/// chdb_spec: Windows has no call that exchanges two paths, like `renameat2(RENAME_EXCHANGE)` on Linux or
+/// `renamex_np(RENAME_SWAP)` on macOS. `RENAME EXCHANGE` of tables needs one: `EXCHANGE TABLES`, `CREATE OR
+/// REPLACE` of an existing table or view and the refresh of a refreshable view without `APPEND` swap the metadata
+/// files of two tables. So `renameExchange` swaps the contents of two files under a journal instead:
+///
+/// 1. The journal, with both files' contents, is written and flushed, then moved into `exchange_journal/` under
+///    the disk's root. That move is the commit point.
+/// 2. Each file is replaced by the other's contents: a temporary file is written and flushed, then renamed over it,
+///    which NTFS does atomically.
+/// 3. The journal is removed.
+///
+/// A start compares the files with each journal it finds before any metadata is read
+/// (`recoverInterruptedExchanges`). It completes an exchange that a crash interrupted, and leaves alone files that
+/// are already exchanged or that changed since, as they would have after a journal that could not be removed.
+constexpr auto exchange_journal_dir = "exchange_journal";
+constexpr auto exchange_journal_header = "chDB exchange journal 1\n";
+/// Beside a journal that could not be removed: the journal is void.
+constexpr auto discarded_journal_suffix = ".discarded";
+/// `FileRenameInfoEx` (Windows 10 1607), which the SDK headers hide below that `NTDDI_VERSION`; older systems
+/// refuse it, and the exchange falls back to `MoveFileExW` there.
+constexpr auto file_rename_info_ex = static_cast<FILE_INFO_BY_HANDLE_CLASS>(22);
+/// The `DELETE` access right, a macro that Poco/UnWindows.h undefines.
+constexpr DWORD delete_access = 0x00010000;
+
+struct ExchangeJournal
+{
+    /// Relative to the disk's root when under it, so the journal still applies after the directory moves.
+    String first_path;
+    String first_contents;
+    String second_path;
+    String second_contents;
+};
+
+/// Shared like the engine's own descriptors (`platformOpenFile`), so an open reader does not block the exchange.
+std::optional<String> tryReadWholeFile(const fs::path & path)
+{
+    HANDLE handle = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            return {};
+        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open {}, error code {}", pathToString(path), error);
+    }
+    SCOPE_EXIT({ CloseHandle(handle); });
+
+    String contents;
+    char buffer[65536];
+    while (true)
+    {
+        DWORD read = 0;
+        if (!ReadFile(handle, buffer, sizeof(buffer), &read, nullptr))
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read {}, error code {}", pathToString(path), GetLastError());
+        if (read == 0)
+            return contents;
+        contents.append(buffer, read);
+    }
+}
+
+String readWholeFile(const fs::path & path)
+{
+    auto contents = tryReadWholeFile(path);
+    if (!contents)
+        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open {}: it does not exist", pathToString(path));
+    return std::move(*contents);
+}
+
+/// Renames the open file over `to` with POSIX semantics, which NTFS has since Windows 10 1607: unlike the classic
+/// rename of `MoveFileExW`, they replace a file that is open, as a metadata file is while `SHOW CREATE TABLE` reads
+/// it. Returns the error, `ERROR_SUCCESS` on success.
+DWORD renameOpenFileOver(HANDLE handle, const fs::path & to)
+{
+    const std::wstring name = fs::path(to).make_preferred().native();
+    std::vector<char> buffer(sizeof(FILE_RENAME_INFO) + name.size() * sizeof(wchar_t));
+    auto * info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.data());
+    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+    info->RootDirectory = nullptr;
+    info->FileNameLength = static_cast<DWORD>(name.size() * sizeof(wchar_t));
+    memcpy(info->FileName, name.data(), info->FileNameLength);
+    if (SetFileInformationByHandle(handle, file_rename_info_ex, info, static_cast<DWORD>(buffer.size())))
+        return ERROR_SUCCESS;
+    return GetLastError();
+}
+
+/// The volume or the system does not have the rename of `renameOpenFileOver`.
+bool isUnsupportedRename(DWORD error)
+{
+    return error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION;
+}
+
+/// Something holds the target: a reader, where the rename has no POSIX semantics, or an antivirus scanner, briefly.
+bool isTransientRenameError(DWORD error)
+{
+    return error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION;
+}
+
+constexpr size_t rename_attempts = 20;
+constexpr DWORD rename_retry_interval_ms = 50;
+
+/// Replaces the file at `path`, or creates it, with `contents`: atomically, and durably once this returns. The
+/// temporary file starts with a dot, which the metadata loader skips, should a crash leave it behind.
+void writeFileDurably(const fs::path & path, std::string_view contents)
+{
+    const fs::path tmp_path = path.parent_path() / (L"." + path.filename().native() + L".exchange");
+
+    HANDLE handle = CreateFileW(tmp_path.c_str(), GENERIC_WRITE | delete_access, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Cannot create {}, error code {}", pathToString(tmp_path), GetLastError());
+
+    DWORD error = ERROR_SUCCESS;
+    {
+        SCOPE_EXIT({ CloseHandle(handle); });
+        size_t written = 0;
+        while (written < contents.size())
+        {
+            DWORD chunk = 0;
+            const auto size = static_cast<DWORD>(std::min<size_t>(contents.size() - written, 1 << 20));
+            if (!WriteFile(handle, contents.data() + written, size, &chunk, nullptr))
+                throw Exception(
+                    ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, "Cannot write {}, error code {}", pathToString(tmp_path), GetLastError());
+            written += chunk;
+        }
+        if (!FlushFileBuffers(handle))
+            throw Exception(ErrorCodes::CANNOT_FSYNC, "Cannot flush {}, error code {}", pathToString(tmp_path), GetLastError());
+
+        for (size_t attempt = 1;; ++attempt)
+        {
+            error = renameOpenFileOver(handle, path);
+            if (!isTransientRenameError(error) || attempt == rename_attempts)
+                break;
+            Sleep(rename_retry_interval_ms);
+        }
+        /// Flushing the renamed file commits the rename to the volume's log, as `MOVEFILE_WRITE_THROUGH` does.
+        if (error == ERROR_SUCCESS && !FlushFileBuffers(handle))
+            throw Exception(ErrorCodes::CANNOT_FSYNC, "Cannot flush {}, error code {}", pathToString(path), GetLastError());
+    }
+
+    if (isUnsupportedRename(error))
+    {
+        for (size_t attempt = 1;; ++attempt)
+        {
+            error = MoveFileExW(tmp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+                ? ERROR_SUCCESS : GetLastError();
+            if (!isTransientRenameError(error) || attempt == rename_attempts)
+                break;
+            Sleep(rename_retry_interval_ms);
+        }
+    }
+
+    if (error != ERROR_SUCCESS)
+    {
+        DeleteFileW(tmp_path.c_str());
+        throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot replace {}, error code {}", pathToString(path), error);
+    }
+}
+
+/// The default database's metadata path is absolute (EmbeddedServer), the others are relative to the disk's root.
+String pathForJournal(const fs::path & root, const fs::path & path)
+{
+    std::error_code error;
+    const fs::path canonical_root = fs::weakly_canonical(root, error);
+    if (!error)
+    {
+        const fs::path relative = fs::weakly_canonical(path, error).lexically_relative(canonical_root);
+        if (!error && !relative.empty() && *relative.begin() != "..")
+            return pathToGenericString(relative);
+    }
+    return pathToGenericString(path);
+}
+
+String serializeExchangeJournal(const ExchangeJournal & journal)
+{
+    WriteBufferFromOwnString out;
+    writeString(exchange_journal_header, out);
+    writeStringBinary(journal.first_path, out);
+    writeStringBinary(journal.first_contents, out);
+    writeStringBinary(journal.second_path, out);
+    writeStringBinary(journal.second_contents, out);
+    return out.str();
+}
+
+ExchangeJournal parseExchangeJournal(const String & data, const fs::path & journal_path)
+{
+    try
+    {
+        ReadBufferFromString in(data);
+        assertString(exchange_journal_header, in);
+        ExchangeJournal journal;
+        readStringBinary(journal.first_path, in);
+        readStringBinary(journal.first_contents, in);
+        readStringBinary(journal.second_path, in);
+        readStringBinary(journal.second_contents, in);
+        assertEOF(in);
+        return journal;
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While reading the exchange journal {}", pathToString(journal_path));
+        throw;
+    }
+}
+
+fs::path discardedMarkerOf(const fs::path & journal_path)
+{
+    fs::path marker = journal_path;
+    marker += discarded_journal_suffix;
+    return marker;
+}
+
+/// After the exchange is done or undone. A journal that cannot be removed is voided with a marker beside it, so that
+/// a start does not apply it to whatever the files hold by then. Never throws: the exchange is decided.
+void discardExchangeJournal(const fs::path & journal_path)
+{
+    auto log = getLogger("DiskLocal");
+    try
+    {
+        fiu_do_on(FailPoints::rename_exchange_fail_to_remove_journal,
+                  { throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure to remove an exchange journal"); });
+        fs::remove(journal_path);
+        return;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot remove the exchange journal {}", pathToString(journal_path)));
+    }
+    try
+    {
+        writeFileDurably(discardedMarkerOf(journal_path), "");
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot void the exchange journal either: the next start checks the files against it");
+    }
+}
+
+/// One entry of `exchange_journal/`, see `ExchangeJournal`.
+void recoverExchange(const fs::path & root, const fs::path & path, const LoggerPtr & log)
+{
+    if (path.extension() == discarded_journal_suffix)
+    {
+        /// Removed with its journal, below.
+        if (!fs::exists(fs::path(path).replace_extension()))
+            fs::remove(path);
+        return;
+    }
+    if (path.extension() != ".journal")
+    {
+        /// A temporary file: of a journal being written, whose exchange had not started, or of a marker.
+        fs::remove(path);
+        return;
+    }
+
+    const fs::path marker = discardedMarkerOf(path);
+    if (fs::exists(marker))
+    {
+        fs::remove(path);
+        fs::remove(marker);
+        return;
+    }
+
+    const ExchangeJournal journal = parseExchangeJournal(readWholeFile(path), path);
+    const fs::path first = root / pathFromString(journal.first_path);
+    const fs::path second = root / pathFromString(journal.second_path);
+    const auto first_now = tryReadWholeFile(first);
+    const auto second_now = tryReadWholeFile(second);
+    const String & before_first = journal.first_contents;
+    const String & before_second = journal.second_contents;
+
+    if (first_now == before_first && second_now == before_second)
+    {
+        /// Committed, but neither file replaced yet.
+        writeFileDurably(first, before_second);
+        writeFileDurably(second, before_first);
+        LOG_WARNING(log, "Completed the exchange of {} and {} that a crash interrupted", journal.first_path, journal.second_path);
+    }
+    else if (first_now == before_second && second_now == before_second)
+    {
+        /// Interrupted between the two files: both name the second table.
+        writeFileDurably(second, before_first);
+        LOG_WARNING(log, "Completed the exchange of {} and {} that a crash interrupted", journal.first_path, journal.second_path);
+    }
+    else if (!(first_now == before_second && second_now == before_first))
+    {
+        LOG_ERROR(
+            log, "The files of the exchange journal {} are on neither side of the exchange; leaving them as they are",
+            pathToString(path));
+    }
+    fs::remove(path);
+}
+
+std::atomic<UInt64> next_exchange_journal{0};
+
+}
+#endif
 
 namespace
 {
@@ -388,8 +713,102 @@ void DiskLocal::replaceFile(const String & from_path, const String & to_path)
 
 void DiskLocal::renameExchange(const std::string & old_path, const std::string & new_path)
 {
+#if defined(OS_WINDOWS)
+    /// chdb_spec: the journaled exchange described at `ExchangeJournal`.
+    const fs::path root = pathFromString(disk_path);
+    const fs::path first = absolutePath(old_path);
+    const fs::path second = absolutePath(new_path);
+    if (!fs::is_regular_file(first) || !fs::is_regular_file(second))
+        throw Exception(ErrorCodes::ATOMIC_RENAME_FAIL, "Paths cannot be exchanged because {} or {} is not a file", old_path, new_path);
+
+    const ExchangeJournal journal{pathForJournal(root, first), readWholeFile(first), pathForJournal(root, second), readWholeFile(second)};
+    const fs::path journal_dir = root / exchange_journal_dir;
+    fs::create_directories(journal_dir);
+    const fs::path journal_path = journal_dir / pathFromString(fmt::format("{}_{}.journal", GetCurrentProcessId(), next_exchange_journal++));
+    writeFileDurably(journal_path, serializeExchangeJournal(journal));
+
+    bool first_replaced = false;
+    try
+    {
+        writeFileDurably(first, journal.second_contents);
+        first_replaced = true;
+        /// A crash, or an error, between the two files: the next start, or the undo below, must restore a state.
+        fiu_do_on(FailPoints::rename_exchange_exit_after_first_file, { std::_Exit(1); });
+        fiu_do_on(FailPoints::rename_exchange_fail_after_first_file,
+                  { throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure between the files of an exchange"); });
+        writeFileDurably(second, journal.first_contents);
+    }
+    catch (...)
+    {
+        if (first_replaced)
+        {
+            /// The first file holds the other's contents: undo that, so that the error leaves both tables as they
+            /// were, as it does on Linux.
+            try
+            {
+                writeFileDurably(first, journal.first_contents);
+            }
+            catch (...)
+            {
+                auto log = getLogger("DiskLocal");
+                tryLogCurrentException(log, fmt::format("Cannot undo the failed exchange of {} and {}", old_path, new_path));
+                /// Then finish it instead: when this returns, the caller swaps the tables in memory, so the files and
+                /// the tables agree either way.
+                try
+                {
+                    writeFileDurably(second, journal.first_contents);
+                }
+                catch (...)
+                {
+                    /// The files name one table twice, and the tables in memory are not swapped. Stop rather than run
+                    /// on like that; the journal makes the next start consistent.
+                    tryLogCurrentException(log, "Cannot finish the exchange either");
+                    LOG_FATAL(log, "The exchange of {} and {} is half done; terminating", old_path, new_path);
+                    std::abort();
+                }
+                discardExchangeJournal(journal_path);
+                return;
+            }
+        }
+        discardExchangeJournal(journal_path);
+        throw;
+    }
+    discardExchangeJournal(journal_path);
+#else
     DB::renameExchange(pathToGenericString(absolutePath(old_path)), pathToGenericString(absolutePath(new_path)));
+#endif
 }
+
+#if defined(OS_WINDOWS)
+void DiskLocal::recoverInterruptedExchanges(const String & disk_path)
+{
+    const fs::path root = pathFromString(disk_path);
+    const fs::path journal_dir = root / exchange_journal_dir;
+    std::error_code error;
+    if (!fs::is_directory(journal_dir, error))
+        return;
+
+    auto log = getLogger("DiskLocal");
+    std::vector<fs::path> entries;
+    for (const auto & entry : fs::directory_iterator(journal_dir))
+        entries.push_back(entry.path());
+    std::sort(entries.begin(), entries.end());
+
+    /// An entry that cannot be recovered is logged and left for the next start, so that it does not keep the
+    /// directory from opening.
+    for (const auto & path : entries)
+    {
+        try
+        {
+            recoverExchange(root, path, log);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot recover the exchange journal {}", pathToString(path)));
+        }
+    }
+}
+#endif
 
 bool DiskLocal::renameExchangeIfSupported(const std::string & old_path, const std::string & new_path)
 {
