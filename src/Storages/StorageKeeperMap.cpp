@@ -124,6 +124,27 @@ namespace
 
 constexpr std::string_view version_column_name = "_version";
 
+/// chdb_spec: chDB ran with a nil server UUID before chdb-io/chdb-core#366, so the node of a table it created is named
+/// after the table UUID followed by 00000000-0000-0000-0000-000000000000. Rename that node after the data directory's own
+/// UUID, or the table is reported as missing from Keeper.
+void adoptTableNodeOfNilServerUUID(
+    zkutil::ZooKeeper & client, const String & zk_tables_path, const UUID & table_uuid, const String & zk_table_path, LoggerPtr log)
+{
+    const auto nil_table_path = zkutil::joinZooKeeperPath(zk_tables_path, toString(table_uuid) + toString(UUIDHelpers::Nil));
+    if (nil_table_path == zk_table_path || !client.exists(nil_table_path) || client.exists(zk_table_path))
+        return;
+
+    Coordination::Requests requests{
+        zkutil::makeRemoveRequest(nil_table_path, -1),
+        zkutil::makeCreateRequest(zk_table_path, "", zkutil::CreateMode::Persistent),
+    };
+    Coordination::Responses responses;
+    /// If a concurrent drop got there first, the check after this reports it.
+    if (client.tryMulti(requests, responses) == Coordination::Error::ZOK)
+        LOG_INFO(log, "Renamed table node {} to {}", nil_table_path, zk_table_path);
+}
+/// chdb_spec: end
+
 std::string formattedAST(const ASTPtr & ast)
 {
     if (!ast)
@@ -1570,6 +1591,9 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
                     table_status = TableStatus::INVALID_METADATA;
                     return;
                 }
+
+                /// chdb_spec: a table created before chdb-io/chdb-core#366.
+                adoptTableNodeOfNilServerUUID(*client, zk_tables_path, getStorageID().uuid, zk_table_path, log);
 
                 // validate all metadata and data nodes are present
                 Coordination::Requests requests;
