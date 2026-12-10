@@ -82,7 +82,7 @@ int platformOpenFile(const std::string & path, int flags, int mode = 0);
 /// follow `_FILE_OFFSET_BITS` - so the out-parameter is the ordinary `struct stat`.
 int platformStat(const std::string & path, struct stat & out);
 
-/// `unlink(2)`.
+/// `unlink(2)`. On Windows it also removes a symlink to a directory.
 int platformUnlink(const std::string & path);
 
 /// `rmdir(2)`.

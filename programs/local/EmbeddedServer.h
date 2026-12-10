@@ -80,6 +80,8 @@ private:
     void logMergeTreeStateAtShutdown() const;
     void processConfig();
     void setupSystemLogs();
+    /// Whether the caller enabled system logs, which then are collected and kept in the path.
+    bool systemLogsRequested() const;
     void applyCmdOptions(ContextMutablePtr context);
     void initializeWithArgs(int argc, char ** argv);
     /// Startup options of a connection that joins this running instance: refuses the ones that would make its queries
