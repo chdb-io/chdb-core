@@ -41,6 +41,7 @@ row's version. Without strict mode, inserts overwrite existing keys.
 ```
 <path>/
     status              lock file, held by the process that owns the directory
+    uuid                the server UUID, serverUUID(), written on first open
     metadata/ ...       table definitions, as without Keeper
     coordination/
         logs/           Raft log (changelog_*.bin)
@@ -56,7 +57,8 @@ only while no process has it open.
 Connecting with the option, chDB:
 
 1. takes the lock on `<path>/status`. A second process fails here with "Cannot lock file ... Another server instance
-   in same directory is already running", before it touches `coordination/`;
+   in same directory is already running", before it touches `coordination/`. Then it reads the server UUID from
+   `<path>/uuid`, which names the engine's Keeper session and each KeeperMap table's entry in Keeper;
 2. starts Keeper over `<path>/coordination`, which loads the latest snapshot, replays the log after it, elects
    itself leader and commits what it replayed;
 3. starts the Keeper listener and opens the engine's Keeper session through it, then sends one request;

@@ -30,6 +30,7 @@
 #include <set>
 #include <Access/AccessControl.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseFilesystem.h>
@@ -757,6 +758,10 @@ void EmbeddedServer::cleanup()
     }
     catch (...) {}
 
+    /// The next engine may open another path.
+    UUID nil_uuid = UUIDHelpers::Nil;
+    ServerUUID::set(nil_uuid);
+
 #if defined(OS_WINDOWS)
     /// chdb_spec: release the log files. The logger channels outlive the engine (the next start reuses
     /// or rebuilds them, and a FileChannel reopens its file on the next message), so on POSIX the file
@@ -1360,6 +1365,10 @@ void EmbeddedServer::processConfig()
         /// Lock path directory before read
         fs::create_directories(pathFromString(path));
         status.emplace(pathToGenericString(pathFromString(path) / "status"), StatusFile::write_full_info);
+
+        /// As in the server, and before Keeper and the tables: the ZooKeeper client names its session node after it,
+        /// and KeeperMap its table's replica. A temporary path gets a new one each time.
+        ServerUUID::load(pathFromString(path) / "uuid", log);
 
 #if defined(OS_WINDOWS)
         /// See tryReadAtomicDatabaseUUID. With `only-system-tables` the directory is only inspected.

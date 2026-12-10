@@ -21,6 +21,7 @@ except ImportError:
 # work without an external ZooKeeper or Keeper.
 
 KEEPER = "embedded_keeper=1"
+NIL_UUID = "00000000-0000-0000-0000-000000000000"
 
 
 def keeper_available():
@@ -224,6 +225,55 @@ class TestEmbeddedKeeper(unittest.TestCase):
                 scalar(conn, "SELECT k, v, _version FROM kv ORDER BY k"),
                 "a\tone\t0\nb\tthree\t1",
             )
+        finally:
+            conn.close()
+
+    def test_nodes_named_after_server_uuid(self):
+        conn = self.connect()
+        try:
+            server_uuid = scalar(conn, "SELECT serverUUID()")
+            self.assertNotEqual(server_uuid, NIL_UUID)
+            # Keeper already had the UUID when the engine opened its session.
+            self.assertEqual(
+                scalar(conn, "SELECT name FROM system.zookeeper WHERE path = '/clickhouse/sessions/zookeeper'"),
+                server_uuid,
+            )
+            conn.query("CREATE TABLE kv (k String, v String) ENGINE = KeeperMap('/named') PRIMARY KEY k")
+            # The table's node: the table UUID followed by the server UUID.
+            node = scalar(conn, "SELECT name FROM system.zookeeper WHERE path = '/keeper_map_tables/named/metadata/tables'")
+            self.assertEqual(node[36:], server_uuid)
+        finally:
+            conn.close()
+
+    def test_table_of_nil_server_uuid(self):
+        # chDB before chdb-io/chdb-core#366 wrote no `uuid` file and ran with a nil one.
+        uuid_file = os.path.join(self.path, "uuid")
+        tables = "SELECT name FROM system.zookeeper WHERE path = '/keeper_map_tables/nil/metadata/tables'"
+        with open(uuid_file, "w") as f:
+            f.write(NIL_UUID)
+        conn = self.connect()
+        try:
+            self.assertEqual(scalar(conn, "SELECT serverUUID()"), NIL_UUID)
+            conn.query("CREATE TABLE kv (k String, v String) ENGINE = KeeperMap('/nil') PRIMARY KEY k")
+            conn.query("INSERT INTO kv VALUES ('a', 'before')")
+            node = scalar(conn, tables)
+            self.assertEqual(node[36:], NIL_UUID)
+            table_uuid = node[:36]
+        finally:
+            conn.close()
+        os.remove(uuid_file)
+
+        conn = self.connect()
+        try:
+            server_uuid = scalar(conn, "SELECT serverUUID()")
+            self.assertNotEqual(server_uuid, NIL_UUID)
+            conn.query("INSERT INTO kv VALUES ('b', 'after')")
+            self.assertEqual(scalar(conn, "SELECT k, v FROM kv ORDER BY k"), "a\tbefore\nb\tafter")
+            # The table's node now carries the new UUID, and no other is left.
+            self.assertEqual(scalar(conn, tables), table_uuid + server_uuid)
+            # The table was the only one on its path, so its data goes with it.
+            conn.query("DROP TABLE kv SYNC")
+            self.assertEqual(scalar(conn, "SELECT count() FROM system.zookeeper WHERE path = '/keeper_map_tables'"), "0")
         finally:
             conn.close()
 
