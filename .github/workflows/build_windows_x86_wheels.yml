@@ -1,0 +1,388 @@
+name: Build & Test Windows x86_64
+
+# The Windows wheel is cross-compiled on a self-hosted Linux runner
+# (chdb/build_windows_on_linux.sh: host clang/lld 21, mingw-w64 13 UCRT, see
+# cmake/windows/toolchain-x86_64.cmake) and tested on GitHub's hosted Windows
+# runners, which build nothing. A build of a version tag (a published release,
+# or a manual run on its tag) also publishes it once its tests on Windows pass:
+# the publish job attaches it to the GitHub release and uploads it to PyPI under
+# the same rules as the other platforms' wheels (.github/scripts/pypi-upload-wanted.sh).
+# Main's build of a merged ClickHouse sync is the nightly: like the other wheel
+# workflows it uploads its wheel to the rolling `nightly` pre-release, which
+# nightly_publish.yml finishes (.github/nightly). Pull requests and other pushes to
+# main publish nothing.
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - '.github/scripts/pypi-upload-wanted.sh'
+      - '.github/scripts/pypi-upload-wanted-test.sh'
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - '.github/scripts/pypi-upload-wanted.sh'
+      - '.github/scripts/pypi-upload-wanted-test.sh'
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
+
+concurrency:
+  # As in the other wheel workflows: a merged ClickHouse sync gets a group of its
+  # own, so that a newer push to main cannot replace its pending build, the nightly.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ contains(github.event.head_commit.message, format(' from {0}/sync/clickhouse-master', github.repository_owner)) && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  nightly_gate:
+    name: Nightly gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read   # which pull request the push merged
+    uses: ./.github/workflows/nightly_gate.yml
+
+  build_on_linux:
+    name: Cross-build Windows Wheel on Linux
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
+    needs: nightly_gate
+    # Unlike the other wheel workflows this one also runs for draft pull
+    # requests: while the port is new, a draft is where it is worked on. Like
+    # them, it skips releases that are not version tags: the rolling `nightly`
+    # pre-release is created once and must not start a build.
+    if: ${{ !cancelled() && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
+    timeout-minutes: 600
+    steps:
+      - name: Install the toolchain
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=600 update
+          # yasm, gawk, make: the native host build that bootstraps flatc configures the default
+          # (Linux) feature set, as in the Linux wheel workflow.
+          sudo apt-get -o DPkg::Lock::Timeout=600 install -y cmake ninja-build ccache wget curl \
+            yasm gawk make python3 python3-venv python3-pip xz-utils
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 21
+          sudo apt-get -o DPkg::Lock::Timeout=600 install -y lld-21 llvm-21
+          clang++-21 --version
+          ld.lld-21 --version
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify Git version (install only if needed)
+        run: bash .github/scripts/ensure-ci-git.sh
+      - name: Update submodules
+        # Authenticated clones; see the script header.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: .github/scripts/update-submodules.sh
+      - name: Update version for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          V=${GITHUB_REF#refs/tags/v}
+          echo "CHDB_VERSION=$V" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/bumpvenv"
+          "$RUNNER_TEMP/bumpvenv/bin/python" -m pip install --quiet bump-my-version
+          "$RUNNER_TEMP/bumpvenv/bin/bump-my-version" replace --new-version "$V"
+      - name: Set version for main wheel
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: python3 .github/scripts/set-main-wheel-version.py ${{ needs.nightly_gate.outputs.nightly == 'true' && '--nightly' || '' }}
+      - name: Cache the Windows build dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/chdb-windows-deps
+          key: chdb-windows-deps-${{ hashFiles('chdb/build/download_windows_deps.sh', 'chdb/test_windows_wine.sh') }}
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2.23
+        with:
+          key: windows-x86_64-cross
+          max-size: 10G
+          append-timestamp: true
+      - name: Build the module
+        timeout-minutes: 480
+        run: bash chdb/build_windows_on_linux.sh
+      - name: Build the wheel
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet build wheel
+          rm -rf dist build/lib* build/bdist* chdb/build/lib* *.egg-info
+          CHDB_TARGET_OS=windows "$RUNNER_TEMP/venv/bin/python" -m build --wheel
+          ls -lh dist/
+          python3 -m zipfile -l dist/*-win_amd64.whl | grep -E '\.(pyd|dll) '
+      - name: Smoke test under Wine
+        # A quick first signal only: Wine is not Windows, and the job below is
+        # the authoritative test.
+        continue-on-error: true
+        timeout-minutes: 30
+        run: bash chdb/test_windows_wine.sh dist/*-win_amd64.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist/*-win_amd64.whl
+          retention-days: 7
+
+  test_on_windows:
+    name: Test on Windows x86_64
+    needs: [nightly_gate, build_on_linux]
+    # A status function, or the gate that other events skip would skip this job too.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' }}
+    runs-on: windows-2025
+    # Ten Python and pandas lines one after another, about eight minutes each.
+    timeout-minutes: 240
+    env:
+      # tests/run_all.py prints non-ASCII status marks.
+      PYTHONUTF8: '1'
+      NIGHTLY: ${{ needs.nightly_gate.outputs.nightly == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+      # One interpreter per Python version, none of them on PATH: each step below
+      # puts the one it uses first on PATH, with its Scripts directory, as
+      # setup-python itself would.
+      - uses: actions/setup-python@v7
+        id: py39
+        with:
+          python-version: '3.9'
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: py310
+        with:
+          python-version: '3.10'
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: py311
+        with:
+          python-version: '3.11'
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: py312
+        with:
+          python-version: '3.12'
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: py313
+        with:
+          python-version: '3.13'
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: py314
+        with:
+          python-version: '3.14'
+          update-environment: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist
+      - name: Test wheel on all Python versions
+        shell: bash
+        env:
+          PY_3_9: ${{ steps.py39.outputs.python-path }}
+          PY_3_10: ${{ steps.py310.outputs.python-path }}
+          PY_3_11: ${{ steps.py311.outputs.python-path }}
+          PY_3_12: ${{ steps.py312.outputs.python-path }}
+          PY_3_13: ${{ steps.py313.outputs.python-path }}
+          PY_3_14: ${{ steps.py314.outputs.python-path }}
+        run: |
+          # The installed package, not the checkout's chdb/ (which has no module).
+          mv chdb chdb.src
+          smoke=$(mktemp -d)
+          cp chdb.src/build/windows_smoke.py "$smoke/"
+
+          # A local S3 and Azure Blob Storage for test_streaming_insert_s3 and
+          # test_remote_object_storage: moto's S3 server (MinIO no longer publishes binaries), in its
+          # own virtual environment, and Azurite. Best effort, as on Linux: those tests skip when the
+          # endpoint does not answer. Both servers live as long as this step.
+          moto_py="$RUNNER_TEMP/moto/Scripts/python.exe"
+          mkdir -p "$RUNNER_TEMP/azurite"
+          if "$(cygpath -u "$PY_3_12")" -m venv "$RUNNER_TEMP/moto" &&
+             "$moto_py" -m pip install --quiet "moto[server]"; then
+            "$moto_py" -m moto.server -p 11111 > "$RUNNER_TEMP/moto.log" 2>&1 &
+            for _ in $(seq 1 30); do
+              if curl -sf -o /dev/null -X PUT http://localhost:11111/test; then
+                export CHDB_S3_TEST=1 CHDB_S3_ENDPOINT=http://localhost:11111/test
+                export CHDB_S3_ACCESS_KEY=clickhouse CHDB_S3_SECRET_KEY=clickhouse
+                echo "S3 (moto) ready on :11111"
+                break
+              fi
+              sleep 1
+            done
+          fi
+          if npm install -g azurite@3 >/dev/null 2>&1; then
+            azurite-blob --silent --location "$RUNNER_TEMP/azurite" --blobHost 127.0.0.1 --blobPort 10000 \
+              > "$RUNNER_TEMP/azurite.log" 2>&1 &
+            for _ in $(seq 1 30); do
+              if curl -s -o /dev/null http://127.0.0.1:10000/devstoreaccount1?comp=list; then
+                export CHDB_AZURE_TEST=1
+                echo "Azurite ready on :10000"
+                break
+              fi
+              sleep 1
+            done
+          fi
+          base_path=$PATH
+
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
+            py_var="PY_${version//./_}"
+            py_dir=$(dirname "$(cygpath -u "${!py_var}")")
+            export PATH="$py_dir:$py_dir/Scripts:$base_path"
+            python -m pip install --upgrade pip
+
+            # The same Python and pandas lines as the Linux workflow: pandas 3 needs Python 3.11 or later,
+            # and 3.11 to 3.14 also run against pandas 2.
+            if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
+              PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$NIGHTLY" == "true" && "$version" != "3.14" ]]; then
+              # The nightly, as on Linux: one pandas line per Python, both on 3.14.
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
+            else
+              PANDAS_CONSTRAINTS=("pandas<3.0" "pandas>=3.0")
+            fi
+            # As in the Linux workflow, Python 3.9 tests against polars 1.10.0.
+            if [ "$version" = 3.9 ]; then polars='polars==1.10.0'; else polars='polars'; fi
+            for PANDAS_CONSTRAINT in "${PANDAS_CONSTRAINTS[@]}"; do
+              echo "=============================================="
+              echo "Testing chdb on Python $version with $PANDAS_CONSTRAINT"
+              echo "=============================================="
+              python -m pip install dist/*-win_amd64.whl "$PANDAS_CONSTRAINT" adbc-driver-manager==1.8.0 psutil deltalake "$polars"
+              echo "Installed pandas version:"
+              python -c "import pandas; print(pandas.__version__)"
+              (cd "$smoke" && python windows_smoke.py)
+              if [ "$NIGHTLY" = true ]; then  # per-test results for the nightly's dashboard
+                export CHDB_JUNIT_DIR="$GITHUB_WORKSPACE/junit/py${version}-${PANDAS_CONSTRAINT//[!0-9A-Za-z.]/_}"
+              fi
+              (cd tests && python run_all.py)
+              echo "=============================================="
+              echo "Tests PASSED on Python $version with $PANDAS_CONSTRAINT"
+              echo "=============================================="
+            done
+          done
+      # The steps below run once, on the Python and pandas lines the Linux workflow
+      # runs them with. Each interpreter keeps the last pandas the loop installed:
+      # pandas 3 on 3.11 and 3.12, pandas 2 on 3.9.
+      - name: Test torch compatibility on Python 3.11
+        shell: bash
+        env:
+          PY: ${{ steps.py311.outputs.python-path }}
+        run: |
+          py_dir=$(dirname "$(cygpath -u "$PY")")
+          export PATH="$py_dir:$py_dir/Scripts:$PATH"
+          python -m pip install pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pytest tests/test_torch_compatibility.py -v
+      - name: Test Iceberg reads on Python 3.12
+        shell: bash
+        env:
+          PY: ${{ steps.py312.outputs.python-path }}
+        run: |
+          py_dir=$(dirname "$(cygpath -u "$PY")")
+          export PATH="$py_dir:$py_dir/Scripts:$PATH"
+          python -m pip install 'pyiceberg[sql-sqlite]'
+          python tests/integration/native_iceberg_catalog_smoke.py
+      - name: Run the notebook test on Python 3.9
+        if: env.NIGHTLY != 'true'
+        shell: bash
+        env:
+          PY: ${{ steps.py39.outputs.python-path }}
+        run: |
+          py_dir=$(dirname "$(cygpath -u "$PY")")
+          export PATH="$py_dir:$py_dir/Scripts:$PATH"
+          python -m pip install nbconvert ipykernel "fastjsonschema<2.22"
+          python -m jupyter nbconvert --to notebook --execute tests/test_data_insertion.ipynb --output test_data_insertion_output.ipynb
+      # The nightly's test results, for its dashboard, also when the tests failed.
+      - name: Upload test results
+        if: always() && env.NIGHTLY == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-windows-x86_64
+          path: junit/
+          if-no-files-found: ignore
+
+  # The nightly's wheel, once the tests above have passed it, as the other wheel
+  # workflows upload theirs; nightly_publish.yml finishes the night when every
+  # platform is done.
+  nightly:
+    name: Upload the wheel to the nightly release
+    needs: [nightly_gate, test_on_windows]
+    if: ${{ !cancelled() && needs.nightly_gate.outputs.nightly == 'true' && needs.test_on_windows.result == 'success' && vars.NIGHTLY_PUBLISH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist
+      - name: Upload the wheel to the nightly release
+        run: .github/nightly/upload_wheel.sh dist/chdb_core-*.whl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+
+  # A release's wheel goes out only once the tests above have passed it. Nothing
+  # here builds, so a hosted runner does: gh is preinstalled, and twine comes from
+  # pip. The steps, secrets and gate are the other wheel workflows' upload steps.
+  publish:
+    name: Publish the Windows wheel
+    needs: [build_on_linux, test_on_windows]
+    # The other wheel workflows' condition for uploading: a build of a version
+    # tag, which a published release (or a manual run on its tag) is. Pull
+    # requests and pushes to main never get here. The status function keeps the
+    # skipped nightly gate from skipping this job.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.test_on_windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # For .github/scripts/pypi-upload-wanted.sh.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist
+      - name: Upload wheels to release
+        run: |
+          ls -l dist
+          gh release upload "$GITHUB_REF_NAME" dist/chdb_core-*.whl --clobber
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      # A release goes to PyPI, a candidate does not, and a release opts out by
+      # saying [no-pypi] in its notes. The script owns that policy and logs which
+      # way it went. The GitHub release above is not gated by any of it.
+      - name: Upload pypi
+        run: |
+          .github/scripts/pypi-upload-wanted.sh "$GITHUB_REF_NAME" || exit 0
+          python -m pip install --quiet twine
+          python -m twine upload dist/chdb_core-*.whl
+        env:
+          # Reads the release notes the decision is written in.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_PASSWORD }}

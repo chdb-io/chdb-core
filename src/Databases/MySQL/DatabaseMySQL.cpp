@@ -36,6 +36,7 @@
 #    include <Storages/NamedCollectionsHelpers.h>
 #    include <Storages/StorageMySQL.h>
 #    include <base/isSharedPtrUnique.h>
+#    include <base/pathToString.h>
 #    include <Common/escapeForFileName.h>
 #    include <Common/filesystemHelpers.h>
 #    include <Common/parseAddress.h>
@@ -214,7 +215,7 @@ DatabaseDetachedTablesSnapshotIteratorPtr DatabaseMySQL::getDetachedTablesIterat
         snapshot_table.database = database_name;
         snapshot_table.table = table_name;
         auto db_disk = getDisk();
-        fs::path remove_flag_path = fs::path(getMetadataPath()) / (escapeForFileName(table_name) + suffix);
+        String remove_flag_path = pathToGenericString(pathFromString(getMetadataPath()) / (escapeForFileName(table_name) + suffix));
         snapshot_table.is_permanently = db_disk->existsFile(remove_flag_path);
         snapshot.emplace(table_name, std::move(snapshot_table));
     }
@@ -364,7 +365,7 @@ void DatabaseMySQL::destroyLocalCacheExtraTables(const std::map<String, UInt64> 
         else
         {
             const auto & table_name = *iterator;
-            fs::path remove_flag = fs::path(getMetadataPath()) / (escapeForFileName(table_name) + suffix);
+            String remove_flag = pathToGenericString(pathFromString(getMetadataPath()) / (escapeForFileName(table_name) + suffix));
             bool is_permanent = persistent && db_disk->existsFile(remove_flag);
 
             /// Only prune non-permanent detach entries when the remote table disappears.
@@ -543,7 +544,7 @@ void DatabaseMySQL::cleanOutdatedTables()
             auto db_disk = getDisk();
             for (const auto & table_name : remove_or_detach_tables)
             {
-                fs::path remove_flag = fs::path(getMetadataPath()) / (escapeForFileName(table_name) + suffix);
+                String remove_flag = pathToGenericString(pathFromString(getMetadataPath()) / (escapeForFileName(table_name) + suffix));
                 if (!db_disk->existsFile(remove_flag))
                 {
                     has_non_permanent_detach = true;
@@ -574,7 +575,8 @@ void DatabaseMySQL::cleanOutdatedTables()
                     if (!tables_on_remote.contains(*iter))
                     {
                         const auto & table_name = *iter;
-                        fs::path remove_flag = fs::path(getMetadataPath()) / (escapeForFileName(table_name) + suffix);
+                        String remove_flag
+                            = pathToGenericString(pathFromString(getMetadataPath()) / (escapeForFileName(table_name) + suffix));
                         bool is_permanent = persistent && db_disk->existsFile(remove_flag);
 
                         /// Only prune non-permanent detach entries when the remote table disappears.
@@ -635,7 +637,7 @@ void DatabaseMySQL::attachTable(ContextPtr local_context, const String & table_n
     /// nothing.
     if (persistent)
     {
-        fs::path remove_flag = fs::path(getMetadataPath()) / (escapeForFileName(table_name) + suffix);
+        String remove_flag = pathToGenericString(pathFromString(getMetadataPath()) / (escapeForFileName(table_name) + suffix));
         auto db_disk = getDisk();
 
         /// fsync the parent directory so the `unlink` survives a power loss. Only when a marker
@@ -683,13 +685,13 @@ void DatabaseMySQL::loadStoredObjects(ContextMutablePtr, LoadingStrictnessLevel 
     std::lock_guard lock{mutex};
     for (const auto it = db_disk->iterateDirectory(metadata_path); it->isValid(); it->next())
     {
-        auto path = fs::path(it->path());
+        auto path = pathFromString(it->path());
         if (path.filename().empty())
             path = path.parent_path();
 
-        if (db_disk->existsFile(path) && endsWith(path.filename(), suffix))
+        if (db_disk->existsFile(pathToGenericString(path)) && endsWith(pathToString(path.filename()), suffix))
         {
-            const auto & filename = path.filename().filename().string();
+            const auto & filename = pathToString(path.filename().filename());
             const auto & table_name = unescapeForFileName(filename.substr(0, filename.size() - strlen(suffix)));
             remove_or_detach_tables.emplace(table_name);
         }
@@ -704,7 +706,7 @@ void DatabaseMySQL::detachTablePermanently(ContextPtr local_context, const Strin
     auto db_disk = getDisk();
     std::lock_guard lock{mutex};
 
-    fs::path remove_flag = fs::path(getMetadataPath()) / (escapeForFileName(table_name) + suffix);
+    String remove_flag = pathToGenericString(pathFromString(getMetadataPath()) / (escapeForFileName(table_name) + suffix));
 
     if (remove_or_detach_tables.contains(table_name))
         throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {}.{} is dropped", backQuoteIfNeed(database_name), backQuoteIfNeed(table_name));
@@ -777,7 +779,7 @@ void DatabaseMySQL::createTable(ContextPtr local_context, const String & table_n
 
     const auto & create = create_query->as<ASTCreateQuery>();
 
-    if (!create->attach)
+    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "MySQL database engine does not support create table. "
                         "for tables that were detach or dropped before, you can use attach "
@@ -820,7 +822,9 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 /*dependent_table_id=*/ nullptr,
                 engine_define->settings))
         {
-            configuration = StorageMySQL::processNamedCollectionResult(*named_collection, *mysql_settings, args.context, false);
+            configuration = StorageMySQL::processNamedCollectionResult(
+                *named_collection, *mysql_settings, args.context,
+                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table_or_query=*/ false);
         }
         else
         {
@@ -842,7 +846,8 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
             if (engine_name == "MySQL")
             {
                 size_t max_addresses = args.context->getSettingsRef()[Setting::glob_expansion_max_elements];
-                configuration.addresses = parseRemoteDescriptionForExternalDatabase(host_port, max_addresses, 3306);
+                configuration.addresses = parseRemoteDescriptionForExternalDatabase(
+                    host_port, max_addresses, 3306, globCaller(fmt::format("Database engine '{}'", engine_name)));
             }
             else
             {
@@ -857,15 +862,15 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         }
 
         /// Same policy as the `PostgreSQL` database engine: skip only the server's own metadata replay.
-        if (!(args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH))
+        if (!(args.is_metadata_replay && expectsExistingState(args.mode)))
         {
             for (const auto & address : configuration.addresses)
                 args.context->getRemoteHostFilter().checkHostAndPort(address.first, toString(address.second));
         }
 
         /// On `RESTORE` we don't use the session context: it may contain a conflicting `mysql_datatypes_support_level`
-        /// setting and make the `RESTORE` fail.
-        if (!args.is_restore_from_backup)
+        /// setting and make the `RESTORE` fail. A short `ATTACH` keeps the stored definition, as on startup.
+        if (!args.is_restore_from_backup && !args.create_query.attach_short_syntax)
             mysql_settings->loadFromQueryContext(args.context, *engine_define);
         if (engine_define->settings)
             mysql_settings->loadFromQuery(*engine_define);
@@ -882,7 +887,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 configuration.database,
                 std::move(mysql_settings),
                 std::move(mysql_pool),
-                args.create_query.attach,
+                args.create_query.attach, // STYLE_CHECK_ALLOW_ATTACH_FLAG
                 args.uuid);
         }
         catch (...)
@@ -923,7 +928,7 @@ ENGINE = MySQL('host:port', ['database' | database], 'user', 'password')
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
 - `database` — Remote database name.
 - `user` — MySQL user.
 - `password` — User password.

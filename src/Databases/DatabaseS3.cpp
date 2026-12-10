@@ -6,6 +6,7 @@
 #include <Databases/DatabaseS3.h>
 
 #include <Common/Logger.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -25,9 +26,6 @@
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <boost/algorithm/string.hpp>
-#include <filesystem>
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -67,7 +65,7 @@ DatabaseS3::DatabaseS3(const String & name_, const Configuration& config_, Conte
 std::string DatabaseS3::getFullUrl(const std::string & name) const
 {
     if (!config.url_prefix.empty())
-        return fs::path(config.url_prefix) / name;
+        return appendObjectStorageKeySegment(config.url_prefix, name);
 
     return name;
 }

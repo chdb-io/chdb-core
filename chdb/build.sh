@@ -122,6 +122,7 @@ copy_debug_symbols() {
 
 HDFS="-DENABLE_HDFS=1 -DENABLE_GSASL_LIBRARY=1 -DENABLE_KRB5=1"
 MYSQL="-DENABLE_MYSQL=1"
+ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=0"
 RUST_FEATURES="-DENABLE_RUST=0"
 # check current os type
 if [ "$(uname)" == "Darwin" ]; then
@@ -129,7 +130,8 @@ if [ "$(uname)" == "Darwin" ]; then
     UNWIND="-DUSE_UNWIND=0"
     JEMALLOC="-DENABLE_JEMALLOC=0"
     HDFS="-DENABLE_HDFS=0 -DENABLE_GSASL_LIBRARY=0 -DENABLE_KRB5=0"
-    ICU="-DENABLE_ICU=0"
+    # ICU with a trimmed data set (135 KB instead of 33 MB), see contrib/icudata-minimal.
+    ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=1"
     SED_INPLACE="sed -i ''"
     # Enable Rust solely to build the WebAssembly UDF runtime (wasmtime). Keep
     # delta-kernel-rs and other Rust crates off to minimize the build surface.
@@ -165,7 +167,6 @@ elif [ "$(uname)" == "Linux" ]; then
     GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=1 -DUSE_MUSL=0"
     UNWIND="-DUSE_UNWIND=1"
     JEMALLOC="-DENABLE_JEMALLOC=1"
-    ICU="-DENABLE_ICU=1"
     SED_INPLACE="sed -i"
     # x86_64: AVX + embedded compiler. aarch64: embedded compiler too — the
     # regexp JIT (min_count_to_compile_regular_expression) and compiled
@@ -388,11 +389,24 @@ if [ "$(uname)" == "Linux" ]; then
     true
 fi
 
+# The module finds the pybind11 stubs in its own directory, where the wheel has them. The rpath
+# to the build directory is on the command line, or in the response file when CMake links through
+# one. Left in, auditwheel copies the stubs into chdb_core.libs and rewrites the module with
+# patchelf, which can break it: after the sync to ClickHouse 512a233a6dd, PT_DYNAMIC ended up
+# outside every PT_LOAD and ld.so crashed loading the module.
 if [ "$(uname)" == "Darwin" ]; then
-    PYCHDB_CMD=$(echo ${PYCHDB_CMD} | sed 's|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,@loader_path|g')
+    PYBIND11_RPATH_SED='s|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,@loader_path|g'
+else
+    PYBIND11_RPATH_SED='s|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,$ORIGIN|g'
+fi
+PYCHDB_CMD=$(echo ${PYCHDB_CMD} | sed "${PYBIND11_RPATH_SED}")
+if [ -n "${USING_RESPONSE_FILE}" ]; then
+    ${SED_INPLACE} "${PYBIND11_RPATH_SED}" CMakeFiles/pychdb.rsp
+fi
+
+if [ "$(uname)" == "Darwin" ]; then
     PYCHDB_CMD="${PYCHDB_CMD} -Wl,-exported_symbols_list,${CHDB_DIR}/pychdb_export_macos.txt"
 else
-    PYCHDB_CMD=$(echo ${PYCHDB_CMD} | sed 's|-Wl,-rpath,/[^[:space:]]*/pybind11-cmake|-Wl,-rpath,\$ORIGIN|g')
     # The version script exports these names; --undefined keeps their objects
     # linked into the Python module when they come from static archives.
     PYCHDB_CMD="${PYCHDB_CMD} -Wl,--undefined=PyInit__chdb -Wl,--undefined=chdb_adbc_init -Wl,--undefined=AdbcDriverInit -Wl,--version-script=${CHDB_DIR}/pychdb_export.map"

@@ -1,6 +1,7 @@
 #include <Coordination/ZooKeeperDataReader.h>
 
 #include <filesystem>
+#include <base/pathToString.h>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -27,8 +28,8 @@ namespace ErrorCodes
 
 static int64_t getZxidFromName(const std::string & filename)
 {
-    std::filesystem::path path(filename);
-    std::string extension = path.extension();
+    const std::filesystem::path path = pathFromString(filename);
+    std::string extension = pathToString(path.extension());
     char * end = nullptr;
     int64_t zxid = std::strtoul(extension.data() + 1, &end, 16);
     return zxid;
@@ -188,6 +189,9 @@ static int64_t deserializeStorageData(KeeperMemoryStorage & storage, ReadBuffer 
         }
     }
 
+    for (const auto & itr : storage.nodes.container)
+        addToDigest(storage.nodes_digest, itr.value.getDigest(itr.key));
+
     return max_zxid;
 }
 
@@ -235,13 +239,13 @@ namespace fs = std::filesystem;
 void deserializeKeeperStorageFromSnapshotsDir(KeeperMemoryStorage & storage, const std::string & path, LoggerPtr log)
 {
     std::map<int64_t, std::string> existing_snapshots;
-    for (const auto & p : fs::directory_iterator(path))
+    for (const auto & p : fs::directory_iterator(pathFromString(path)))
     {
         const auto & log_path = p.path();
-        if (!log_path.has_filename() || !startsWith(log_path.filename(), "snapshot."))
+        if (!log_path.has_filename() || !startsWith(pathToString(log_path.filename()), "snapshot."))
             continue;
-        int64_t zxid = getZxidFromName(log_path);
-        existing_snapshots[zxid] = p.path();
+        int64_t zxid = getZxidFromName(pathToString(log_path));
+        existing_snapshots[zxid] = pathToString(p.path());
     }
 
     LOG_INFO(log, "Totally have {} snapshots, will use latest", existing_snapshots.size());
@@ -581,7 +585,12 @@ static bool deserializeTxn(KeeperMemoryStorage & storage, ReadBuffer & in, Logge
         if (request->getOpNum() == Coordination::OpNum::SessionID)
         {
             const Coordination::ZooKeeperSessionIDRequest & session_id_request = dynamic_cast<const Coordination::ZooKeeperSessionIDRequest &>(*request);
-            storage.getSessionID(session_id_request.session_timeout_ms);
+            /// Register the session under the id ZooKeeper gave it (the txn author), like we do for sessions
+            /// from a snapshot. The following transactions of this session refer to it by this id, and
+            /// the storage does not add unknown sessions on its own, so with a newly generated id
+            /// the ephemeral nodes of this session would have no known owner and would never be removed.
+            storage.addSessionID(session_id, session_id_request.session_timeout_ms);
+            storage.session_id_counter = std::max(storage.session_id_counter, session_id + 1);
         }
         else
         {
@@ -630,13 +639,13 @@ void deserializeLogAndApplyToStorage(KeeperMemoryStorage & storage, const std::s
 void deserializeLogsAndApplyToStorage(KeeperMemoryStorage & storage, const std::string & path, LoggerPtr log) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     std::map<int64_t, std::string> existing_logs;
-    for (const auto & p : fs::directory_iterator(path))
+    for (const auto & p : fs::directory_iterator(pathFromString(path)))
     {
         const auto & log_path = p.path();
-        if (!log_path.has_filename() || !startsWith(log_path.filename(), "log."))
+        if (!log_path.has_filename() || !startsWith(pathToString(log_path.filename()), "log."))
             continue;
-        int64_t zxid = getZxidFromName(log_path);
-        existing_logs[zxid] = p.path();
+        int64_t zxid = getZxidFromName(pathToString(log_path));
+        existing_logs[zxid] = pathToString(p.path());
     }
 
     LOG_INFO(log, "Totally have {} logs", existing_logs.size());

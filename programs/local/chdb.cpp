@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include "chdb.h"
 #include "chdb-internal.h"
 #include "ChunkCollectorOutputFormat.h"
@@ -16,6 +17,8 @@
 #    include <PythonTableCache.h>
 #endif
 #include <IO/SharedThreadPools.h>
+/// chdb: `DB::LocalServer app` below needs the types LocalServer.h only declares (its unique_ptr members).
+#include <Server/TCPServer.h>
 #include <Common/AsynchronousMetrics.h>
 #include <Common/EventNotifier.h>
 #include <Common/MemoryTracker.h>
@@ -70,6 +73,8 @@ extern "C"
     extern chdb_result * chdb_stream_query_arrow_n(chdb_connection, const char *, size_t, const chdb_arrow_options *);
     extern chdb_state chdb_stream_fetch_arrow(chdb_connection, chdb_result *, chdb_arrow_stream);
     extern chdb_result * chdb_create_scalar_function(chdb_connection, const char *, const chdb_scalar_function_options *);
+    extern chdb_result * chdb_register_table(
+        chdb_connection, const char *, const chdb_column_source * const *, size_t, uint64_t, void *, void (*)(void *));
     /// ADBC entrypoint (chdb-adbc.cpp). Anchor declaration with erased pointer
     /// types — C linkage, address-only use; real signature is in adbc/adbc.h.
     /// Return type matches AdbcStatusCode (uint8_t) without pulling in adbc.h.
@@ -77,7 +82,7 @@ extern "C"
 }
 
 /// Force-link references: chdb-arrow.cpp.o, chdb-arrow-insert.cpp.o,
-/// chdb-arrow-output.cpp.o and chdb-udf.cpp.o each live in their own translation unit and have
+/// chdb-arrow-output.cpp.o, chdb-udf.cpp.o and chdb-columns.cpp.o each live in their own translation unit and have
 /// no internal callers, so the linker would discard them under --gc-sections /
 /// .a archive semantics when libchdb.so is linked from main.cpp's perspective.
 /// Taking the address of one entry point from each .o keeps the whole .o alive.
@@ -91,6 +96,7 @@ extern "C"
     reinterpret_cast<void*>(chdb_stream_query_arrow_n),
     reinterpret_cast<void*>(chdb_stream_fetch_arrow),
     reinterpret_cast<void*>(chdb_create_scalar_function),
+    reinterpret_cast<void*>(chdb_register_table),
     reinterpret_cast<void*>(chdb_adbc_init)
 };
 #endif
@@ -165,7 +171,9 @@ std::unique_ptr<MaterializedQueryResult> pyEntryClickHouseLocal(int argc, char *
         /// on SIGSEGV/SIGILL/etc.  This is a no-op when the caller has opted out via
         /// chdb_set_signal_handlers_enabled(0), and it is safe to call on every query
         /// because addSignalHandler() is idempotent with respect to the OS handler.
+#if !defined(OS_WINDOWS)
         HandledSignals::instance().setupCommonDeadlySignalHandlers();
+#endif
 
         int ret = app.run();
         std::unique_ptr<MaterializedQueryResult> result;
@@ -1453,7 +1461,7 @@ void checkArchivePath(std::string_view what, std::string_view file_path, bool mu
     if (file_path.find('\0') != std::string_view::npos)
         throw std::invalid_argument(std::string(what) + " must not contain a null byte");
 
-    const std::filesystem::path path{std::string(file_path)};
+    const std::filesystem::path path = pathFromString(file_path);
     if (!path.is_absolute())
         throw std::invalid_argument(
             std::string(what) + " must be absolute: a relative path resolves against backups.allowed_path, "
@@ -1463,11 +1471,11 @@ void checkArchivePath(std::string_view what, std::string_view file_path, bool mu
     std::error_code ec;
     if (!std::filesystem::is_directory(parent, ec))
         throw std::invalid_argument(
-            "Directory '" + parent.string() + "' does not exist; create it, or point " + std::string(what)
+            "Directory '" + pathToString(parent) + "' does not exist; create it, or point " + std::string(what)
             + " somewhere that does. It must also be covered by backups.allowed_path");
 
     if (must_exist && !std::filesystem::is_regular_file(path, ec))
-        throw std::invalid_argument("Backup archive '" + path.string() + "' does not exist");
+        throw std::invalid_argument("Backup archive '" + pathToString(path) + "' does not exist");
 }
 
 String buildBackupOrRestoreQuery(
@@ -1648,10 +1656,16 @@ const char * chdb_get(chdb_connection conn, const char * key)
 
 void chdb_set_signal_handlers_enabled(int enabled)
 {
+#if defined(OS_WINDOWS)
+    /// Windows reports faults through SEH, and chDB installs no signal handlers there,
+    /// so there is nothing to enable or take back. Kept as a no-op for the C ABI.
+    (void)enabled;
+#else
     HandledSignals::disable_signal_handlers.store(!enabled, std::memory_order_relaxed);
 
     if (!enabled)
         chdb_reset_signal_handlers();
+#endif
 }
 
 chdb_state chdb_shutdown(void)
@@ -1735,6 +1749,7 @@ chdb_state chdb_shutdown(void)
 
 void chdb_reset_signal_handlers(void)
 {
+#if defined(OS_HAS_SIGNAL_HANDLERS)
     /// No instance means chDB never installed a handler, so there is nothing of ours
     /// to take back. Do not construct the singleton just to find that out.
     auto * instance = HandledSignals::tryGetInstance();
@@ -1759,12 +1774,15 @@ void chdb_reset_signal_handlers(void)
     /// deadly signals instead would hand SIG_DFL to signals the embedding process owns,
     /// which is fatal for a host that recovers from them as a matter of course -- a JVM
     /// turns SIGSEGV into NullPointerException and SIGFPE into ArithmeticException.
-    /// setupCommonDeadlySignalHandlers() appends the same signals again on every call,
-    /// so walk the list through a seen-set to keep this linear in signals, not in calls.
+    /// A signal can have several records (one per handler that replaced another), so walk
+    /// the list through a seen-set to reset each signal once.
     sigset_t already_reset;
     sigemptyset(&already_reset);
-    for (int sig : instance->handled_signals)
+    /// `handled_signals` also records the action each install replaced (HandledSignals::reset()
+    /// restores those, ClickHouse#133286); this function keeps its documented SIG_DFL.
+    for (const auto & handled_signal : instance->handled_signals)
     {
+        const int sig = handled_signal.first;
         if (sigismember(&already_reset, sig) == 1)
             continue;
         sigaddset(&already_reset, sig);
@@ -1772,4 +1790,5 @@ void chdb_reset_signal_handlers(void)
     }
 
     instance->handled_signals.clear();
+#endif
 }

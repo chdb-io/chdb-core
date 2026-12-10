@@ -4,6 +4,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Throttler.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -25,10 +26,6 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 
-#include <filesystem>
-
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -124,6 +121,41 @@ private:
     UInt64 expired_token_retry_timeout_ms = 0;
 };
 
+    /// The S3 settings of a backup reader or writer: the server `<s3>` config, then the endpoint settings, then
+    /// the credentials of a named collection, then the query settings.
+    S3Settings resolveBackupS3Settings(
+        const S3::URI & s3_uri,
+        const std::optional<S3::S3AuthSettings> & named_collection_auth,
+        bool allow_native_copy,
+        const ContextPtr & context,
+        bool is_internal_backup)
+    {
+        S3Settings settings;
+        settings.loadFromConfig(context->getConfigRef(), "s3", context->getSettingsRef());
+
+        if (auto endpoint_settings = context->getStorageS3Settings().getSettings(
+                s3_uri.uri.toString(), context->getUserName(), /*ignore_user=*/is_internal_backup))
+        {
+            settings.updateIfChanged(*endpoint_settings);
+        }
+
+        /// A backup named collection fully overrides the credential fields (so a URL-only collection stays
+        /// anonymous); the explicit url/key form passes no override and keeps the server `<s3>` config values.
+        if (named_collection_auth)
+        {
+            /// `updateIfChanged` cannot clear non-scalar fields, so under the restriction first drop the server
+            /// `<s3>`/endpoint request-auth material (headers/access headers and SSE-C/SSE-KMS keys); a URL-only
+            /// collection then stays anonymous and an explicit-key collection does not inherit the server SSE keys.
+            if (context->shouldRestrictUserQueryS3Credentials())
+                settings.auth_settings.clearServerManagedRequestAuth();
+            settings.auth_settings.updateIfChanged(*named_collection_auth);
+        }
+
+        settings.request_settings.updateFromSettings(context->getSettingsRef(), /* if_changed */true);
+        settings.request_settings[S3RequestSetting::allow_native_copy] = allow_native_copy;
+        return settings;
+    }
+
     std::shared_ptr<S3::Client> makeS3Client(
         const S3::URI & s3_uri,
         const String & access_key_id,
@@ -131,12 +163,16 @@ private:
         String role_arn,
         String role_session_name,
         String external_id,
-        bool gcp_oauth_supplied_by_query,
-        bool from_named_collection,
+        const std::optional<S3::S3AuthSettings> & named_collection_auth,
         const S3Settings & settings,
         const ContextPtr & context)
     {
         s3_uri.checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
+
+        const bool from_named_collection = named_collection_auth.has_value();
+        /// A `gcp_oauth` is server-managed unless the named collection supplied it itself.
+        const bool gcp_oauth_supplied_by_query = named_collection_auth
+            && boost::iequals(String((*named_collection_auth)[S3AuthSetting::http_client]), "gcp_oauth");
 
         Aws::Auth::AWSCredentials credentials{Aws::String(access_key_id), Aws::String(secret_access_key)};
         NormalizedHTTPHeaderEntries headers;
@@ -161,13 +197,18 @@ private:
         /// under the restriction any headers / SSE-C / SSE-KMS here came from the server `<s3>`/endpoint config.
         /// Drop them: the explicit-key form must not send the server's material alongside the query's keys, and
         /// the bare-URL form that resolves to an anonymous/NOSIGN client must stay genuinely anonymous rather
-        /// than still sending operator headers or encryption keys. A named collection is handled by its caller.
+        /// than still sending operator headers or encryption keys. A named collection is handled in `resolveBackupS3Settings`.
         if (!from_named_collection && context->shouldRestrictUserQueryS3Credentials())
         {
             sse_customer_key.clear();
             sse_kms_config = {};
             headers.clear();
         }
+
+        /// `s3_request_payer` can come from the query, so its header must obey the HTTP header filter.
+        auto request_payer_headers = settings.auth_settings.getRequestPayerHeaders();
+        context->getHTTPHeaderFilter().checkHeaders(request_payer_headers);
+        headers.append(request_payer_headers);
 
         const auto & request_settings = settings.request_settings;
         const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -309,9 +350,10 @@ private:
             shared_cache);
     }
 
+    /// Joined in string space rather than with `fs::path`, which would append `\` on Windows.
     String getS3BackupObjectKey(const S3::URI & s3_uri, const String & file_name)
     {
-        return fs::path{s3_uri.key} / file_name;
+        return appendObjectStorageKeySegment(s3_uri.key, file_name);
     }
 
     /// Serializes the S3 request settings effectively used by the backup. The HTTP-client-level values
@@ -399,33 +441,8 @@ BackupReaderS3::BackupReaderS3(
     , data_source_description{DataSourceType::ObjectStorage, ObjectStorageType::S3, MetadataStorageType::None, s3_uri.endpoint, false, false, ""}
     , disk_client_factory(S3BackupClientCreator(context_))
 {
-    s3_settings.loadFromConfig(context_->getConfigRef(), "s3", context_->getSettingsRef());
-
-    if (auto endpoint_settings = context_->getStorageS3Settings().getSettings(
-            s3_uri.uri.toString(), context_->getUserName(), /*ignore_user=*/is_internal_backup))
-    {
-        s3_settings.updateIfChanged(*endpoint_settings);
-    }
-
-    /// A backup named collection fully overrides the credential fields (so a URL-only collection stays
-    /// anonymous); the explicit url/key form passes no override and keeps the server `<s3>` config values.
-    if (named_collection_auth)
-    {
-        /// `updateIfChanged` cannot clear non-scalar fields, so under the restriction first drop the server
-        /// `<s3>`/endpoint request-auth material (headers/access headers and SSE-C/SSE-KMS keys); a URL-only
-        /// collection then stays anonymous and an explicit-key collection does not inherit the server SSE keys.
-        if (context_->shouldRestrictUserQueryS3Credentials())
-            s3_settings.auth_settings.clearServerManagedRequestAuth();
-        s3_settings.auth_settings.updateIfChanged(*named_collection_auth);
-    }
-
-    s3_settings.request_settings.updateFromSettings(context_->getSettingsRef(), /* if_changed */true);
-    s3_settings.request_settings[S3RequestSetting::allow_native_copy] = allow_s3_native_copy;
-
-    /// A `gcp_oauth` is server-managed unless the named collection supplied it itself (see makeS3Client).
-    const bool gcp_oauth_supplied_by_query = named_collection_auth
-        && boost::iequals(String((*named_collection_auth)[S3AuthSetting::http_client]), "gcp_oauth");
-    client = makeS3Client(s3_uri_, access_key_id_, secret_access_key_, role_arn, role_session_name, external_id, gcp_oauth_supplied_by_query, /* from_named_collection */ named_collection_auth.has_value(), s3_settings, context_);
+    s3_settings = resolveBackupS3Settings(s3_uri, named_collection_auth, allow_s3_native_copy, context_, is_internal_backup);
+    client = makeS3Client(s3_uri, access_key_id_, secret_access_key_, role_arn, role_session_name, external_id, named_collection_auth, s3_settings, context_);
 }
 
 BackupReaderS3::~BackupReaderS3() = default;
@@ -448,7 +465,7 @@ UInt64 BackupReaderS3::getFileSize(const String & file_name)
 std::unique_ptr<ReadBufferFromFileBase> BackupReaderS3::readFile(const String & file_name)
 {
     return std::make_unique<ReadBufferFromS3>(
-        client, s3_uri.bucket, fs::path(s3_uri.key) / file_name, s3_uri.version_id, s3_settings.request_settings, read_settings);
+        client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, file_name), s3_uri.version_id, s3_settings.request_settings, read_settings);
 }
 
 void BackupReaderS3::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
@@ -485,10 +502,10 @@ void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset
                                 "Blob writing function called with unexpected blob_path.size={} or mode={}",
                                 blob_path.size(), mode);
 
-            const auto src_key = fs::path(s3_uri.key) / path_in_backup;
+            const auto src_key = getS3BackupObjectKey(s3_uri, path_in_backup);
             /// The native copy below issues its requests with the backup client, so `backup_restore_s3_retry_*`
-            /// already covers it. `dest_client` is used only by the fallback, which uploads to the destination
-            /// with it, so it is cloned with the same settings instead of keeping the ones of the disk.
+            /// already covers it. `dest_client` uploads to the destination in the fallback and checks the copied
+            /// object, so it is cloned with the same settings instead of keeping the ones of the disk.
             auto dest_client = disk_client_factory.getOrCreate(destination_disk);
             auto runner = threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_READER);
             auto create_read_buffer = [&, this]
@@ -545,34 +562,9 @@ BackupWriterS3::BackupWriterS3(
     , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRef(), "s3"))
     , disk_client_factory(S3BackupClientCreator(context_))
 {
-    s3_settings.loadFromConfig(context_->getConfigRef(), "s3", context_->getSettingsRef());
-
-    if (auto endpoint_settings = context_->getStorageS3Settings().getSettings(
-            s3_uri.uri.toString(), context_->getUserName(), /*ignore_user=*/is_internal_backup))
-    {
-        s3_settings.updateIfChanged(*endpoint_settings);
-    }
-
-    /// A backup named collection fully overrides the credential fields (so a URL-only collection stays
-    /// anonymous); the explicit url/key form passes no override and keeps the server `<s3>` config values.
-    if (named_collection_auth)
-    {
-        /// `updateIfChanged` cannot clear non-scalar fields, so under the restriction first drop the server
-        /// `<s3>`/endpoint request-auth material (headers/access headers and SSE-C/SSE-KMS keys); a URL-only
-        /// collection then stays anonymous and an explicit-key collection does not inherit the server SSE keys.
-        if (context_->shouldRestrictUserQueryS3Credentials())
-            s3_settings.auth_settings.clearServerManagedRequestAuth();
-        s3_settings.auth_settings.updateIfChanged(*named_collection_auth);
-    }
-
-    s3_settings.request_settings.updateFromSettings(context_->getSettingsRef(), /* if_changed */true);
-    s3_settings.request_settings[S3RequestSetting::allow_native_copy] = allow_s3_native_copy;
+    s3_settings = resolveBackupS3Settings(s3_uri, named_collection_auth, allow_s3_native_copy, context_, is_internal_backup);
     s3_settings.request_settings[S3RequestSetting::storage_class_name] = storage_class_name;
-
-    /// A `gcp_oauth` is server-managed unless the named collection supplied it itself (see makeS3Client).
-    const bool gcp_oauth_supplied_by_query = named_collection_auth
-        && boost::iequals(String((*named_collection_auth)[S3AuthSetting::http_client]), "gcp_oauth");
-    client = makeS3Client(s3_uri_, access_key_id_, secret_access_key_, role_arn, role_session_name, external_id, gcp_oauth_supplied_by_query, /* from_named_collection */ named_collection_auth.has_value(), s3_settings, context_);
+    client = makeS3Client(s3_uri, access_key_id_, secret_access_key_, role_arn, role_session_name, external_id, named_collection_auth, s3_settings, context_);
 
     if (auto blob_storage_system_log = context_->getBlobStorageLog())
     {
@@ -609,14 +601,14 @@ bool BackupWriterS3::copyFileFromDiskNatively(
                 return copyS3File(
                     src_client, /* src_bucket */ blob_path[1], /* src_key */ blob_path[0], length,
                     /* dest_s3_client */ client, /* dest_bucket */ s3_uri.bucket,
-                    /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+                    /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
                     s3_settings.request_settings, read_settings, blob_storage_log, runner, {});
             else
                 return copyS3FileRange(
                     src_client, /* src_bucket */ blob_path[1], /* src_key */ blob_path[0], start_pos, length,
                     /* src_object_size= */ source_size,
                     /* dest_s3_client */ client, /* dest_bucket */ s3_uri.bucket,
-                    /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+                    /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
                     s3_settings.request_settings, read_settings, blob_storage_log, runner, {});
         }
     }
@@ -671,7 +663,7 @@ bool BackupWriterS3::copyFileFromBlobPath(
             length,
             /* dest_s3_client */ client,
             /* dest_bucket */ s3_uri.bucket,
-            /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+            /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
             s3_settings.request_settings,
             read_settings,
             blob_storage_log,
@@ -687,7 +679,7 @@ bool BackupWriterS3::copyFileFromBlobPath(
             src_object_size,
             /* dest_s3_client */ client,
             /* dest_bucket */ s3_uri.bucket,
-            /* dest_key */ fs::path(s3_uri.key) / path_in_backup,
+            /* dest_key */ getS3BackupObjectKey(s3_uri, path_in_backup),
             s3_settings.request_settings,
             read_settings,
             blob_storage_log,
@@ -699,7 +691,7 @@ void BackupWriterS3::copyFile(const String & destination, const String & source,
 {
     LOG_TRACE(log, "Copying file inside backup from {} to {}", source, destination);
 
-    const auto source_key = fs::path(s3_uri.key) / source;
+    const auto source_key = getS3BackupObjectKey(s3_uri, source);
     copyS3File(
         client,
         /* src_bucket */ s3_uri.bucket,
@@ -707,7 +699,7 @@ void BackupWriterS3::copyFile(const String & destination, const String & source,
         size,
         /* dest_s3_client= */ client,
         /* dest_bucket= */ s3_uri.bucket,
-        /* dest_key= */ fs::path(s3_uri.key) / destination,
+        /* dest_key= */ getS3BackupObjectKey(s3_uri, destination),
         s3_settings.request_settings,
         read_settings,
         blob_storage_log,
@@ -722,7 +714,7 @@ void BackupWriterS3::copyFile(const String & destination, const String & source,
 
 void BackupWriterS3::copyDataToFile(const String & path_in_backup, const CreateReadBufferFunction & create_read_buffer, UInt64 start_pos, UInt64 length)
 {
-    copyDataToS3File(create_read_buffer, start_pos, length, client, s3_uri.bucket, fs::path(s3_uri.key) / path_in_backup,
+    copyDataToS3File(create_read_buffer, start_pos, length, client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, path_in_backup),
                      s3_settings.request_settings, blob_storage_log,
                      threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_WRITER));
 }
@@ -747,43 +739,39 @@ UInt64 BackupWriterS3::getFileSize(const String & file_name)
 std::unique_ptr<ReadBuffer> BackupWriterS3::readFile(const String & file_name, size_t expected_file_size)
 {
     return std::make_unique<ReadBufferFromS3>(
-            client, s3_uri.bucket, fs::path(s3_uri.key) / file_name, s3_uri.version_id, s3_settings.request_settings, read_settings,
+            client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, file_name), s3_uri.version_id, s3_settings.request_settings, read_settings,
             false, 0, 0, false, expected_file_size);
 }
 
 std::unique_ptr<WriteBuffer> BackupWriterS3::writeFile(const String & file_name)
 {
-    return std::make_unique<WriteBufferFromS3>(
-        client,
-        s3_uri.bucket,
-        fs::path(s3_uri.key) / file_name,
-        DBMS_DEFAULT_BUFFER_SIZE,
-        s3_settings.request_settings,
-        blob_storage_log,
-        std::nullopt,
-        threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_WRITER),
-        write_settings);
+    return writeFileImpl(file_name, write_settings);
 }
 
 std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileIfNotExists(const String & file_name)
 {
     WriteSettings conditional_write_settings = write_settings;
     conditional_write_settings.object_storage_write_if_none_match = "*";
+    return writeFileImpl(file_name, conditional_write_settings);
+}
+
+std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileImpl(const String & file_name, const WriteSettings & file_write_settings)
+{
     return std::make_unique<WriteBufferFromS3>(
         client,
         s3_uri.bucket,
-        fs::path(s3_uri.key) / file_name,
+        getS3BackupObjectKey(s3_uri, file_name),
         DBMS_DEFAULT_BUFFER_SIZE,
         s3_settings.request_settings,
         blob_storage_log,
         std::nullopt,
         threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_WRITER),
-        conditional_write_settings);
+        file_write_settings);
 }
 
 void BackupWriterS3::removeFile(const String & file_name)
 {
-    deleteFileFromS3(client, s3_uri.bucket, fs::path(s3_uri.key) / file_name, /* if_exists = */ true,
+    deleteFileFromS3(client, s3_uri.bucket, getS3BackupObjectKey(s3_uri, file_name), /* if_exists = */ true,
                      blob_storage_log);
 }
 
@@ -792,7 +780,7 @@ void BackupWriterS3::removeFiles(const Strings & file_names)
     Strings keys;
     keys.reserve(file_names.size());
     for (const String & file_name : file_names)
-        keys.push_back(fs::path(s3_uri.key) / file_name);
+        keys.push_back(getS3BackupObjectKey(s3_uri, file_name));
 
     /// One call of DeleteObjects() cannot remove more than 1000 keys.
     size_t batch_size = 1000;

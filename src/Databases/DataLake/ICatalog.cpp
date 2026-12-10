@@ -2,6 +2,7 @@
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
@@ -9,7 +10,6 @@
 #include <Poco/String.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <iterator>
 #include <set>
 #include <tuple>
@@ -37,10 +37,46 @@ namespace DB::FailPoints
 namespace DataLake
 {
 
+namespace
+{
+
+/// The locations below are URIs, not filesystem paths, so they are joined in string space:
+/// `std::filesystem::path::operator/` appends `\` on Windows, and the narrow `path` constructor
+/// would decode a non-ASCII segment through the active code page on the way in.
+using DB::appendObjectStorageKeySegment;
+
+/// How the `std::filesystem` version spelled "and make sure this ends with a separator": `/ ""`.
+std::string withTrailingSlash(const std::string & location)
+{
+    return appendObjectStorageKeySegment(location, "");
+}
+
+}
+
+std::optional<std::string_view> tryGetLocalDrivePath([[maybe_unused]] std::string_view location)
+{
+#if defined(OS_WINDOWS)
+    static constexpr std::string_view file_scheme = "file:";
+    if (!location.starts_with(file_scheme))
+        return std::nullopt;
+
+    /// `file:` and up to three slashes, then a drive and the root of its path.
+    auto path = location.substr(file_scheme.size());
+    for (size_t i = 0; i < 3 && path.starts_with('/'); ++i)
+        path.remove_prefix(1);
+    if (path.size() >= 3 && isAlphaASCII(path[0]) && path[1] == ':' && path[2] == '/')
+        return path;
+#endif
+    return std::nullopt;
+}
+
 StorageType parseStorageTypeFromLocation(const std::string & location)
 {
     /// Table location in catalog metadata always starts with one of s3://, file://, etc.
     /// So just extract this part of the path and deduce storage type from it.
+    /// Only a Windows drive can be spelled without `://`.
+    if (tryGetLocalDrivePath(location))
+        return StorageType::Local;
 
     auto pos = location.find("://");
     if (pos == std::string::npos)
@@ -142,6 +178,14 @@ void TableMetadata::setLocation(std::string_view location_)
     /// For Azure ABFSS: abfss://<container>@<account>.dfs.core.windows.net/path/to/table/data
     /// We want to split the bucket/container and path.
 
+    /// Every spelling of a Windows drive is split as `file:///C:/path/to/table/data`: no bucket, and path `C:/path/...`.
+    String drive_location;
+    if (auto drive_path = tryGetLocalDrivePath(location_))
+    {
+        drive_location = fmt::format("file:///{}", *drive_path);
+        location_ = drive_location;
+    }
+
     auto pos = location_.find("://");
     if (pos == std::string::npos)
         throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Unexpected location format: {}", location_);
@@ -210,7 +254,7 @@ std::string TableMetadata::getLocation() const
     if (path.empty())
         return location_without_path;
 
-    return (std::filesystem::path(location_without_path) / path).string();
+    return appendObjectStorageKeySegment(location_without_path, path);
 }
 
 std::string TableMetadata::getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style) const
@@ -239,8 +283,8 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
         std::vector<std::string> endpoint_path_segments;
         Poco::URI(location, /* enable_url_encoding */ false).getPathSegments(endpoint_path_segments);
         if (!force_add_bucket && std::ranges::contains(endpoint_path_segments, bucket))
-            return std::filesystem::path(location) / path / "";
-        return std::filesystem::path(location) / bucket / path / "";
+            return withTrailingSlash(appendObjectStorageKeySegment(location, path));
+        return withTrailingSlash(appendObjectStorageKeySegment(appendObjectStorageKeySegment(location, bucket), path));
     }
 
     if (uri_style == DB::S3UriStyle::VIRTUAL_HOSTED)
@@ -255,7 +299,7 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
         std::string vhosted_base = endpoint_uri.toString();
         if (vhosted_base.ends_with('/'))
             vhosted_base.pop_back();
-        return std::filesystem::path(vhosted_base) / path / "";
+        return withTrailingSlash(appendObjectStorageKeySegment(vhosted_base, path));
     }
 
     if (uri_style == DB::S3UriStyle::PATH)
@@ -270,8 +314,8 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
     }
 
     if (!force_add_bucket && location.ends_with(bucket))
-        return std::filesystem::path(location) / path / "";
-    return std::filesystem::path(location) / bucket / path / "";
+        return withTrailingSlash(appendObjectStorageKeySegment(location, path));
+    return withTrailingSlash(appendObjectStorageKeySegment(appendObjectStorageKeySegment(location, bucket), path));
 }
 
 void TableMetadata::setEndpoint(const std::string & endpoint_)
@@ -359,6 +403,16 @@ bool TableMetadata::hasDataLakeSpecificProperties() const
 /// report the table location with one and the metadata location with the other.
 static bool removeStorageScheme(std::string & uri, const std::string & storage_scheme)
 {
+    /// A Windows drive in any of its spellings: what remains must be its path `C:/...`, not `/C:/...`.
+    if (storage_scheme == "file://")
+    {
+        if (auto drive_path = tryGetLocalDrivePath(uri))
+        {
+            uri.erase(0, uri.size() - drive_path->size());
+            return true;
+        }
+    }
+
     if (uri.starts_with(storage_scheme))
     {
         uri.erase(0, storage_scheme.size());

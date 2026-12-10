@@ -6,6 +6,7 @@
 #include <LocalFilesystemRestriction.h>
 #include <Client/Connection.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Session.h>
 #include <base/getFQDNOrHostName.h>
 #include <base/scope_guard.h>
@@ -14,6 +15,7 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/quoteString.h>
 #include <Common/SettingsChanges.h>
 #include <Core/Settings.h>
 #include <Core/Block.h>
@@ -47,6 +49,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int TABLE_ALREADY_EXISTS;
 }
 
 namespace Setting
@@ -299,6 +302,29 @@ std::string_view connectionParameterName(std::string_view key)
 }
 }
 
+void ChdbClient::addTemporaryTable(const String & name, const std::function<StoragePtr(const StorageID &)> & creator)
+{
+    std::lock_guard<std::mutex> lock(client_mutex);
+    if (global_context->findExternalTable(name))
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Temporary table {} already exists", backQuoteIfNeed(name));
+    global_context->addExternalTable(name, std::make_shared<TemporaryTableHolder>(global_context, creator));
+}
+
+std::shared_ptr<TemporaryTableHolder> ChdbClient::takeTemporaryTable(const String & name, const std::function<bool(const IStorage &)> & accept)
+{
+    std::lock_guard<std::mutex> lock(client_mutex);
+    auto holder = global_context->findExternalTable(name);
+    if (!holder || !accept(*holder->getTable()))
+        return nullptr;
+    auto removed = global_context->removeExternalTable(name);
+    /// The last query's context holds a copy of the session's temporary tables. Queries release
+    /// theirs as they finish, but a streaming query keeps its context until the next query, so
+    /// release it here unless a stream still runs.
+    if (connection && !streaming_query_context && !streaming_insert_context)
+        static_cast<LocalConnection *>(connection.get())->resetQueryContext();
+    return removed;
+}
+
 void ChdbClient::setConnectionSetting(const String & key, const String * value)
 {
     auto name = connectionParameterName(key);
@@ -537,8 +563,8 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
 
         if (!parseQueryTextWithOutputFormat(query_str, format_str))
         {
-#if USE_PYTHON
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
             python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
             return std::make_unique<CHDB::MaterializedQueryResult>(getErrorMsg());
@@ -562,8 +588,8 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
                 rows_written,
                 bytes_written);
             takeResultSchema(*res);
-#if USE_PYTHON
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
             python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
             return res;
@@ -579,26 +605,26 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
             rows_written,
             bytes_written);
         takeResultSchema(*res);
-#if USE_PYTHON
         (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return res;
     }
     catch (const Exception & e)
     {
-#if USE_PYTHON
         if (connection)
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return std::make_unique<CHDB::MaterializedQueryResult>(getExceptionMessage(e, print_stack_trace));
     }
     catch (...)
     {
-#if USE_PYTHON
         if (connection)
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return std::make_unique<CHDB::MaterializedQueryResult>(getCurrentExceptionMessage(print_stack_trace));

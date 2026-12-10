@@ -728,11 +728,11 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
 
     if (listen_hosts.empty())
     {
-        auto asio_listener = asio_service->create_rpc_listener(static_cast<ushort>(state_manager->getPort()), logger, enable_ipv6);
+        auto asio_listener = asio_service->create_rpc_listener(static_cast<nuraft::ushort>(state_manager->getPort()), logger, enable_ipv6);
         if (!asio_listener)
         {
             LOG_WARNING(log, "Failed to create listener with IPv6 enabled, falling back to IPv4 only.");
-            asio_listener = asio_service->create_rpc_listener(static_cast<ushort>(state_manager->getPort()), logger, /*_enable_ipv6=*/false);
+            asio_listener = asio_service->create_rpc_listener(static_cast<nuraft::ushort>(state_manager->getPort()), logger, /*_enable_ipv6=*/false);
             if (!asio_listener)
                 throw Exception(ErrorCodes::RAFT_ERROR, "Cannot create interserver listener on port {} after trying both IPv6 and IPv4.", state_manager->getPort());
         }
@@ -742,7 +742,7 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     {
         for (const auto & listen_host : listen_hosts)
         {
-            auto asio_listener = asio_service->create_rpc_listener(listen_host, static_cast<ushort>(state_manager->getPort()), logger);
+            auto asio_listener = asio_service->create_rpc_listener(listen_host, static_cast<nuraft::ushort>(state_manager->getPort()), logger);
             if (asio_listener)
                 asio_listeners.emplace_back(std::move(asio_listener));
         }
@@ -884,8 +884,6 @@ void KeeperServer::shutdownRaftServer()
         raft_instance->create_snapshot(options);
     }
 
-    raft_instance.reset();
-
     for (const auto & asio_listener : asio_listeners)
     {
         if (asio_listener)
@@ -908,6 +906,9 @@ void KeeperServer::shutdownRaftServer()
 
     if (asio_service->get_active_workers() != 0)
         LOG_WARNING(log, "Failed to shutdown RAFT server in {} seconds", timeout);
+
+    /// Raft callbacks run on the asio workers and use the server, so it is released only after the workers are stopped.
+    raft_instance.reset();
 }
 
 

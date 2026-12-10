@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
+#include <Common/timespanFromSeconds.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/ConnectionTimeouts.h>
@@ -284,7 +285,7 @@ static ConnectionTimeouts getTimeoutsFromConfiguration(const PocoAzureHTTPClient
         .withSendTimeout(Poco::Timespan(client_configuration.request_timeout_ms * 1000))
         .withReceiveTimeout(Poco::Timespan(client_configuration.request_timeout_ms * 1000))
         .withTCPKeepAliveTimeout(Poco::Timespan(client_configuration.tcp_keep_alive_interval_ms * 1000))
-        .withHTTPKeepAliveTimeout(Poco::Timespan(client_configuration.http_keep_alive_timeout, 0))
+        .withHTTPKeepAliveTimeout(timespanFromSeconds(client_configuration.http_keep_alive_timeout))
         .withHTTPKeepAliveMaxRequests(client_configuration.http_keep_alive_max_requests);
 }
 
