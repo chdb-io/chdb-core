@@ -24,7 +24,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
-	extern const SettingsUInt64 pandas_analyze_sample;
+	extern const SettingsInt64 pandas_analyze_sample;
 }
 
 }

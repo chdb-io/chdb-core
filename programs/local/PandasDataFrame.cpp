@@ -207,8 +207,9 @@ bool PandasDataFrame::isPandasDataframe(const py::object & object)
     if (!ModuleIsLoaded<PandasCacheItem>())
 		return false;
 
+	/// The handle is null when pandas is in sys.modules but cannot be imported (`sys.modules['pandas'] = None`).
 	auto & importer_cache = PythonImporter::ImportCache();
-	return py::isinstance(object, importer_cache.pandas.DataFrame());
+	return isInstanceOfCached(object, importer_cache.pandas.DataFrame());
 }
 
 bool PandasDataFrame::isPyArrowBacked(const py::handle & /*object*/)
@@ -347,7 +348,7 @@ void PandasDataFrame::fillColumn(
             column.tmp = codes;
             column.tmp.inc_ref();
             column.buf = const_cast<void *>(codes.data());
-            column.stride = static_cast<size_t>(codes.strides(0));
+            column.stride = codes.strides(0);
             column.category_codes_type = py::str(codes.attr("dtype")).cast<std::string>();
             return;
         }
@@ -359,7 +360,7 @@ void PandasDataFrame::fillColumn(
             column.row_count = static_cast<size_t>(cached->size());
             column.data = *cached;
             column.buf = const_cast<void *>(cached->data());
-            column.stride = static_cast<size_t>(cached->strides(0));
+            column.stride = cached->strides(0);
             return;
         }
     }
@@ -380,7 +381,7 @@ void PandasDataFrame::fillColumn(
             column.data = values_array;
             column.buf = const_cast<void *>(values_array.data());
             chassert(py::hasattr(values_array, "strides"));
-            column.stride = values_array.attr("strides").attr("__getitem__")(0).cast<size_t>();
+            column.stride = values_array.attr("strides").attr("__getitem__")(0).cast<ssize_t>();
             return;
         }
     }
@@ -395,7 +396,7 @@ void PandasDataFrame::fillColumn(
     if (py::hasattr(underlying_array, "_mask"))
     {
         py::array mask_array = underlying_array.attr("_mask");
-        column.mask_stride = mask_array.attr("strides").attr("__getitem__")(0).cast<size_t>();
+        column.mask_stride = mask_array.attr("strides").attr("__getitem__")(0).cast<ssize_t>();
         column.registered_array = std::make_unique<DB::RegisteredArray>(mask_array);
     }
 
@@ -427,7 +428,7 @@ void PandasDataFrame::fillColumn(
     chassert(py::hasattr(array, "strides"));
     column.tmp = array;
     column.tmp.inc_ref();
-    column.stride = array.attr("strides").attr("__getitem__")(0).cast<size_t>();
+    column.stride = array.attr("strides").attr("__getitem__")(0).cast<ssize_t>();
     column.data = array;
     column.buf = const_cast<void *>(array.data());
     /// Plain (non-masked) numpy buffers may be mounted zero-copy by the scan.

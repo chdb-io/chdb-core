@@ -195,24 +195,19 @@ const void * tryGetPyArray(
         if (row_count > 0)
         {
             auto elem_type = obj.attr("iloc").attr("__getitem__")(0).attr("__class__").attr("__name__").cast<std::string>();
-            if (elem_type == "str" || elem_type == "unicode")
-            {
-                result = array;
-                return array.data();
-            }
             if (elem_type == "bytes" || elem_type == "object")
             {
                 // chdb todo: better handle for bytes and object type
                 auto str_obj = obj.attr("astype")(py::dtype("str"));
                 array = str_obj.attr("values");
-                result = array;
-                tmp = array;
-                tmp.inc_ref();
-                return array.data();
             }
         }
 
+        // Series.values can be a new array that nothing else holds (a read-only view
+        // under pandas copy-on-write, or a conversion of an extension array).
         result = array;
+        tmp = array;
+        tmp.inc_ref();
         return array.data();
     }
     else if (type_name == "Table")
