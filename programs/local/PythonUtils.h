@@ -38,8 +38,8 @@ struct ColumnWrapper
 {
     void * buf; // we may modify the data when cast it to PyObject **, so we need a non-const pointer
     size_t row_count;
-    size_t stride = 0;
-    size_t mask_stride = 0;
+    ssize_t stride = 0;
+    ssize_t mask_stride = 0;
     py::handle data;
     py::handle tmp; // hold some tmp data like hits['Title'].astype("str")
     DataTypePtr dest_type;
