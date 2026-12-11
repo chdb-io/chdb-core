@@ -1,9 +1,14 @@
 #!python3
 
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 
+import chdb
 from chdb.state.sqlitelike import connect
 
 QUERY_LOG_CONFIG = """<clickhouse>
@@ -58,6 +63,23 @@ def scalar(conn, sql):
     return str(conn.query(sql, "CSV")).strip()
 
 
+def system_database_engine(conn):
+    return str(conn.query("SELECT engine FROM system.databases WHERE name = 'system'", "TSVRaw")).strip()
+
+
+def keeper_available():
+    path = tempfile.mkdtemp(prefix="chdb_keeper_probe_")
+    try:
+        chdb.connect(f"{path}?embedded_keeper=1").close()
+        return True
+    except Exception as exc:
+        if "not available" in str(exc):
+            return False
+        raise
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 class TestSystemLogs(unittest.TestCase):
     """System logs configured through a config file must be created and populated
     on the embedded engine, and the storage path must stay usable for the next
@@ -90,10 +112,12 @@ class TestSystemLogs(unittest.TestCase):
         conn.query("SYSTEM FLUSH LOGS", "CSV")
 
     def finished_query(self, conn, marker, table="query_log"):
+        # An exact match: with the history kept, the lookups of an earlier
+        # engine are in the log too, and they contain the marker.
         return scalar(
             conn,
             f"SELECT query FROM system.{table} "
-            f"WHERE type = 'QueryFinish' AND query LIKE '%{marker}%'",
+            f"WHERE type = 'QueryFinish' AND query = 'SELECT \\'{marker}\\' AS m'",
         )
 
     def test_query_log_records_the_query_that_was_run(self):
@@ -119,12 +143,13 @@ class TestSystemLogs(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_query_log_works_again_for_a_second_engine_on_the_same_path(self):
-        """A MergeTree system log table leaves a data directory behind that its
-        never-persisted metadata cannot reclaim, so without cleanup the next
-        engine on the same path fails to create the table at all."""
+    def test_query_log_history_survives_a_second_engine_on_the_same_path(self):
+        """With system logs enabled on a persistent path the system database is
+        persistent, so the next engine keeps the flushed rows and logs on top of
+        them (chdb-io/chdb-core#365)."""
         first = connect(f"{self.db_path}?config-file={self.config}")
         try:
+            self.assertEqual(system_database_engine(first), "Atomic")
             self.run_marker_query(first, "MARKER_FIRST")
             self.assertEqual(
                 self.finished_query(first, "MARKER_FIRST"),
@@ -135,32 +160,136 @@ class TestSystemLogs(unittest.TestCase):
 
         second = connect(f"{self.db_path}?config-file={self.config}")
         try:
+            self.assertEqual(system_database_engine(second), "Atomic")
             self.run_marker_query(second, "MARKER_SECOND")
+            self.assertEqual(
+                self.finished_query(second, "MARKER_FIRST"),
+                "\"SELECT 'MARKER_FIRST' AS m\"",
+            )
             self.assertEqual(
                 self.finished_query(second, "MARKER_SECOND"),
                 "\"SELECT 'MARKER_SECOND' AS m\"",
             )
-            # The previous engine's rows are gone with its metadata: system log
-            # history does not survive an engine, even on a persistent path.
-            self.assertEqual(
-                scalar(
-                    second,
-                    "SELECT count() FROM system.query_log WHERE query LIKE '%MARKER_FIRST%'",
-                ),
-                "0",
+            self.assertGreater(
+                int(scalar(second, "SELECT count() FROM system.processors_profile_log")),
+                0,
             )
         finally:
             second.close()
 
+    def test_query_log_history_survives_the_process(self):
+        script = textwrap.dedent(
+            """
+            import sys
+            from chdb.state.sqlitelike import connect
+
+            conn = connect(sys.argv[1])
+            conn.query("SELECT 1 SETTINGS log_comment = 'MARKER_PROCESS'", "CSV")
+            conn.query("SYSTEM FLUSH LOGS", "CSV")
+            conn.close()
+            """
+        )
+        subprocess.run(
+            [sys.executable, "-c", script, f"{self.db_path}?config-file={self.config}"],
+            check=True,
+            timeout=120,
+        )
+
+        conn = connect(f"{self.db_path}?config-file={self.config}")
+        try:
+            self.assertEqual(
+                scalar(
+                    conn,
+                    "SELECT count() FROM system.query_log "
+                    "WHERE type = 'QueryFinish' AND log_comment = 'MARKER_PROCESS'",
+                ),
+                "1",
+            )
+        finally:
+            conn.close()
+
+    def test_history_is_readable_without_enabling_system_logs(self):
+        first = connect(f"{self.db_path}?config-file={self.config}")
+        try:
+            self.run_marker_query(first, "MARKER_KEPT")
+        finally:
+            first.close()
+
+        second = connect(self.db_path)
+        try:
+            self.assertEqual(system_database_engine(second), "Atomic")
+            self.assertEqual(
+                self.finished_query(second, "MARKER_KEPT"),
+                "\"SELECT 'MARKER_KEPT' AS m\"",
+            )
+            # Nothing is collected without the config.
+            self.run_marker_query(second, "MARKER_UNLOGGED")
+            self.assertEqual(self.finished_query(second, "MARKER_UNLOGGED"), "")
+        finally:
+            second.close()
+
+    @unittest.skipUnless(keeper_available(), "chDB was built without the embedded Keeper")
+    def test_history_survives_with_the_embedded_keeper(self):
+        dsn = f"{self.db_path}?config-file={self.config}&embedded_keeper=1"
+        first = connect(dsn)
+        try:
+            first.query("CREATE DATABASE app")
+            first.query(
+                "CREATE TABLE app.kv (k String, v String) ENGINE = KeeperMap('/kv') PRIMARY KEY k"
+            )
+            first.query("INSERT INTO app.kv VALUES ('a', 'b')")
+            first.query("CREATE TABLE app.t (a UInt64) ENGINE = MergeTree ORDER BY a")
+            first.query("INSERT INTO app.t SELECT number FROM numbers(10)")
+            self.run_marker_query(first, "MARKER_KEEPER")
+        finally:
+            first.close()
+
+        second = connect(dsn)
+        try:
+            self.assertEqual(
+                self.finished_query(second, "MARKER_KEEPER"),
+                "\"SELECT 'MARKER_KEEPER' AS m\"",
+            )
+            self.assertEqual(scalar(second, "SELECT v FROM app.kv WHERE k = 'a'"), '"b"')
+            self.assertEqual(scalar(second, "SELECT count() FROM app.t"), "10")
+        finally:
+            second.close()
+
+    def test_leftover_of_the_configured_log_is_replaced_by_a_persistent_table(self):
+        """An older version left the data of the configured log in a real
+        directory whose metadata is lost: it goes, as it did before, and the
+        system database becomes persistent."""
+        leftover = self.write_sentinel("data", "system", "query_log")
+
+        conn = connect(f"{self.db_path}?config-file={self.config}")
+        try:
+            self.assertEqual(system_database_engine(conn), "Atomic")
+            self.run_marker_query(conn, "MARKER_UPGRADED")
+        finally:
+            conn.close()
+        self.assertFalse(os.path.exists(leftover))
+
+        conn = connect(f"{self.db_path}?config-file={self.config}")
+        try:
+            self.assertEqual(
+                self.finished_query(conn, "MARKER_UPGRADED"),
+                "\"SELECT 'MARKER_UPGRADED' AS m\"",
+            )
+        finally:
+            conn.close()
+
     def test_cleanup_only_touches_the_configured_log_table(self):
         """The config names my_query_log, so only that directory may be removed;
-        a directory named after the default table must be left alone."""
+        a directory named after the default table must be left alone, and
+        because the system database cannot become persistent with it in place,
+        the system database stays in memory."""
         config = self.write_config("custom.xml", CUSTOM_TABLE_CONFIG)
         configured = self.write_sentinel("data", "system", "my_query_log")
         unconfigured = self.write_sentinel("data", "system", "query_log")
 
         conn = connect(f"{self.db_path}?config-file={config}")
         try:
+            self.assertEqual(system_database_engine(conn), "Memory")
             self.run_marker_query(conn, "MARKER_CUSTOM")
             self.assertEqual(
                 self.finished_query(conn, "MARKER_CUSTOM", table="my_query_log"),
@@ -173,6 +302,19 @@ class TestSystemLogs(unittest.TestCase):
         self.assertTrue(os.path.exists(unconfigured))
         with open(unconfigured) as f:
             self.assertEqual(f.read(), "keep me")
+        self.assertFalse(os.path.exists(os.path.join(self.db_path, "metadata", "system.sql")))
+
+    def test_temporary_engine_keeps_an_in_memory_system_database(self):
+        conn = connect(f":memory:?config-file={self.config}")
+        try:
+            self.run_marker_query(conn, "MARKER_TEMP")
+            self.assertEqual(system_database_engine(conn), "Memory")
+            self.assertEqual(
+                self.finished_query(conn, "MARKER_TEMP"),
+                "\"SELECT 'MARKER_TEMP' AS m\"",
+            )
+        finally:
+            conn.close()
 
     def test_config_file_logger_level_is_honoured(self):
         """<logger><level> from the config file used to be overwritten with
@@ -238,6 +380,7 @@ class TestSystemLogs(unittest.TestCase):
         try:
             self.run_marker_query(conn, "MARKER_NONE")
             self.assertEqual(scalar(conn, "EXISTS TABLE system.query_log"), "0")
+            self.assertEqual(system_database_engine(conn), "Memory")
         finally:
             conn.close()
 
@@ -254,6 +397,7 @@ class TestSystemLogs(unittest.TestCase):
                 # this assertion can actually fail if the discovery armed them.
                 self.run_marker_query(conn, "MARKER_CWD")
                 self.assertEqual(scalar(conn, "EXISTS TABLE system.query_log"), "0")
+                self.assertEqual(system_database_engine(conn), "Memory")
             finally:
                 conn.close()
         finally:

@@ -50,6 +50,7 @@ ISOLATED = [
     "test_embedded_keeper",
     # Starts engines from its own config files.
     "test_execute_as",
+    "test_server_uuid",
     "test_signal_handler_api",
     "test_system_logs",
 ]

@@ -606,6 +606,38 @@ See [docs/EMBEDDED_KEEPER.md](docs/EMBEDDED_KEEPER.md) for the data layout, dura
 </details>
 
 <details>
+<summary><b>System Logs (query_log and others)</b></summary>
+
+System logs are off by default. A config file passed in the connection string enables them; one chDB finds by itself
+(`./config.xml`, `~/.clickhouse-local/config.xml`) does not.
+
+```python
+import chdb
+
+# logs.xml: <clickhouse><query_log><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log></clickhouse>
+conn = chdb.connect("mydata.db?config-file=logs.xml")
+conn.query("SELECT 1 SETTINGS log_comment = 'job-42'")
+conn.query("SYSTEM FLUSH LOGS")
+print(conn.query("SELECT query_duration_ms, read_rows, memory_usage FROM system.query_log "
+                 "WHERE type = 'QueryFinish' AND log_comment = 'job-42'"))
+```
+
+- On a persistent path the `system` database is then kept in the directory, as in the server, so the flushed rows
+  survive closing the connection and restarting the process. Opened later without the config file, the path still
+  has the tables to query, and nothing new is logged. With `:memory:` the logs last as long as the engine.
+- Rows are written in the background every `flush_interval_milliseconds` (7.5 s by default), by `SYSTEM FLUSH LOGS`
+  and when the engine closes. Rows not flushed yet are lost if the process crashes, so this is not an audit log.
+- `query_log` keeps every row unless the log's section sets `<ttl>`, e.g. `<ttl>event_date + INTERVAL 30 DAY</ttl>`.
+  When the table definition changes, through the config file or a chDB upgrade, the old table is kept as
+  `query_log_0` (`_1`, ...) and a new one is created.
+- A path that an older chDB used with system logs has their data without the table definitions. The leftovers of
+  the logs in the config file are removed. If `data/system` holds anything else, such as the data of a log that had
+  another table name, chDB leaves it alone and keeps the `system` database in memory, with a warning in the log.
+  Move it away to have the logs kept.
+
+</details>
+
+<details>
 <summary><b>Running SQL as Another User</b></summary>
 
 Connections run as the `default` user. With `allow_impersonate_user` enabled in the config file, `EXECUTE AS` runs a

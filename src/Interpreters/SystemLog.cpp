@@ -687,10 +687,10 @@ std::vector<ISystemLog *> SystemLogs::getAllLogs() const
 
 void removeOrphanedSystemLogData(ContextPtr context, const Poco::Util::AbstractConfiguration & config)
 {
-    /// Every application except the server gets a `system` database with the Memory database
-    /// engine (see loadMetadataSystem), whose table metadata is never written to disk. The data
-    /// directory of a MergeTree system log table is, so after a restart on the same path there is
-    /// a directory that no table can claim: creating the table fails with
+    /// Unless asked for a persistent one, every application except the server gets a `system` database
+    /// with the Memory database engine (see loadMetadataSystem), whose table metadata is never written
+    /// to disk. The data directory of a MergeTree system log table is, so after a restart on the same
+    /// path there is a directory that no table can claim: creating the table fails with
     /// "Directory for table data ... already exists" (InterpreterCreateQuery), the saving thread
     /// retries in a loop and SYSTEM FLUSH LOGS can block until its timeout. Drop those leftovers.
     ///
@@ -736,17 +736,27 @@ void removeOrphanedSystemLogData(ContextPtr context, const Poco::Util::AbstractC
         }
     };
 
+    for (const auto & table : getConfiguredSystemLogTables(config))
+        remove_if_orphaned(table);
+}
+
+std::vector<String> getConfiguredSystemLogTables(const Poco::Util::AbstractConfiguration & config)
+{
+    std::vector<String> tables;
+
     /// createSystemLog() forces every system log into the `system` database, ignoring a custom
     /// <database>, so only the table name can be redirected.
-#define REMOVE_ORPHANED_SYSTEM_LOG_DATA(log_type, member, descr) \
+#define ADD_CONFIGURED_SYSTEM_LOG_TABLE(log_type, member, descr) \
     if (config.has(#member)) \
-        remove_if_orphaned(config.getString(#member ".table", #member));
+        tables.push_back(config.getString(#member ".table", #member));
 
-    LIST_OF_ALL_SYSTEM_LOGS(REMOVE_ORPHANED_SYSTEM_LOG_DATA)
+    LIST_OF_ALL_SYSTEM_LOGS(ADD_CONFIGURED_SYSTEM_LOG_TABLE)
     #if CLICKHOUSE_CLOUD
-        LIST_OF_CLOUD_SYSTEM_LOGS(REMOVE_ORPHANED_SYSTEM_LOG_DATA)
+        LIST_OF_CLOUD_SYSTEM_LOGS(ADD_CONFIGURED_SYSTEM_LOG_TABLE)
     #endif
-#undef REMOVE_ORPHANED_SYSTEM_LOG_DATA
+#undef ADD_CONFIGURED_SYSTEM_LOG_TABLE
+
+    return tables;
 }
 
 bool hasAnySystemLogConfigured(const Poco::Util::AbstractConfiguration & config)
