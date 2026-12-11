@@ -7,8 +7,7 @@ name: Daily ClickHouse sync
 # build machine: it resolves the conflicts, fixes what the sync broke until the
 # build and the tests pass, and writes down what it did. The result becomes a pull
 # request that a person approves and merges. A separate job opens it, so the
-# build machine, where Claude Code runs shell commands, never holds the token that
-# can push.
+# job where Claude Code runs shell commands never holds the token that can push.
 #
 # While a sync pull request is open the run does nothing, so a review is never
 # overwritten, and no nightly comes out either; the next sync after it merges
@@ -255,17 +254,22 @@ jobs:
   publish:
     needs: sync
     if: needs.sync.outputs.ready == 'true' && !inputs.dry_run
-    # A GitHub-hosted runner. The self-hosted pool carries the ubuntu-latest label
-    # too, and when one of its machines took this job, there was no gh to open the
-    # pull request with, and SYNC_PAT sat on a machine of the pool the sync runs on.
-    runs-on: ubuntu-24.04
+    # The self-hosted pool, as the sync. With ubuntu-latest alone the job went to
+    # whichever runner came first, GitHub-hosted or one of the pool's x64 or arm64
+    # machines, and those have no gh.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
-      # Should the pool ever carry ubuntu-24.04 as well: stop before SYNC_PAT is given out.
-      - name: Check that the runner is GitHub-hosted
-        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - name: Install GitHub CLI
+        run: |
+          command -v gh >/dev/null && exit 0
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          sudo cp gh_*/bin/gh /usr/local/bin/
+          gh --version
 
       # The main commit the sync started from: the patches are diffs against it, and
       # main may have moved during the hours the sync ran. The pull request then

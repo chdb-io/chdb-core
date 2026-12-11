@@ -43,7 +43,7 @@ They stay off until their repository variables are set (below).
    `REGISTER_FUNCTION`, `LocalServer` initialisation `EmbeddedServer` lacks, and
    submodule bumps against their `contrib/*-cmake` file lists. Nothing here stops
    the pull request.
-6. A separate job on a GitHub-hosted runner commits the sync onto the `main` commit
+6. A separate job on the self-hosted pool commits the sync onto the `main` commit
    it started from, in two commits: the upstream diff as applied, conflict markers
    and all, then everything changed on top of it. The sync is never landed in parts:
    a file held back would silently lose that day's upstream change. It pushes
