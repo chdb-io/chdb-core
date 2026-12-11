@@ -1,6 +1,7 @@
 #include <Interpreters/Access/InterpreterExecuteAsQuery.h>
 
 #include <Access/AccessControl.h>
+#include <Access/LocalFilesystemAccess.h>
 #include <Access/User.h>
 #include <Core/Settings.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
@@ -125,6 +126,10 @@ BlockIO InterpreterExecuteAsQuery::execute()
             ErrorCodes::SUPPORT_IS_DISABLED,
             "IMPERSONATE feature is disabled, set access_control_improvements.allow_impersonate_user to 1 to enable");
     }
+
+    /// chdb: a connection that restricts local filesystem access must not leave its restricted user, whatever grants
+    /// that user has been given since.
+    checkLocalFilesystemAccess(getContext(), "EXECUTE AS");
 
     const auto & query = query_ptr->as<const ASTExecuteAsQuery &>();
     String target_user_name = query.target_user->as<const ASTUserNameWithHost &>().toString();
