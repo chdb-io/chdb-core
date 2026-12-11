@@ -29,6 +29,13 @@ namespace
         new_context->makeQueryContext();
         new_context->setCurrentQueryId({});
 
+#if USE_PYTHON
+        /// chdb: the copy starts from the global context, which lacks the Python state that LocalConnection puts on
+        /// the caller's query context. Without the table cache, `Python(df)` in the wrapped statement crashes.
+        new_context->setJSONSupport(context->isJSONSupported());
+        new_context->setPythonTableCache(context->getPythonTableCachePtr());
+#endif
+
         /// The wrapped statement is part of the same query the caller sent, so its query parameters
         /// (`{name:Type}`) travel with it. Without this, any parameterized statement under `EXECUTE AS` -
         /// including one stored in a SQL-defined HTTP handler, where the parameters were validated at

@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 import chdb
+import pandas as pd
 
 USERS_XML = """<clickhouse>
     <profiles>
@@ -43,7 +44,10 @@ USERS_XML = """<clickhouse>
             <networks><ip>::/0</ip></networks>
             <profile>limited</profile>
             <quota>default</quota>
-            <grants><query>GRANT SELECT ON default.t</query></grants>
+            <grants>
+                <query>GRANT SELECT ON default.t</query>
+                <query>GRANT CREATE TEMPORARY TABLE ON *.*</query>
+            </grants>
             <databases><default><t><filter>x = 1</filter></t></default></databases>
         </alice>
         <bob>
@@ -142,6 +146,11 @@ class TestExecuteAs(_EngineWithConfig):
         caller.query("SET max_threads = 16")
         self.assertEqual(scalar(caller, "EXECUTE AS alice SELECT getSetting('max_threads')"), "4")
         self.assertEqual(scalar(caller, "SELECT getSetting('max_threads')"), "16")
+
+    def test_python_table_function(self):
+        df = pd.DataFrame({"a": [1, 2, 3]})  # noqa: F841
+        sql = "EXECUTE AS alice SELECT currentUser(), sum(a) FROM Python(df)"
+        self.assertEqual(scalar(self.conn, sql), '"alice",6')
 
     def test_needs_the_impersonate_grant(self):
         for user in ["bob", "nobody"]:
