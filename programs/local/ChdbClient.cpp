@@ -114,17 +114,46 @@ ChdbClient::ChdbClient(EmbeddedServer & server_ref, int argc, char ** argv)
     initKeystrokeInterceptor();
 }
 
+/// A connection without the `user` and `password` options runs as `default`. With either one it logs in as `user`
+/// (`default` when only `password` is given) and fails if the user does not exist or the password is wrong, instead
+/// of falling back to `default`.
+///
 /// A connection that restricts local filesystem access runs as the restricted user for its whole lifetime: grants are
 /// not settings, so no SET, RESET or SETTINGS clause can lift them, and every query context of the session inherits
 /// them. A restriction that cannot be honored fails the connection instead of leaving it unrestricted.
 void ChdbClient::authenticate(int argc, char ** argv)
 {
     restrict_local_filesystem_access = CHDB::parseRestrictLocalFilesystemAccess(argc, argv);
+
+    std::optional<String> user;
+    std::optional<String> password;
+    for (const auto & [key, value] : EmbeddedServer::parseOptions(argc, argv))
+    {
+        if (key == "user")
+            user = value;
+        else if (key == "password")
+            password = value;
+    }
+    has_credentials = user || password;
+
     if (!restrict_local_filesystem_access)
     {
-        session->authenticate("default", "", Poco::Net::SocketAddress{});
+        /// Logging in as the restricted user would apply the restriction while the connection reports none.
+        if (user == CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "User {} is reserved for connections with {}=1",
+                CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER, CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION);
+        session->authenticate(user.value_or("default"), password.value_or(""), Poco::Net::SocketAddress{});
         return;
     }
+
+    /// The restricted user is made from `default`; another user's grants would not be restricted.
+    if (has_credentials)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot combine {} with the user and password options: a restricted connection always runs as user {}",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION, CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER);
 
     const auto restricted_user_id = CHDB::getRestrictedLocalFilesystemUserID();
     if (!restricted_user_id)
@@ -164,8 +193,12 @@ void ChdbClient::applyCmdSettings(int argc, char ** argv)
         return;
 
     auto changes = EmbeddedServer::parseQuerySettingChanges(argc, argv);
-    if (!changes.empty())
-        global_context->applySettingsChanges(changes);
+    if (changes.empty())
+        return;
+    /// A user logged in with credentials keeps its settings constraints, as for SET.
+    if (has_credentials)
+        global_context->checkSettingsConstraints(changes, SettingSource::QUERY);
+    global_context->applySettingsChanges(changes);
 }
 
 ChdbClient::~ChdbClient()

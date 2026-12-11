@@ -640,8 +640,10 @@ print(conn.query("SELECT query_duration_ms, read_rows, memory_usage FROM system.
 <details>
 <summary><b>Running SQL as Another User</b></summary>
 
-Connections run as the `default` user. With `allow_impersonate_user` enabled in the config file, `EXECUTE AS` runs a
-statement under the grants, row policies and settings constraints of a user from the users file. It is off by default.
+Connections run as the `default` user, or log in as a user from the users file with the `user` and `password` options
+(an unknown user or a wrong password fails the connection). With `allow_impersonate_user` enabled in the config file,
+`EXECUTE AS` runs a statement under the grants, row policies and settings constraints of another user. It is off by
+default.
 
 ```python
 import chdb
@@ -650,7 +652,8 @@ conn = chdb.connect("mydata.db?config-file=/etc/myapp/config.xml")
 conn.query("EXECUTE AS analyst SELECT count() FROM events")
 ```
 
-See [docs/EXECUTE_AS.md](docs/EXECUTE_AS.md) for the config, the grants it needs and its limits.
+See [docs/EXECUTE_AS.md](docs/EXECUTE_AS.md) for the config, the grants it needs, how to check that it is on and its
+limits.
 
 </details>
 
