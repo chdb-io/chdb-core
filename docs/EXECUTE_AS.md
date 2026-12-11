@@ -82,6 +82,8 @@ From C, pass `--config-file=/etc/myapp/config.xml` to `chdb_connect`.
   Streaming queries (`send_query`) accept only `SELECT`, and streaming inserts (`send_insert`) only `INSERT`, so both
   reject `EXECUTE AS`. Inline insert data (`EXECUTE AS u INSERT INTO t VALUES ...` or `... FORMAT CSV <data>`) is a
   `SYNTAX_ERROR`; use `INSERT INTO t SELECT ...`.
+- The statement form runs outside the connection's session, so the connection's temporary tables, tables registered
+  with `chdb_register_table` included, are not visible in it. The session form keeps them.
 - `Python(df)` reads a Python object through a temporary table, so the user needs `CREATE TEMPORARY TABLE` for it.
 - Tables in the `system` database need no `SELECT` grant: the embedded engine does not read
   `access_control_improvements.select_from_system_db_requires_grant`. Tables such as `system.users` still need their

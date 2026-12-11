@@ -231,10 +231,20 @@ class TestExecuteAs(_EngineWithTables):
                     pass
                 self.assertEqual(scalar(self.conn, WHO), before)
 
+    def test_statement_form_does_not_see_temporary_tables(self):
+        conn = self.connect()
+        conn.query("CREATE TEMPORARY TABLE tmp (x UInt8)")
+        # The statement runs outside the connection's session, where its temporary tables live.
+        with self.assertRaises(Exception):
+            conn.query("EXECUTE AS alice SELECT count() FROM tmp")
+        self.assertEqual(scalar(conn, "SELECT currentUser(), count() FROM tmp"), '"default",0')
+
     def test_session_form_switches_only_its_connection(self):
         other = self.connect()
+        other.query("CREATE TEMPORARY TABLE tmp (x UInt8)")
         other.query("EXECUTE AS alice")
         self.assertEqual(scalar(other, "SELECT currentUser(), count() FROM t"), '"alice",1')
+        self.assertEqual(scalar(other, "SELECT count() FROM tmp"), "0")
         self.assertEqual(scalar(other, "SELECT currentUser(), getSetting('max_threads')"), '"alice",2')
         # Her settings profile and constraints stay with the connection, and a SETTINGS clause still lasts one query.
         self.assertEqual(scalar(other, "SELECT getSetting('max_threads') SETTINGS max_threads = 3"), "3")
