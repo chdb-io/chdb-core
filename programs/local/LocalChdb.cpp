@@ -453,9 +453,10 @@ connection_wrapper::build_clickhouse_args(const std::string & path, const std::m
             // Handle special parameters "--"
             argv.push_back("--");
         }
-        else if (value.empty())
+        else if (value.empty() && key != "user" && key != "password")
         {
             // Handle parameters without values (like ?withoutarg)
+            // A bare --password would read as "1", not as an empty password.
             argv.push_back("--" + key);
         }
         else

@@ -179,6 +179,8 @@ private:
     mutable std::mutex client_mutex;
     /// The restrict_local_filesystem_access connection option, fixed for the connection's lifetime.
     bool restrict_local_filesystem_access = false;
+    /// Whether the connection logged in with the user or password option.
+    bool has_credentials = false;
 };
 
 } // namespace DB

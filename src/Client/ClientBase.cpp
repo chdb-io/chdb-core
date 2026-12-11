@@ -3819,6 +3819,9 @@ void ClientBase::processParsedSingleQuery(
     {
         /// Temporarily apply query settings to context.
         Settings old_settings = client_context->getSettingsRef();
+        /// chdb: the embedded client's context is the session context, which `EXECUTE AS <user>` switches to
+        /// another user along with that user's settings profile. Restoring the caller's settings would drop the profile.
+        const auto old_user_id = client_context->getUserID();
         /// The timeouts are overridden by the query settings below, restore them together with the settings.
         const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
         SCOPE_EXIT_SAFE({
@@ -3838,7 +3841,8 @@ void ClientBase::processParsedSingleQuery(
                     have_error = true;
                 }
             }
-            client_context->setSettings(old_settings);
+            if (client_context->getUserID() == old_user_id)
+                client_context->setSettings(old_settings);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*
