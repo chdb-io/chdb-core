@@ -257,6 +257,12 @@ class TestExecuteAs(_EngineWithTables):
         self.assertEqual(scalar(self.conn, "SELECT currentUser(), count() FROM t"), '"default",2')
         self.assertEqual(scalar(self.connect(), "SELECT currentUser()"), '"default"')
 
+    def test_session_form_clamps_the_caller_settings(self):
+        other = self.connect()
+        other.query("SET max_threads = 8")
+        other.query("EXECUTE AS alice")
+        self.assertEqual(scalar(other, "SELECT currentUser(), getSetting('max_threads')"), '"alice",4')
+
     def test_restricted_connection_cannot_impersonate(self):
         restricted = self.connect("&restrict_local_filesystem_access=1")
         # Also when another connection grants the restricted user IMPERSONATE.
