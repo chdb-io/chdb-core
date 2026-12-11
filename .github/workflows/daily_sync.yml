@@ -255,11 +255,18 @@ jobs:
   publish:
     needs: sync
     if: needs.sync.outputs.ready == 'true' && !inputs.dry_run
-    runs-on: ubuntu-latest
+    # A GitHub-hosted runner. The self-hosted pool carries the ubuntu-latest label
+    # too, and when one of its machines took this job, there was no gh to open the
+    # pull request with, and SYNC_PAT sat on a machine of the pool the sync runs on.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
+      # Should the pool ever carry ubuntu-24.04 as well: stop before SYNC_PAT is given out.
+      - name: Check that the runner is GitHub-hosted
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+
       # The main commit the sync started from: the patches are diffs against it, and
       # main may have moved during the hours the sync ran. The pull request then
       # merges like any other.
