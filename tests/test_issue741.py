@@ -45,7 +45,8 @@ class TestIssue741(unittest.TestCase):
             "s": np.array(["a", "b", "c", "d", "e"], dtype=object),
             "ts": np.arange(5).astype("datetime64[s]").astype("datetime64[ns]"),
         }
-        df = pd.DataFrame({name: arr[::-1] for name, arr in columns.items()}, copy=False)
+        # The explicit dtype keeps pandas 3 from reading the object column as str.
+        df = pd.DataFrame({name: pd.Series(arr[::-1], dtype=arr.dtype, copy=False) for name, arr in columns.items()}, copy=False)
         for name in columns:
             self.assertLess(df[name].to_numpy().strides[0], 0, name)
         ret = chdb.query("SELECT * FROM Python(df)", "DataFrame")
@@ -72,7 +73,7 @@ class TestIssue741(unittest.TestCase):
             "c": pd.Categorical(["x", "y", "x", "z"]),
         })[::-1]
         self.assertLess(df["n"].array._data.strides[0], 0)
-        self.assertLess(df["c"].cat.codes.to_numpy().strides[0], 0)
+        # The codes are read through .cat.codes, which pandas 3 copies; pandas 2 keeps them reversed.
         ret = chdb.query("SELECT n, n IS NULL AS null, c FROM Python(df)", "DataFrame")
         self.assertEqual(ret["n"].fillna(-1).tolist(), [4, 3, -1, 1])
         self.assertEqual(ret["null"].tolist(), [False, False, True, False])
@@ -88,12 +89,19 @@ class TestIssue741(unittest.TestCase):
         self.assertEqual(ret["f"].tolist(), [3.0, 2.0, 1.0, 0.0])
 
     def test_pyreader_strided_arrays(self):
-        data = {"rev": np.arange(6)[::-1], "step": np.arange(12)[::2], "f": np.arange(6, dtype=np.float64)[::-1]}
-        reader = _Reader(data, [("rev", "int64"), ("step", "int64"), ("f", "float64")])
-        ret = chdb.query("SELECT rev, step, f FROM Python(reader)", "DataFrame")
+        # On pandas 3, Series.values of "ser" is a new read-only view on every call.
+        data = {
+            "rev": np.arange(6)[::-1],
+            "step": np.arange(12)[::2],
+            "f": np.arange(6, dtype=np.float64)[::-1],
+            "ser": pd.Series(np.arange(6)[::-1], copy=False),
+        }
+        reader = _Reader(data, [("rev", "int64"), ("step", "int64"), ("f", "float64"), ("ser", "int64")])
+        ret = chdb.query("SELECT rev, step, f, ser FROM Python(reader)", "DataFrame")
         self.assertEqual(ret["rev"].tolist(), [5, 4, 3, 2, 1, 0])
         self.assertEqual(ret["step"].tolist(), [0, 2, 4, 6, 8, 10])
         self.assertEqual(ret["f"].tolist(), [5.0, 4.0, 3.0, 2.0, 1.0, 0.0])
+        self.assertEqual(ret["ser"].tolist(), [5, 4, 3, 2, 1, 0])
 
     def test_pyreader_none_in_non_nullable_column(self):
         for values, type_name in (
