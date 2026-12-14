@@ -48,19 +48,36 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       startsWith(github.event.workflow_run.head_branch, 'v')
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     env:
       GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.TAG_NAME || github.event.workflow_run.head_branch }}
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       - uses: actions/checkout@v4
 
       - name: Is there a release for this tag?
         id: release
         run: |
-          if gh release view "${TAG}" --json tagName > /dev/null 2>&1; then
+          if out=$(gh release view "${TAG}" --json tagName 2>&1); then
             echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [[ "${out}" != *"release not found"* ]]; then
+            # A failing gh is not a missing release: it used to end this run green
+            # with no checksums.
+            echo "Error: cannot look up the release ${TAG}: ${out}" >&2
+            exit 1
           else
             # Asking for a tag by hand and getting nothing is a mistake worth reporting.
             # Arriving here from a branch build is not.
