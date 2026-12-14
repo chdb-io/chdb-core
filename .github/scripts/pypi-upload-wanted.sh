@@ -6,7 +6,9 @@
 #
 # Exit 0 to upload, 1 to skip, and say which and why either way -- the reason a
 # release is not on PyPI has to be readable in the log of the job that decided
-# it, months later, without anyone reconstructing what the settings were.
+# it, months later, without anyone reconstructing what the settings were. Exit 3
+# when it cannot tell, because the release notes cannot be read: the caller then
+# uploads nothing and fails its step, so the skip does not pass for a decision.
 #
 # Four rules, in this order:
 #
@@ -103,7 +105,7 @@ if [ "$notes_read" != true ]; then
 	echo "could not read the release notes for $TAG; PyPI upload skipped" >&2
 	echo "  $notes" >&2
 	echo "  re-run this build once the release exists, or upload by hand" >&2
-	exit 1
+	exit 3
 fi
 
 if [[ $notes == *"$MARKER"* ]]; then

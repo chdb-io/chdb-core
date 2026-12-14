@@ -62,6 +62,7 @@ check() {
 	case $rc in
 	0) got=upload ;;
 	1) got=skip ;;
+	3) got=fail ;;
 	*) got="exit $rc, which is not a decision" ;;
 	esac
 	if [ "$got" = "$want" ]; then
@@ -96,12 +97,12 @@ check upload v26.7.99 "notes"
 check skip   v26.7.100 "notes"
 check skip   v26.100.3 "notes"
 
-echo "an unreadable release does not publish"
-check skip v26.7.3 "" fails
+echo "an unreadable release does not publish, and says it could not decide"
+check fail v26.7.3 "" fails
 
 echo "a failed lookup is tried three times"
 check upload v26.7.3 "notes" 2
-check skip   v26.7.3 "notes" 3
+check fail   v26.7.3 "notes" 3
 
 echo "no tag is a usage error, not a decision"
 "$SCRIPT" >/dev/null 2>&1

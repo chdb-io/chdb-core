@@ -402,7 +402,11 @@ jobs:
       # way it went. The GitHub release above is not gated by any of it.
       - name: Upload pypi
         run: |
-          .github/scripts/pypi-upload-wanted.sh "$GITHUB_REF_NAME" || exit 0
+          # 0 uploads and 1 skips PyPI on purpose. 3 means the release notes could not be
+          # read: this step then fails and uploads nothing.
+          rc=0
+          .github/scripts/pypi-upload-wanted.sh "$GITHUB_REF_NAME" || rc=$?
+          if [ "$rc" = 1 ]; then exit 0; elif [ "$rc" != 0 ]; then exit "$rc"; fi
           python -m pip install --quiet twine
           python -m twine upload dist/chdb_core-*.whl
         env:
