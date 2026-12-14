@@ -10,6 +10,11 @@
 #include <mach/mach_time.h>
 #endif
 
+#if defined(OS_WINDOWS)
+#include <algorithm>
+#include <windows.h>
+#endif
+
 #if USE_SILK
 #include <silk/fibers/fiber.h>
 #endif
@@ -43,6 +48,18 @@ void sleepForNanoseconds(uint64_t nanoseconds)
     uint64_t now = mach_absolute_time();
 
     while (mach_wait_until(now + time_to_wait) != KERN_SUCCESS);
+#elif defined(OS_WINDOWS)
+    /// chdb_spec: winpthreads' clock_nanosleep takes only CLOCK_REALTIME and fails at once with EINVAL for
+    /// CLOCK_MONOTONIC, which the loop below takes as done, so nothing slept: sleep() returned at once, and
+    /// every loop that waits between polls or retries spun a core. Its nanosleep drops what is under a
+    /// millisecond. Sleep for the time rounded up to whole milliseconds; nothing interrupts Sleep.
+    uint64_t milliseconds = nanoseconds / 1'000'000 + (nanoseconds % 1'000'000 != 0);
+    while (milliseconds > 0)
+    {
+        const DWORD chunk = static_cast<DWORD>(std::min<uint64_t>(milliseconds, INFINITE - 1));
+        ::Sleep(chunk);
+        milliseconds -= chunk;
+    }
 #elif defined(THREAD_SANITIZER)
     /// TSan intercepts nanosleep but NOT clock_nanosleep. When a function is intercepted,
     /// TSan sets in_blocking_func which causes profiling signals (SI_TIMER) to be delivered

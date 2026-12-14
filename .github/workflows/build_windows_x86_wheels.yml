@@ -292,6 +292,22 @@ jobs:
           export PATH="$py_dir:$py_dir/Scripts:$PATH"
           python -m pip install 'pyiceberg[sql-sqlite]'
           python tests/integration/native_iceberg_catalog_smoke.py
+      # A persistent session with the embedded Keeper on a network drive: a local SMB share mapped
+      # as X:. In one step, because a mapped drive belongs to the logon session that maps it.
+      - name: Test a network drive on Python 3.12
+        shell: pwsh
+        env:
+          PY: ${{ steps.py312.outputs.python-path }}
+        run: |
+          $share = "$env:RUNNER_TEMP\chdb-share"
+          New-Item -ItemType Directory -Force -Path $share | Out-Null
+          New-SmbShare -Name chdbshare -Path $share -FullAccess 'Everyone' | Out-Null
+          & icacls $share /grant 'Everyone:(OI)(CI)F' /Q | Out-Null
+          & net use X: \\localhost\chdbshare /persistent:no
+          if ($LASTEXITCODE -ne 0) { throw "net use failed with $LASTEXITCODE" }
+          $env:CHDB_NETWORK_DRIVE_ROOT = 'X:\'
+          & $env:PY tests/test_network_drive.py -v
+          if ($LASTEXITCODE -ne 0) { throw "test_network_drive failed with $LASTEXITCODE" }
       - name: Run the notebook test on Python 3.9
         if: env.NIGHTLY != 'true'
         shell: bash
