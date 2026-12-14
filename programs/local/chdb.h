@@ -399,6 +399,15 @@ CHDB_EXPORT void chdb_streaming_cancel_query(struct chdb_conn * conn, chdb_strea
  * return NULL. An invalid value, or an engine that cannot set up the
  * restriction, fails the connection.
  *
+ * --user=<name> and --password=<password> log the connection in as that user
+ * of the users file (default when only --password is given). An unknown user
+ * or a wrong password fails the connection rather than falling back to
+ * default, and query-level settings among the arguments must satisfy the
+ * user's settings constraints. Without either argument the connection runs as
+ * default. Neither can be combined with --restrict_local_filesystem_access.
+ * Versions without these arguments ignore them; SELECT currentUser() returns
+ * the connection's user.
+ *
  * @param argc Number of command-line arguments
  * @param argv Command-line arguments array (--path=<db_path> to specify database location)
  * @return Pointer to connection pointer, or NULL on failure

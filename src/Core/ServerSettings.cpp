@@ -4058,6 +4058,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 
             {"allow_feature_tier",
                 {std::to_string(context->getAccessControl().getAllowTierSettings()), ChangeableWithoutRestart::Yes}},
+            /// chdb: the flag EXECUTE AS checks, which `access_control_improvements.allow_impersonate_user` sets too.
+            /// The embedded engine reads it only when it starts.
+            {"allow_impersonate_user",
+                {std::to_string(context->getAccessControl().isImpersonateUserAllowed()), ChangeableWithoutRestart::No}},
             {"s3queue_disable_streaming",
              {std::to_string(context->getServerSettingsCopy().get("s3queue_disable_streaming").safeGet<bool>()), ChangeableWithoutRestart::Yes}},
             {"message_queue_disable_insertion", {std::to_string(context->getMessageQueueDisableInsertion()), ChangeableWithoutRestart::No}},

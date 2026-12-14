@@ -1039,6 +1039,7 @@ public:
     bool isJSONSupported() const { return is_json_supported; }
     void setJSONSupport(bool support) { is_json_supported = support; }
     CHDB::PythonTableCache * getPythonTableCache() const { return py_table_cache.get(); }
+    const std::shared_ptr<CHDB::PythonTableCache> & getPythonTableCachePtr() const { return py_table_cache; }
     void setPythonTableCache(const std::shared_ptr<CHDB::PythonTableCache> & cache) { this->py_table_cache = cache; }
 #endif
 
