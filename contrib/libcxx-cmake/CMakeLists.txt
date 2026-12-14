@@ -89,6 +89,34 @@ if (OS_WINDOWS)
     )
     # Like `text_encoding.cpp` above: it tests a `std::from_chars_result` as a `bool`, which is C++26.
     set_source_files_properties("${LIBCXX_SOURCE_DIR}/src/support/win32/locale_win32.cpp" PROPERTIES COMPILE_OPTIONS "-std=c++26")
+
+    # chdb_spec: `std::filesystem::path` converts between `std::string` and the wide native form through
+    # the ANSI code page (`AreFileApisANSI() ? CP_ACP : CP_OEMCP`), while every narrow path in ClickHouse
+    # is UTF-8, as `pathFromString` and `pathToString` assume. A non-ASCII path then named another file,
+    # and under the double-byte code pages of Chinese, Japanese and Korean Windows many did not convert at
+    # all, so `import chdb` failed when %TEMP% held such a name. Build a copy of path.cpp that converts
+    # through UTF-8 both ways. The checks fail the configure when an upstream change moves the code.
+    file(READ "${LIBCXX_SOURCE_DIR}/src/filesystem/path.cpp" chdb_path_cpp)
+    set(chdb_code_page_expr "AreFileApisANSI\\(\\) \\? CP_ACP : CP_OEMCP")
+    set(chdb_wide_to_char "WideCharToMultiByte(codepage, 0, str.data(), str.size(), out, outlen, nullptr, &used_default)")
+    string(REGEX MATCHALL "${chdb_code_page_expr}" chdb_code_page_uses "${chdb_path_cpp}")
+    list(LENGTH chdb_code_page_uses chdb_code_page_count)
+    string(FIND "${chdb_path_cpp}" "${chdb_wide_to_char}" chdb_wide_to_char_at)
+    if (NOT chdb_code_page_count EQUAL 2 OR chdb_wide_to_char_at EQUAL -1)
+        message(FATAL_ERROR "libc++'s src/filesystem/path.cpp changed: update its UTF-8 copy in ${CMAKE_CURRENT_LIST_FILE}")
+    endif ()
+    string(REGEX REPLACE "${chdb_code_page_expr}" "CP_UTF8" chdb_path_cpp "${chdb_path_cpp}")
+    # CP_UTF8 takes no default character to report; WC_ERR_INVALID_CHARS rejects a lone surrogate instead.
+    string(REPLACE "${chdb_wide_to_char}"
+        "WideCharToMultiByte(codepage, WC_ERR_INVALID_CHARS, str.data(), str.size(), out, outlen, nullptr, nullptr)"
+        chdb_path_cpp "${chdb_path_cpp}")
+    set(chdb_path_utf8 "${CMAKE_CURRENT_BINARY_DIR}/path_utf8.cpp")
+    # Through a temporary, so that an unchanged copy keeps its timestamp and is not rebuilt.
+    file(WRITE "${chdb_path_utf8}.tmp" "${chdb_path_cpp}")
+    configure_file("${chdb_path_utf8}.tmp" "${chdb_path_utf8}" COPYONLY)
+    list(TRANSFORM SRCS REPLACE "^${LIBCXX_SOURCE_DIR}/src/filesystem/path\\.cpp$" "${chdb_path_utf8}")
+    # Its own headers (error.h, path_parser.h) sit next to the original.
+    set_source_files_properties("${chdb_path_utf8}" PROPERTIES INCLUDE_DIRECTORIES "${LIBCXX_SOURCE_DIR}/src/filesystem")
 endif ()
 
 add_library(cxx ${SRCS})

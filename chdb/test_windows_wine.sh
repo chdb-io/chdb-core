@@ -62,7 +62,23 @@ wine "${PY}" -m pip install --quiet --disable-pip-version-check --no-warn-script
 
 # Outside the source tree, so that the installed package is the one imported.
 work=$(mktemp -d)
-cp "${DIR}/build/windows_smoke.py" "${work}/"
+cp "${DIR}/build/windows_smoke.py" "${DIR}/../tests/test_nonascii_paths.py" "${work}/"
 cd "${work}"
 timeout 600 wine "${PY}" windows_smoke.py
-rm -rf "${work}"
+
+# Non-ASCII paths under the double-byte ANSI code pages of Chinese, Japanese and Korean Windows, which
+# a Windows runner cannot switch to without a reboot. Wine takes the code page from the locale, built
+# here without root; a host without the locale sources skips it.
+locales=$(mktemp -d)
+for locale in zh_CN ja_JP ko_KR zh_TW; do
+    if ! localedef --no-archive -i "${locale}" -f UTF-8 "${locales}/${locale}.UTF-8" > /dev/null 2>&1; then
+        echo "skipping ${locale}: cannot build the locale"
+        continue
+    fi
+    echo "Non-ASCII paths under ${locale}"
+    # A running wineserver keeps the code page it started with.
+    wineserver -k > /dev/null 2>&1 || true
+    LOCPATH="${locales}" LANG="${locale}.UTF-8" LC_ALL="${locale}.UTF-8" PYTHONIOENCODING=utf-8 \
+        timeout 600 wine "${PY}" -m unittest -v test_nonascii_paths
+done
+rm -rf "${locales}" "${work}"
