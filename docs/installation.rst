@@ -6,7 +6,7 @@ chdb-core is the in-process ClickHouse engine and Python SQL API for chDB.
 Requirements
 ------------
 
-- **Python**: 3.9 or higher (on Windows: CPython 3.9 to 3.14, not free-threaded builds)
+- **Python**: 3.9 or higher (on Windows: CPython 3.9 to 3.15, not free-threaded builds)
 - **Architecture**: 64-bit systems only
 - **Platforms**: macOS and Linux (x86_64 and ARM64), Windows (x86_64)
 
@@ -48,14 +48,14 @@ Windows
 -------
 
 chdb-core has a Windows x86_64 wheel, ``chdb_core-<version>-cp39-abi3-win_amd64.whl``: one
-wheel for CPython 3.9 to 3.14.
+wheel for CPython 3.9 to 3.15.
 
 **Requirements**
 
 - Windows 10 version 1607 or later, or Windows Server 2016 or later.
 - An x86_64 CPU with AVX2 (x86-64-v3, the same baseline as the Linux x86_64 wheels). On a CPU
   without AVX2 the Python process dies with an illegal instruction, without an error message.
-- 64-bit CPython 3.9 to 3.14. Free-threaded builds (3.13t, 3.14t) are not supported.
+- 64-bit CPython 3.9 to 3.15. Free-threaded builds (3.13t and later) are not supported.
 - Windows on ARM64 is not supported.
 - No Microsoft Visual C++ runtime is needed: the module uses the Universal C Runtime that is
   part of Windows 10 and later.

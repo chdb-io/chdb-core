@@ -183,6 +183,11 @@ jobs:
         with:
           python-version: '3.14'
           update-environment: false
+      - uses: actions/setup-python@v7
+        id: py315
+        with:
+          python-version: '3.15'
+          update-environment: false
       - uses: actions/download-artifact@v8
         with:
           name: chdb-windows-x86_64-wheel
@@ -196,6 +201,7 @@ jobs:
           PY_3_12: ${{ steps.py312.outputs.python-path }}
           PY_3_13: ${{ steps.py313.outputs.python-path }}
           PY_3_14: ${{ steps.py314.outputs.python-path }}
+          PY_3_15: ${{ steps.py315.outputs.python-path }}
         run: |
           # The installed package, not the checkout's chdb/ (which has no module).
           mv chdb chdb.src
@@ -235,16 +241,18 @@ jobs:
           fi
           base_path=$PATH
 
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
             py_var="PY_${version//./_}"
             py_dir=$(dirname "$(cygpath -u "${!py_var}")")
             export PATH="$py_dir:$py_dir/Scripts:$base_path"
             python -m pip install --upgrade pip
 
             # The same Python and pandas lines as the Linux workflow: pandas 3 needs Python 3.11 or later,
-            # and 3.11 to 3.14 also run against pandas 2.
+            # pandas 2 has no Python 3.15 wheels, and 3.11 to 3.14 also run against pandas 2.
             if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$version" == "3.15" ]]; then
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             elif [[ "$NIGHTLY" == "true" && "$version" != "3.14" ]]; then
               # The nightly, as on Linux: one pandas line per Python, both on 3.14.
               PANDAS_CONSTRAINTS=("pandas>=3.0")
@@ -253,11 +261,13 @@ jobs:
             fi
             # As in the Linux workflow, Python 3.9 tests against polars 1.10.0.
             if [ "$version" = 3.9 ]; then polars='polars==1.10.0'; else polars='polars'; fi
+            # 1.8.0 is the last adbc-driver-manager with Python 3.9 wheels, 1.13.0 the first with Python 3.15 ones.
+            if [ "$version" = 3.15 ]; then adbc='adbc-driver-manager==1.13.0'; else adbc='adbc-driver-manager==1.8.0'; fi
             for PANDAS_CONSTRAINT in "${PANDAS_CONSTRAINTS[@]}"; do
               echo "=============================================="
               echo "Testing chdb on Python $version with $PANDAS_CONSTRAINT"
               echo "=============================================="
-              python -m pip install dist/*-win_amd64.whl "$PANDAS_CONSTRAINT" adbc-driver-manager==1.8.0 psutil deltalake "$polars"
+              python -m pip install dist/*-win_amd64.whl "$PANDAS_CONSTRAINT" "$adbc" psutil deltalake "$polars"
               echo "Installed pandas version:"
               python -c "import pandas; print(pandas.__version__)"
               (cd "$smoke" && python windows_smoke.py)
