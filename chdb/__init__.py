@@ -23,26 +23,69 @@ _process_result_format_funs = {
 g_udf_path = ""
 
 __version__ = "26.11.1"
+
+
+# The stable-ABI module loads a helper library built for each Python X.Y,
+# named <prefix>X.Y<suffix> and found next to the module.
+if sys.platform == "win32":
+    _HELPER_PREFIX, _HELPER_SUFFIX = "pybind11nonlimitedapi_chdb_", ".dll"
+elif sys.platform == "darwin":
+    _HELPER_PREFIX, _HELPER_SUFFIX = "libpybind11nonlimitedapi_chdb_", ".dylib"
+else:
+    _HELPER_PREFIX, _HELPER_SUFFIX = "libpybind11nonlimitedapi_chdb_", ".so"
+
+
+def _unsupported_python_error(package_dir):
+    """ImportError for a Python this build of the module has no helper library for, or None.
+
+    The module's loader ends the process when the helper library is missing, as
+    on a Python released after the wheel was built."""
+    version = "%d.%d" % sys.version_info[:2]
+    helper = _HELPER_PREFIX + version + _HELPER_SUFFIX
+    if os.path.exists(os.path.join(package_dir, helper)):
+        return None
+    supported = sorted(
+        (name[len(_HELPER_PREFIX):-len(_HELPER_SUFFIX)] for name in os.listdir(package_dir)
+         if name.startswith(_HELPER_PREFIX) and name.endswith(_HELPER_SUFFIX)),
+        key=lambda v: tuple(int(part) for part in v.split(".") if part.isdigit()),
+    )
+    if supported:
+        supported_text = "It supports Python %s." % ", ".join(supported)
+    else:
+        supported_text = "It has no helper library for any Python version."
+    return ImportError(
+        "chdb %s does not support Python %s: %s is not in %s. %s"
+        % (__version__, version, helper, package_dir, supported_text))
+
+
 if sys.version_info[:2] >= (3, 7):
+    import importlib.machinery
+
     current_path = os.path.dirname(os.path.abspath(__file__))
+    # The file the import below loads: free-threading builds are not named
+    # _chdb.abi3.so.
+    _ext_path = None
+    for _suffix in importlib.machinery.EXTENSION_SUFFIXES:
+        _candidate = os.path.join(current_path, "_chdb" + _suffix)
+        if os.path.exists(_candidate):
+            _ext_path = _candidate
+            break
+    # The stable-ABI module is _chdb.abi3.so, or _chdb.pyd on Windows.
+    if _ext_path is not None and os.path.basename(_ext_path) in ("_chdb.abi3.so", "_chdb.pyd"):
+        _error = _unsupported_python_error(current_path)
+        if _error is not None:
+            raise _error
     # Pre-load the _chdb extension with RTLD_DEEPBIND so that its DT_NEEDED
     # dependency (pybind11 stubs) resolves weak operator new/delete from
     # _chdb's jemalloc rather than from a global libstdc++ (e.g. ray, torch),
     # and _chdb's own operator new/delete win over a preloaded allocator's.
-    # Pick the file the import below loads: free-threading builds are not
-    # named _chdb.abi3.so.
-    if sys.platform == "linux":
+    if sys.platform == "linux" and _ext_path is not None:
         import ctypes
-        import importlib.machinery
         _RTLD_DEEPBIND = 0x00008
-        for _suffix in importlib.machinery.EXTENSION_SUFFIXES:
-            _ext_path = os.path.join(current_path, "_chdb" + _suffix)
-            if os.path.exists(_ext_path):
-                try:
-                    ctypes.CDLL(_ext_path, mode=sys.getdlopenflags() | _RTLD_DEEPBIND)
-                except OSError:
-                    pass
-                break
+        try:
+            ctypes.CDLL(_ext_path, mode=sys.getdlopenflags() | _RTLD_DEEPBIND)
+        except OSError:
+            pass
     from . import _chdb  # noqa
 
     conn = _chdb.connect()
