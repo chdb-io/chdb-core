@@ -5,7 +5,9 @@
 # repository at that tag, layers the chdb wrapper package on top of the
 # already-installed chdb-core wheel, and executes datastore/tests/ via pytest.
 # A local ClickHouse server is started automatically by the datastore tests'
-# conftest.py for integration tests that need a remote server.
+# conftest.py for integration tests that need a remote server. ClickHouse has no
+# server for Windows, so there those tests are deselected instead
+# (build/datastore_skip_server.py).
 #
 # Pre-requisites:
 #   - chdb-core wheel must already be installed in the active Python env
@@ -16,9 +18,17 @@
 #   PYTHON         - python binary to use (default: python from PATH)
 #   PYTEST_ARGS    - additional pytest args (default: "-v --tb=short")
 #   KEEP_WORKDIR   - if set, do not remove the cloned chdb directory on exit
+#   CHDB_DATASTORE_SKIP_SERVER
+#                  - 1 deselects the tests that need a ClickHouse server, 0 runs
+#                    them (default: 1 on Windows, 0 elsewhere)
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) ON_WINDOWS=1 ;;
+    *) ON_WINDOWS=0 ;;
+esac
 PYTHON="${PYTHON:-python}"
 PYTEST_ARGS="${PYTEST_ARGS:--v --tb=short}"
 
@@ -171,14 +181,75 @@ DESELECT_RAW_BYTES="\
  --deselect tests/test_blob_column.py::TestBlobColumn::test_filter_with_blob_column \
  --deselect tests/test_blob_column.py::TestBlobColumn::test_select_blob_column"
 
+# No ClickHouse server runs on Windows, so there the tests that need one are
+# deselected by a pytest plugin; `python -m` puts the cwd on sys.path for -p.
+SKIP_SERVER_PLUGIN=""
+if [ "${CHDB_DATASTORE_SKIP_SERVER:-${ON_WINDOWS}}" = 1 ]; then
+    cp "${SCRIPT_DIR}/build/datastore_skip_server.py" .
+    SKIP_SERVER_PLUGIN="-p datastore_skip_server"
+fi
+
+# Upstream tests that fail on Windows only, each for an assumption of POSIX or a
+# gap in DataStore, fixed upstream by chdb-io/chdb#822. Deselect them on Windows
+# until the upstream chdb tag includes it:
+#   - a Windows path pasted into SQL or Python source, where its backslashes are
+#     escapes: TestDataStoreRunSql, test_raw_sql, test_override_setting_...
+#   - f"file://{path}" with a Windows path, which DataStore read as no path:
+#     test_file_uri_with_absolute_path, test_uri_file_scheme
+#   - TSV files written in text mode, so with \r\n line ends, which DataStore read
+#     without input_format_tsv_crlf_end_of_line: the *tab_delimiter and *-tsv tests
+#   - pandas to_csv() into a text handle, which ends lines with \r\r\n on Windows:
+#     TestWhereAliasConflictIntegration
+#   - deleting a temporary file the test still holds open: TestIOOperationsRoundTrip,
+#     TestToCSVChains, TestToParquetChains
+#   - np.random.randint(), int32 on Windows, whose sums pandas keeps int32 and
+#     DataStore widens to int64: the *benchmark_scenario tests
+#   - files under /tmp, which on Windows is C:\tmp and usually missing: the
+#     test_pandas_compat classes
+# The list is an array because a parametrized id holds brackets, which an unquoted
+# string would glob.
+WINDOWS_KNOWN_FAILURES=(
+    test_bugfixes.py::TestDataStoreRunSql
+    test_sql_expressions.py::TestDataStoreRunSql
+    test_migration_guide_examples.py::TestSQLStyle::test_raw_sql
+    test_chdb_settings.py::TestChdbSettingsDataStoreInternal::test_override_setting_via_datastore_file_source
+    test_from_uri.py::TestFromURIIntegrationWithExistingDataset::test_file_uri_with_absolute_path
+    test_migration_guide_examples.py::TestDataStoreUri::test_uri_file_scheme
+    test_kaggle_domains.py::TestReadCSVPandasCompatibility::test_read_csv_tab_delimiter
+    test_kaggle_pandas_compat2.py::TestReadCSVPandasCompatibility::test_read_csv_tab_delimiter
+    "test_read_csv_exponent_floats.py::test_issue_repro[read_csv-tsv]"
+    "test_read_csv_exponent_floats.py::test_issue_repro[from_file-tsv]"
+    test_chdb_integration.py::TestWhereAliasConflictIntegration
+    test_exploratory_batch14_io_sql_validation.py::TestIOOperationsRoundTrip::test_to_csv_basic
+    test_exploratory_batch14_io_sql_validation.py::TestIOOperationsRoundTrip::test_to_csv_with_filter
+    test_exploratory_batch14_io_sql_validation.py::TestIOOperationsRoundTrip::test_to_parquet_basic
+    test_exploratory_batch55_io_metadata_sort.py::TestToCSVChains::test_to_csv_to_file_after_filter
+    test_exploratory_batch55_io_metadata_sort.py::TestToParquetChains
+    test_benchmark_fixes.py::TestBenchmarkScenarios::test_groupby_agg_benchmark_scenario
+    test_benchmark_fixes.py::TestBenchmarkScenarios::test_filter_groupby_sort_benchmark_scenario
+    test_pandas_compat.py::TestSQLPushdownOptimizations
+    test_pandas_compat.py::TestLazySeriesDataFrameCompat
+    test_pandas_compat.py::TestGroupByAggMultiIndexColumns
+    test_pandas_compat.py::TestSortStability
+)
+DESELECT_WINDOWS=()
+if [ "${ON_WINDOWS}" = 1 ]; then
+    for test in "${WINDOWS_KNOWN_FAILURES[@]}"; do
+        DESELECT_WINDOWS+=(--deselect "datastore/tests/${test}" --deselect "tests/${test}")
+    done
+fi
+
 set +e
-${PYTHON} -m pytest tests/ ${PYTEST_ARGS} ${DESELECT_FIXED_XFAILS} ${DESELECT_POLARS2} ${DESELECT_PANDAS31} \
-    ${DESELECT_RAW_BYTES} ${DESELECT_EXACT_DECIMAL}
+${PYTHON} -m pytest tests/ ${PYTEST_ARGS} ${SKIP_SERVER_PLUGIN} ${DESELECT_FIXED_XFAILS} ${DESELECT_POLARS2} \
+    ${DESELECT_PANDAS31} ${DESELECT_RAW_BYTES} ${DESELECT_EXACT_DECIMAL} \
+    ${DESELECT_WINDOWS[@]+"${DESELECT_WINDOWS[@]}"}
 TEST_EXIT_CODE=$?
 set -e
 
-echo "Stopping ClickHouse test server (best effort)..."
-bash tests/stop_clickhouse_server.sh || true
+if [ -z "${SKIP_SERVER_PLUGIN}" ]; then
+    echo "Stopping ClickHouse test server (best effort)..."
+    bash tests/stop_clickhouse_server.sh || true
+fi
 
 if [ ${TEST_EXIT_CODE} -ne 0 ]; then
     echo "DataStore tests FAILED (exit code ${TEST_EXIT_CODE}) on chdb tag ${CHDB_TAG}"

@@ -312,6 +312,45 @@ jobs:
           path: junit/
           if-no-files-found: ignore
 
+  # chdb's DataStore suite, from chdb-io/chdb at its latest release, run against this
+  # wheel as the Linux workflow runs it: Python 3.11, pandas 3, polars. ClickHouse has
+  # no server for Windows, so chdb/test_chdb_datastore.sh deselects the tests that
+  # need one there, and the upstream tests that still assume POSIX. A job of its own,
+  # beside test_on_windows: the publish and nightly jobs do not wait for it, so it
+  # reports without holding back the wheel until it has a record on real Windows.
+  datastore_on_windows:
+    name: DataStore tests on Windows x86_64
+    needs: [build_on_linux]
+    # A status function, or a skipped gate would skip this job too.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist
+      - name: Test chdb DataStore tests against upstream chdb (latest tag)
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # pytest-timeout (the script installs it) turns a hung test into a dump of
+          # every thread's stack instead of a silent step timeout.
+          PYTEST_ARGS: -v --tb=short --timeout=600
+        run: |
+          # The installed package, not the checkout's chdb/ (which has no module).
+          mv chdb chdb.src
+          python -m pip install --upgrade pip
+          python -m pip install dist/*-win_amd64.whl "pandas>=3.0" polars
+          PYTHON=python bash ./chdb.src/test_chdb_datastore.sh
+
   # The nightly's wheel, once the tests above have passed it, as the other wheel
   # workflows upload theirs; nightly_publish.yml finishes the night when every
   # platform is done.
