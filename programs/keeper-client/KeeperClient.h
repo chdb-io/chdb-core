@@ -49,7 +49,7 @@ public:
 
 protected:
     void runInteractive();
-    void runInteractiveReplxx();
+    void runInteractiveLineReader();
     void runInteractiveInputStream();
 
     void connectToKeeper();

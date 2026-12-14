@@ -248,7 +248,13 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
 
     const auto state_snapshot = state.get();
     const std::string endpoint
+<<<<<<< ours
         = pathToGenericString(base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name)
+||||||| base
+        = (base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
+=======
+        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
+>>>>>>> theirs
         + "?purgeRequested=true";
 
     Poco::JSON::Object::Ptr request_body = nullptr;
@@ -298,7 +304,7 @@ DB::HTTPHeaderEntries extractSigV4AuthHeaders(DB::HTTPHeaderEntries && all_signe
 }
 
 DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
-    const CatalogState & /* catalog_state */,
+    const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & headers,
@@ -307,7 +313,13 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
+<<<<<<< ours
     Poco::URI url = DB::parseURI(pathToGenericString(base_url / endpoint), /* enable_url_encoding */ false);
+||||||| base
+    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
+=======
+    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
+>>>>>>> theirs
     if (!params.empty())
         url.setQueryParameters(params);
 
