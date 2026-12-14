@@ -84,7 +84,18 @@ fi
 repo="${GITHUB_REPOSITORY:-chdb-io/chdb-core}"
 # Read by tag rather than from the event payload, so this behaves the same
 # however the build was triggered.
-if ! notes=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.body // ""' 2>&1); then
+# Three tries: a single failed API call used to skip PyPI behind a green step.
+notes_read=false
+for attempt in 1 2 3; do
+	if notes=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.body // ""' 2>&1); then
+		notes_read=true
+		break
+	fi
+	if [ "$attempt" -lt 3 ]; then
+		sleep $((attempt * ${PYPI_UPLOAD_WANTED_RETRY_SECONDS:-10}))
+	fi
+done
+if [ "$notes_read" != true ]; then
 	# Fail closed. The costs are not symmetric: a quota spent is permanent and
 	# takes the filename with it, while a skip is recoverable -- fix the notes
 	# and re-run the build, or upload by hand. A tag with no release cannot have

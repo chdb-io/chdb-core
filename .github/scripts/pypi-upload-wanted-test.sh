@@ -28,8 +28,16 @@ trap 'rm -rf "$FAKE_BIN"' EXIT
 cat >"$FAKE_BIN/gh" <<'SHIM'
 #!/usr/bin/env bash
 # Stands in for `gh api .../releases/tags/<tag>`: prints FAKE_NOTES, or fails
-# when FAKE_GH_FAILS is set, so the fail-closed path is reachable offline.
-if [ -n "${FAKE_GH_FAILS:-}" ]; then
+# when FAKE_GH_FAILS is set, so the fail-closed path is reachable offline. A
+# number N fails only the first N calls, as a transient API error would.
+if [[ ${FAKE_GH_FAILS:-} =~ ^[0-9]+$ ]]; then
+	calls=$(($(cat "$(dirname "$0")/calls" 2>/dev/null || echo 0) + 1))
+	echo "$calls" >"$(dirname "$0")/calls"
+	if [ "$calls" -le "$FAKE_GH_FAILS" ]; then
+		echo "HTTP 502: Bad Gateway" >&2
+		exit 1
+	fi
+elif [ -n "${FAKE_GH_FAILS:-}" ]; then
 	echo "release not found" >&2
 	exit 1
 fi
@@ -48,7 +56,8 @@ failures=0
 check() {
 	local want=$1 tag=$2 notes=${3:-} fails=${4:-}
 	local got output rc
-	output=$(FAKE_NOTES="$notes" FAKE_GH_FAILS="$fails" "$SCRIPT" "$tag" 2>&1)
+	rm -f "$FAKE_BIN/calls"
+	output=$(FAKE_NOTES="$notes" FAKE_GH_FAILS="$fails" PYPI_UPLOAD_WANTED_RETRY_SECONDS=0 "$SCRIPT" "$tag" 2>&1)
 	rc=$?
 	case $rc in
 	0) got=upload ;;
@@ -89,6 +98,10 @@ check skip   v26.100.3 "notes"
 
 echo "an unreadable release does not publish"
 check skip v26.7.3 "" fails
+
+echo "a failed lookup is tried three times"
+check upload v26.7.3 "notes" 2
+check skip   v26.7.3 "notes" 3
 
 echo "no tag is a usage error, not a decision"
 "$SCRIPT" >/dev/null 2>&1

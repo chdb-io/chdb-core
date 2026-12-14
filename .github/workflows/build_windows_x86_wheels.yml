@@ -319,13 +319,25 @@ jobs:
     name: Upload the wheel to the nightly release
     needs: [nightly_gate, test_on_windows]
     if: ${{ !cancelled() && needs.nightly_gate.outputs.nightly == 'true' && needs.test_on_windows.result == 'success' && vars.NIGHTLY_PUBLISH_ENABLED == 'true' }}
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     timeout-minutes: 30
     permissions:
       contents: read
     env:
       GH_REPO: ${{ github.repository }}
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -349,13 +361,25 @@ jobs:
     # requests and pushes to main never get here. The status function keeps the
     # skipped nightly gate from skipping this job.
     if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.test_on_windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     timeout-minutes: 30
     permissions:
       contents: read
     env:
       GH_REPO: ${{ github.repository }}
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       # For .github/scripts/pypi-upload-wanted.sh.
       - uses: actions/checkout@v7
         with:
