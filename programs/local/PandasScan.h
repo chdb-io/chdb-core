@@ -31,6 +31,19 @@ public:
         const size_t count,
         const DB::FormatSettings & format_settings);
 
+    /// Rows [cursor, cursor+count) of a pandas ArrowDtype column (`arrow_values`)
+    /// as a column of `type`, converted the way a pyarrow.Table column is.
+    static DB::ColumnPtr scanArrowColumn(
+        const DB::ColumnWrapper & col_wrap,
+        const size_t cursor,
+        const size_t count,
+        const DB::DataTypePtr & type,
+        const DB::FormatSettings & format_settings);
+
+    /// Whether `col_wrap` is a pandas ArrowDtype column whose Arrow type has a dictionary,
+    /// also nested. Converting such a column reads its whole dictionary every time.
+    static bool hasArrowDictionary(const DB::ColumnWrapper & col_wrap);
+
     static void scanObject(
         const size_t cursor,
         const size_t count,
