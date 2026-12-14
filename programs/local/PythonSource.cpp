@@ -237,8 +237,8 @@ ColumnPtr PythonSource::convert_and_insert(const py::object & obj, UInt32 scale,
     MutableColumnPtr column;
     if (is_json)
     {
-        auto nested_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
-        auto data_type = std::make_shared<DataTypeNullable>(std::move(nested_type));
+        auto nested_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+        auto data_type = make_intrusive<DataTypeNullable>(std::move(nested_type));
         column = data_type->createColumn();
     }
     else if constexpr (std::is_same_v<T, DateTime64> || std::is_same_v<T, Decimal128> || std::is_same_v<T, Decimal256>)
@@ -864,7 +864,7 @@ Chunk PythonSource::scanDataToChunkPrewhere(bool & exhausted)
     return Chunk(std::move(columns), current_rows);
 }
 
-ColumnPtr PythonSource::gatherRowsByIndex(size_t sample_index, const PaddedPODArray<UInt64> & gidx, size_t k)
+ColumnPtr PythonSource::gatherRowsByIndex(size_t sample_index, PaddedSpan<const UInt64> gidx, size_t k)
 {
     /// Per-row materialization (count == 1) reuses the full per-type conversion
     /// path of convertOneColumn for every column kind; k is tiny (<= limit).
@@ -935,7 +935,7 @@ Chunk PythonSource::scanDataToChunkTopK()
     static const String gidx_name = "__topk_gidx";
     auto gidx_col = ColumnVector<UInt64>::create();
     gidx_col->getData().swap(gidx_accum);
-    sort_block.insert({std::move(gidx_col), std::make_shared<DataTypeUInt64>(), gidx_name});
+    sort_block.insert({std::move(gidx_col), make_intrusive<DataTypeUInt64>(), gidx_name});
 
     sortBlock(sort_block, topk->sort_description, topk->limit);
 

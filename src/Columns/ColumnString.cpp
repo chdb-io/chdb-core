@@ -362,13 +362,9 @@ void ColumnString::filter(FilterView filt)
     if (offsets.empty())
         return;
 
-<<<<<<< ours
-    materializeBorrowedStorage();
-||||||| base
-=======
     checkOffsetsBeforeFilter(offsets, chars.size());
 
->>>>>>> theirs
+    materializeBorrowedStorage();
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 

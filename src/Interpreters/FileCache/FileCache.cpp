@@ -1644,15 +1644,11 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
     if (shutdown)
         return;
 
-<<<<<<< ours
-#if USE_LIBFIU
-||||||| base
-=======
     /// Not rescheduled here: a settings reload which sets a ratio schedules the task again.
     if (!isFreeSpaceRatioKeepingEnabled())
         return;
 
->>>>>>> theirs
+#if USE_LIBFIU
     fiu_do_on(FailPoints::file_cache_stall_free_space_ratio_keeping_thread,
     {
         while (fiu_fail(FailPoints::file_cache_stall_free_space_ratio_keeping_thread))

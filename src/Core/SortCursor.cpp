@@ -31,9 +31,13 @@ namespace
 template <typename ColumnType>
 constexpr bool has_specialized_sort_queue = true;
 
+/// chdb: chdb-core-lite's `callOnIndexAndDataType` does not dispatch the 512-bit types (see callOnTypeIndex.h), so they
+/// take the generic queue there anyway, and these specializations would be unused, which -Werror rejects.
+#if !defined(CHDB_LITE) || !CHDB_LITE
 template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
 template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
 template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
+#endif
 
 }
 

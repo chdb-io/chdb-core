@@ -508,14 +508,8 @@ inline constexpr NumComparisonKernels num_comparison_kernels
 using ComparisonNumberTypes = TypeList<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64>;
 #else
 using ComparisonNumberTypes
-<<<<<<< ours
-    = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, Int8, Int16, Int32, Int64, Int128, Int256, BFloat16, Float32, Float64>;
-#endif
-||||||| base
-    = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, Int8, Int16, Int32, Int64, Int128, Int256, BFloat16, Float32, Float64>;
-=======
     = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, UInt512, Int8, Int16, Int32, Int64, Int128, Int256, Int512, BFloat16, Float32, Float64>;
->>>>>>> theirs
+#endif
 
 /// The types that are compared by `NumComparisonImpl` only with the same type.
 using ComparisonSameTypes = TypeList<UUID, IPv4, IPv6>;

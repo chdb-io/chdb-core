@@ -265,8 +265,8 @@ StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, Con
     /// DDL / arbitrary query execution mode.
     if (!remote_query.empty())
     {
-        auto type_uint32 = std::make_shared<DataTypeUInt32>();
-        auto type_string = std::make_shared<DataTypeString>();
+        auto type_uint32 = make_intrusive<DataTypeUInt32>();
+        auto type_string = make_intrusive<DataTypeString>();
 
         auto col_shard = ColumnUInt32::create();
         auto col_host = ColumnString::create();
@@ -375,9 +375,9 @@ ColumnsDescription TableFunctionRemote::getActualTableStructure(ContextPtr conte
     if (!remote_query.empty())
     {
         ColumnsDescription result_columns;
-        result_columns.add(ColumnDescription("shard_num", std::make_shared<DataTypeUInt32>()));
-        result_columns.add(ColumnDescription("host", std::make_shared<DataTypeString>()));
-        result_columns.add(ColumnDescription("status", std::make_shared<DataTypeString>()));
+        result_columns.add(ColumnDescription("shard_num", make_intrusive<DataTypeUInt32>()));
+        result_columns.add(ColumnDescription("host", make_intrusive<DataTypeString>()));
+        result_columns.add(ColumnDescription("status", make_intrusive<DataTypeString>()));
         return result_columns;
     }
 

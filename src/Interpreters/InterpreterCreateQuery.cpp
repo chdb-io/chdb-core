@@ -7,12 +7,8 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
-<<<<<<< ours
-#include <Access/LocalFilesystemAccess.h>
-||||||| base
-=======
 #include <Access/EnabledRowPolicies.h>
->>>>>>> theirs
+#include <Access/LocalFilesystemAccess.h>
 #include <Access/User.h>
 #include <Disks/DiskFromAST.h>
 

@@ -4,12 +4,8 @@
 
 #if USE_AWS_S3
 #include <Common/HTTPHeaderFilter.h>
-<<<<<<< ours
 #include <Common/ObjectStorageKey.h>
-||||||| base
-=======
 #include <Common/logger_useful.h>
->>>>>>> theirs
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>

@@ -47,23 +47,11 @@
 #        include <sys/socket.h>
 
 
-<<<<<<< ours
 #        ifdef POCO_HAVE_FD_EPOLL
 #            include <sys/epoll.h>
-#        else
-#            include <poll.h>
 #        endif
-||||||| base
-#    ifdef POCO_HAVE_FD_EPOLL
-#        include <sys/epoll.h>
-#    else
 #        include <poll.h>
-=======
-#    ifdef POCO_HAVE_FD_EPOLL
-#        include <sys/epoll.h>
->>>>>>> theirs
 #    endif
-#    include <poll.h>
 
 namespace ProfileEvents
 {
@@ -150,6 +138,7 @@ struct SocketInterruptablePollWrapper
         }
     }
 
+    /// Poll of a legacy connection: the handler reads one request per wake-up.
     PollResult poll(Poco::Timespan remaining_time, ReadBuffer & in)
     {
         bool socket_ready = in.poll(0);
@@ -157,25 +146,65 @@ struct SocketInterruptablePollWrapper
 
         int rc = 0;
         if (!fd_ready)
+            rc = wait(remaining_time, /* with_socket = */ true, socket_ready, fd_ready);
+
+        return makeResult(socket_ready, fd_ready, rc);
+    }
+
+    /// Poll of a pipelined connection, as `pollPipelined` of the POSIX wrapper below.
+    PollResult pollPipelined(Poco::Timespan remaining_time, bool request_ready, bool tls_has_decrypted_bytes)
+    {
+        bool socket_ready = request_ready || tls_has_decrypted_bytes;
+        bool fd_ready = pending_responses.load() != 0;
+
+        /// When the socket or a response is ready, only collect what is ready now, without waiting.
+        if (fd_ready || socket_ready)
+            remaining_time = 0;
+
+        int rc = wait(remaining_time, /* with_socket = */ true, socket_ready, fd_ready);
+        return makeResult(socket_ready, fd_ready, rc);
+    }
+
+    /// Waits only for responses, as `pollResponses` of the POSIX wrapper below: the socket may have unread bytes,
+    /// and the handler must not read the next request yet.
+    PollResult pollResponses(Poco::Timespan remaining_time)
+    {
+        bool socket_ready = false;
+        bool fd_ready = pending_responses.load() != 0;
+
+        int rc = 0;
+        if (!fd_ready)
+            rc = wait(remaining_time, /* with_socket = */ false, socket_ready, fd_ready);
+
+        return makeResult(/* socket_ready = */ false, fd_ready, rc);
+    }
+
+private:
+    /// Waits until the wakeup socket, or the connection's socket if `with_socket`, is ready, or until
+    /// `remaining_time` passes. Returns the result of `WSAPoll`.
+    int wait(Poco::Timespan remaining_time, bool with_socket, bool & socket_ready, bool & fd_ready)
+    {
+        WSAPOLLFD poll_buf[2]{};
+        poll_buf[0].fd = static_cast<SOCKET>(static_cast<unsigned int>(wakeup.fd()));
+        poll_buf[0].events = POLLRDNORM;
+        poll_buf[1].fd = static_cast<SOCKET>(socket.handle);
+        poll_buf[1].events = POLLRDNORM;
+
+        int rc = ::WSAPoll(poll_buf, static_cast<ULONG>(with_socket ? 2 : 1), static_cast<int>(remaining_time.totalMilliseconds()));
+        if (rc > 0)
         {
-            WSAPOLLFD poll_buf[2]{};
-            poll_buf[0].fd = static_cast<SOCKET>(socket.handle);
-            poll_buf[0].events = POLLRDNORM;
-            poll_buf[1].fd = static_cast<SOCKET>(static_cast<unsigned int>(wakeup.fd()));
-            poll_buf[1].events = POLLRDNORM;
-
-            rc = ::WSAPoll(poll_buf, 2, static_cast<int>(remaining_time.totalMilliseconds()));
-            if (rc > 0)
-            {
-                /// A peer that closed the connection or reset it reports a hangup or an error rather
-                /// than readable data; reading the socket then reports it.
-                if (poll_buf[0].revents & (POLLRDNORM | POLLHUP | POLLERR))
-                    socket_ready = true;
-                if (poll_buf[1].revents & POLLRDNORM)
-                    fd_ready = true;
-            }
+            if (poll_buf[0].revents & POLLRDNORM)
+                fd_ready = true;
+            /// A peer that closed the connection or reset it reports a hangup or an error rather
+            /// than readable data; reading the socket then reports it.
+            if (with_socket && (poll_buf[1].revents & (POLLRDNORM | POLLHUP | POLLERR)))
+                socket_ready = true;
         }
+        return rc;
+    }
 
+    PollResult makeResult(bool socket_ready, bool fd_ready, int rc)
+    {
         PollResult result{};
         result.has_requests = socket_ready;
         if (fd_ready)

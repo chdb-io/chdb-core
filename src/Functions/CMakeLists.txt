@@ -46,6 +46,9 @@ if (CHDB_LITE)
         # ULID (rarely used)
         generateULID.cpp
         ULIDStringToDateTime.cpp
+        # sqidEncode / sqidDecode: ENABLE_SQIDS left them out until ClickHouse rewrote them without
+        # the sqids-cpp contrib (#139984); dropped here to keep them out of chdb-core-lite.
+        sqid.cpp
         # Niche
         FunctionFromUnixTimestamp64.cpp
         widthBucket.cpp
@@ -355,22 +358,10 @@ if (TARGET ch_contrib::h3)
     list (APPEND PRIVATE_LIBS ch_contrib::h3)
 endif()
 
-<<<<<<< ours
 if (TARGET ch_contrib::utf8proc)
     list (APPEND PRIVATE_LIBS ch_contrib::utf8proc)
 endif()
 
-if (TARGET ch_contrib::wagyu)
-    list (APPEND PRIVATE_LIBS ch_contrib::wagyu)
-endif()
-
-||||||| base
-if (TARGET ch_contrib::wagyu)
-    list (APPEND PRIVATE_LIBS ch_contrib::wagyu)
-endif()
-
-=======
->>>>>>> theirs
 if (TARGET ch_contrib::vectorscan)
     list (APPEND PRIVATE_LIBS ch_contrib::vectorscan)
 endif()

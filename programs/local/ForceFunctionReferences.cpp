@@ -170,6 +170,7 @@ namespace DB
     extern void registerFunctionConnectionId(FunctionFactory & factory);
     extern void registerFunctionConv(FunctionFactory & factory);
     extern void registerFunctionConversion(FunctionFactory & factory);
+    extern void registerFunctionConversionOf512BitTypes(FunctionFactory & factory);
     extern void registerFunctionCos(FunctionFactory & factory);
     extern void registerFunctionCosh(FunctionFactory & factory);
     extern void registerFunctionCountDigits(FunctionFactory & factory);
@@ -587,12 +588,14 @@ namespace DB
     extern void registerFunctionSplitByRegexp(FunctionFactory & factory);
     extern void registerFunctionSplitByString(FunctionFactory & factory);
     extern void registerFunctionSplitByWhitespace(FunctionFactory & factory);
+    extern void registerFunctionSqid(FunctionFactory & factory);
     extern void registerFunctionSqr(FunctionFactory & factory);
     extern void registerFunctionSqrt(FunctionFactory & factory);
     extern void registerFunctionStartsWith(FunctionFactory & factory);
     extern void registerFunctionStartsWithCaseInsensitive(FunctionFactory & factory);
     extern void registerFunctionStartsWithCaseInsensitiveUTF8(FunctionFactory & factory);
     extern void registerFunctionStartsWithUTF8(FunctionFactory & factory);
+    extern void registerFunctionStreamColumnAccessor(FunctionFactory & factory);
     extern void registerFunctionStringBytesEntropy(FunctionFactory & factory);
     extern void registerFunctionStringBytesUniq(FunctionFactory & factory);
     extern void registerFunctionStringHash(FunctionFactory & factory);
@@ -751,6 +754,9 @@ namespace DB
     extern void registerFunctionWKB(FunctionFactory & factory);
     extern void registerFunctionWKT(FunctionFactory & factory);
     extern void registerFunctionWidthBucket(FunctionFactory & factory);
+    extern void registerFunctionWindowEnd(FunctionFactory & factory);
+    extern void registerFunctionWindowStart(FunctionFactory & factory);
+    extern void registerFunctionWorkdaysBetween(FunctionFactory & factory);
     extern void registerFunctionYesterday(FunctionFactory & factory);
     extern void registerFunctionZTest(FunctionFactory & factory);
     extern void registerFunctionZooKeeperSessionUptime(FunctionFactory & factory);
@@ -892,9 +898,6 @@ namespace DB
     extern void registerFunctionTryBase64Decode(FunctionFactory & factory);
     extern void registerFunctionTryBase64URLDecode(FunctionFactory & factory);
 #endif
-#if USE_SQIDS
-    extern void registerFunctionSqid(FunctionFactory & factory);
-#endif
 #if USE_SSL
     extern void registerFunctionAESDecryptMysql(FunctionFactory & factory);
     extern void registerFunctionAESEncryptMysql(FunctionFactory & factory);
@@ -902,6 +905,7 @@ namespace DB
     extern void registerFunctionEncrypt(FunctionFactory & factory);
     extern void registerFunctionFunctionHMAC(FunctionFactory & factory);
     extern void registerFunctionIPCrypt(FunctionFactory & factory);
+    extern void registerFunctionSHA256(FunctionFactory & factory);
     extern void registerFunctionTryDecrypt(FunctionFactory & factory);
 #endif
 #if USE_SSL || USE_BLAKE3
@@ -1076,6 +1080,7 @@ namespace DB
             &registerFunctionConnectionId,
             &registerFunctionConv,
             &registerFunctionConversion,
+            &registerFunctionConversionOf512BitTypes,
             &registerFunctionCos,
             &registerFunctionCosh,
             &registerFunctionCountDigits,
@@ -1493,12 +1498,14 @@ namespace DB
             &registerFunctionSplitByRegexp,
             &registerFunctionSplitByString,
             &registerFunctionSplitByWhitespace,
+            &registerFunctionSqid,
             &registerFunctionSqr,
             &registerFunctionSqrt,
             &registerFunctionStartsWith,
             &registerFunctionStartsWithCaseInsensitive,
             &registerFunctionStartsWithCaseInsensitiveUTF8,
             &registerFunctionStartsWithUTF8,
+            &registerFunctionStreamColumnAccessor,
             &registerFunctionStringBytesEntropy,
             &registerFunctionStringBytesUniq,
             &registerFunctionStringHash,
@@ -1657,6 +1664,9 @@ namespace DB
             &registerFunctionWKB,
             &registerFunctionWKT,
             &registerFunctionWidthBucket,
+            &registerFunctionWindowEnd,
+            &registerFunctionWindowStart,
+            &registerFunctionWorkdaysBetween,
             &registerFunctionYesterday,
             &registerFunctionZTest,
             &registerFunctionZooKeeperSessionUptime,
@@ -1798,9 +1808,6 @@ namespace DB
             &registerFunctionTryBase64Decode,
             &registerFunctionTryBase64URLDecode,
 #endif
-#if USE_SQIDS
-            &registerFunctionSqid,
-#endif
 #if USE_SSL
             &registerFunctionAESDecryptMysql,
             &registerFunctionAESEncryptMysql,
@@ -1808,6 +1815,7 @@ namespace DB
             &registerFunctionEncrypt,
             &registerFunctionFunctionHMAC,
             &registerFunctionIPCrypt,
+            &registerFunctionSHA256,
             &registerFunctionTryDecrypt,
 #endif
 #if USE_SSL || USE_BLAKE3

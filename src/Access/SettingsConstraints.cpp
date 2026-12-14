@@ -25,17 +25,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_ddl;
-<<<<<<< ours
     extern const SettingsBool allow_python_table_function;
-    extern const SettingsBool dynamic_disk_allow_from_env;
-    extern const SettingsBool dynamic_disk_allow_include;
-    extern const SettingsBool dynamic_disk_allow_from_zk;
-||||||| base
-    extern const SettingsBool dynamic_disk_allow_from_env;
-    extern const SettingsBool dynamic_disk_allow_include;
-    extern const SettingsBool dynamic_disk_allow_from_zk;
-=======
->>>>>>> theirs
     extern const SettingsUInt64 readonly;
 }
 

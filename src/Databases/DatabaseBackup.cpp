@@ -853,18 +853,12 @@ void registerDatabaseBackup(DatabaseFactory & factory)
 
         auto config = parseArguments(engine_args, args.context, /*allow_locator_in_string_literal=*/ from_existing_metadata);
         if (has_real_user && !from_existing_metadata)
-<<<<<<< ours
         {
             /// The tables of the backup are attached again at every start, by a context without a user, whatever
             /// engine they have, so one on a local file would become readable after a restart.
             checkLocalFilesystemAccess(args.context, "A Backup database");
-            BackupFactory::instance().checkSourceAccess(BackupInfo::fromString(config.backup_info), args.context, IBackup::OpenMode::READ);
-        }
-||||||| base
-            BackupFactory::instance().checkSourceAccess(BackupInfo::fromString(config.backup_info), args.context, IBackup::OpenMode::READ);
-=======
             DatabaseBackup::authorizeBackup(config.backup_info, args.context);
->>>>>>> theirs
+        }
 
         return std::make_shared<DatabaseBackup>(args.database_name, args.metadata_path, config, args.context);
     };

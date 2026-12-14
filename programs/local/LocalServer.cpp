@@ -41,7 +41,6 @@
 #include <Databases/DatabaseFilesystem.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOverlay.h>
-<<<<<<< ours
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Disks/registerDisks.h>
@@ -53,14 +52,7 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/SharedThreadPools.h>
-||||||| base
-#include <Storages/System/attachSystemTables.h>
-#include <Storages/System/attachInformationSchemaTables.h>
-=======
 #include <Storages/MaterializedView/RefreshSet.h>
-#include <Storages/System/attachSystemTables.h>
-#include <Storages/System/attachInformationSchemaTables.h>
->>>>>>> theirs
 #include <Interpreters/CancellationChecker.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/DatabaseCatalog.h>

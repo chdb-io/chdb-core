@@ -54,16 +54,12 @@
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
-<<<<<<< ours
+#include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <AggregateFunctions/PythonUDAFFactory.h>
 #include <Functions/UserDefined/CApiScalarUDFFactory.h>
 #include <Functions/UserDefined/PythonUDFFactory.h>
-||||||| base
-=======
-#include <Functions/FunctionStreamColumnAccessor.h>
->>>>>>> theirs
 #include <Functions/grouping.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>

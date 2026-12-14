@@ -109,8 +109,8 @@ static DataTypePtr inferDataTypeFromPandasColumn(
         auto categories_numpy_type = ConvertNumpyType(categories.attr("dtype"));
         if (categories_numpy_type.type == NumpyNullableType::OBJECT)
         {
-            auto inner_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
-            return std::make_shared<DataTypeLowCardinality>(inner_type);
+            auto inner_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
+            return make_intrusive<DataTypeLowCardinality>(inner_type);
         }
         else
         {
@@ -150,7 +150,7 @@ static DataTypePtr inferDataTypeFromPandasColumn(
             {
                 py::object chunked = underlying_array.attr("_pa_array");
                 if (py::hasattr(chunked, "null_count") && chunked.attr("null_count").cast<Int64>() == 0)
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
             }
         }
     }
@@ -165,7 +165,7 @@ static DataTypePtr inferDataTypeFromPandasColumn(
     /// `_mask`; detect them structurally from the dtype so Nullable-ness is decided
     /// without materializing the column's array.
     if (!data_type->isNullable() && isMaskedExtensionDtype(col_type))
-        return std::make_shared<DataTypeNullable>(data_type);
+        return make_intrusive<DataTypeNullable>(data_type);
 
     return data_type;
 }
@@ -337,7 +337,7 @@ void PandasDataFrame::fillColumn(
             for (const auto & s : category_strings)
                 dict_column->insertData(s.data(), s.size());
 
-            auto nullable_string_type = std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeString>());
+            auto nullable_string_type = DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeString>());
             column.category_unique = DB::DataTypeLowCardinality::createColumnUnique(*nullable_string_type, std::move(dict_column));
 
             chassert(py::hasattr(series.attr("cat"), "codes"));

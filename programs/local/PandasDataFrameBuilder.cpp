@@ -267,7 +267,7 @@ py::object PandasDataFrameBuilder::buildArrowStringArray(size_t col_idx, bool nu
             size_t end = ch_offs[i];
             size_t len = end - start;
             if (len)
-                std::memcpy(data + pos, ch_chars.raw_data() + start, len);
+                std::memcpy(data + pos, ch_chars.data() + start, len);
             pos += len;
             offsets[row + 1] = static_cast<int32_t>(pos);
         }

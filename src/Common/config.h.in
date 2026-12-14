@@ -32,14 +32,6 @@
 #cmakedefine01 USE_H3
 #cmakedefine01 USE_S2_GEOMETRY
 #cmakedefine01 USE_FASTOPS
-<<<<<<< ours
-#cmakedefine01 USE_SQIDS
-||||||| base
-#cmakedefine01 USE_SQIDS
-#cmakedefine01 USE_BECH32
-=======
-#cmakedefine01 USE_BECH32
->>>>>>> theirs
 #cmakedefine01 USE_IDNA
 #cmakedefine01 USE_NLP
 // chdb_spec

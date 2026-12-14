@@ -1327,13 +1327,7 @@ DB::ReadWriteBufferFromHTTPPtr RestCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-<<<<<<< ours
-    Poco::URI url = DB::parseURI(pathToGenericString(base_url / endpoint), /* enable_url_encoding */ false);
-||||||| base
-    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
-=======
-    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
->>>>>>> theirs
+    Poco::URI url = DB::parseURI(pathToGenericString(getBaseURL(catalog_state) / endpoint), /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
