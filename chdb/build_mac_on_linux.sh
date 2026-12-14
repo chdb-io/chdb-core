@@ -92,9 +92,13 @@ fi
 CCTOOLS_INSTALL_DIR="${HOME}/cctools"
 CCTOOLS_BIN="${CCTOOLS_INSTALL_DIR}/bin"
 
-# Override tools with cross-compilation versions from cctools
-# export STRIP="${CCTOOLS_BIN}/${DARWIN_TRIPLE}-strip"
-export STRIP="llvm-strip-21"
+# Keep Mach-O post-processing in the same toolchain as the linker.  llvm-strip
+# 21 rewrites the indirect-symbol table without preserving the padding before
+# LC_SYMTAB's string pool.  If the table has an odd number of 32-bit entries,
+# the resulting stroff is only 4-byte aligned and macOS 27's dyld rejects the
+# image with "mis-aligned LINKEDIT string pool".  The Darwin strip from the
+# cctools toolchain preserves the linker-produced padding.
+export STRIP="${CCTOOLS_BIN}/${DARWIN_TRIPLE}-strip"
 export AR="${CCTOOLS_BIN}/${DARWIN_TRIPLE}-ar"
 export NM="${CCTOOLS_BIN}/${DARWIN_TRIPLE}-nm"
 export LDD="${CCTOOLS_BIN}/${DARWIN_TRIPLE}-otool -L"
@@ -117,7 +121,8 @@ JEMALLOC="-DENABLE_JEMALLOC=0"
 PYINIT_ENTRY="-Wl,-exported_symbol,_PyInit_${CHDB_PY_MOD}"
 HDFS="-DENABLE_HDFS=0 -DENABLE_GSASL_LIBRARY=0 -DENABLE_KRB5=0"
 MYSQL="-DENABLE_MYSQL=1"
-ICU="-DENABLE_ICU=0"
+# ICU with a trimmed data set (135 KB instead of 33 MB), see contrib/icudata-minimal.
+ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=1"
 SED_INPLACE="sed -i"
 LLVM="-DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0"
 CMAKE_AR_FILEPATH="${CCTOOLS_BIN}/${DARWIN_TRIPLE}-ar"
@@ -155,7 +160,7 @@ if [ "${CHDB_LITE}" = "1" ]; then
         -DUSE_STATIC_LIBRARIES=1 -DSPLIT_SHARED_LIBRARIES=0 \
         -DENABLE_UTILS=0 -DENABLE_EXAMPLES=0 -DENABLE_BENCHMARKS=0 \
         -DENABLE_FUZZING=OFF -DENABLE_BUZZHOUSE=OFF -DENABLE_FUZZER_TEST=OFF \
-        ${GLIBC_COMPATIBILITY} ${UNWIND} ${JEMALLOC} ${ICU} ${LLVM} \
+        ${GLIBC_COMPATIBILITY} ${UNWIND} ${JEMALLOC} -DENABLE_ICU=0 ${LLVM} \
         ${CPU_FEATURES} \
         -DENABLE_AVX512=0 -DENABLE_AVX512_VBMI=0 \
         -DCHDB_VERSION=${CHDB_VERSION} \
@@ -171,19 +176,19 @@ else
     -DENABLE_AZURE_BLOB_STORAGE=1 -DENABLE_CLICKHOUSE_COPIER=0 -DENABLE_CLICKHOUSE_DISKS=0 -DENABLE_CLICKHOUSE_FORMAT=0 -DENABLE_CLICKHOUSE_GIT_IMPORT=0 \
     -DENABLE_AWS_S3=1 -DENABLE_HIVE=0 -DENABLE_AVRO=1 \
     -DENABLE_CLICKHOUSE_OBFUSCATOR=0 -DENABLE_CLICKHOUSE_ODBC_BRIDGE=0 -DENABLE_CLICKHOUSE_STATIC_FILES_DISK_UPLOADER=0 \
-    -DENABLE_KAFKA=1 -DENABLE_LIBPQXX=1 -DENABLE_NATS=0 -DENABLE_AMQPCPP=0 -DENABLE_NURAFT=0 \
-    -DENABLE_CASSANDRA=0 -DENABLE_ODBC=0 -DENABLE_NLP=0 \
+    -DENABLE_KAFKA=1 -DENABLE_LIBPQXX=1 -DENABLE_NATS=0 -DENABLE_AMQPCPP=0 -DENABLE_NURAFT=1 \
+    -DENABLE_CASSANDRA=0 -DENABLE_ODBC=0 ${NLP} \
     -DENABLE_LDAP=0 \
     -DENABLE_CLIENT_AI=1 \
     ${MYSQL} \
     -DUSE_MONGODB=1 \
     -DENABLE_USEARCH=1 -DENABLE_SIMSIMD=1 \
     ${HDFS} \
-    -DENABLE_LIBRARIES=0 -DENABLE_SQIDS=1 ${RUST_FEATURES} \
+    -DENABLE_LIBRARIES=0 -DENABLE_SQIDS=1 -DENABLE_ULID=1 ${RUST_FEATURES} \
     ${GLIBC_COMPATIBILITY} \
     -DENABLE_UTILS=0 ${LLVM} ${UNWIND} \
     ${ICU} -DENABLE_UTF8PROC=1 ${JEMALLOC} \
-    -DENABLE_PARQUET=1 -DENABLE_ROCKSDB=1 -DENABLE_SQLITE=1 -DENABLE_VECTORSCAN=1 \
+    -DENABLE_PARQUET=1 -DENABLE_ARROW_LIBRARY=1 -DENABLE_ROCKSDB=1 -DENABLE_SQLITE=1 -DENABLE_VECTORSCAN=1 \
     -DENABLE_PROTOBUF=1 -DENABLE_THRIFT=1 -DENABLE_MSGPACK=1 \
     -DENABLE_BROTLI=1 -DENABLE_H3=1 \
     -DENABLE_CLICKHOUSE_ALL=0 -DUSE_STATIC_LIBRARIES=1 -DSPLIT_SHARED_LIBRARIES=0 \
@@ -353,6 +358,10 @@ else
     [ "${CHDB_LITE}" != "1" ] && ${STRIP} -S -x ${LIBCHDB}
 fi
 
+echo -e "\nChecking Mach-O LINKEDIT string-pool alignment..."
+python3 "${DIR}/build/check_macho_linkedit_alignment.py" "${PYCHDB}"
+[ "${CHDB_LITE}" != "1" ] && python3 "${DIR}/build/check_macho_linkedit_alignment.py" "${LIBCHDB}"
+
 echo -e "\nPYCHDB: ${PYCHDB}"
 ls -lh ${PYCHDB}
 echo -e "\nfile info of ${PYCHDB}"
@@ -370,8 +379,11 @@ cp -a ${PYCHDB} ${CHDB_DIR}/${CHDB_PY_MODULE}
 [ "${CHDB_LITE}" != "1" ] && cp -a ${LIBCHDB} ${PROJ_DIR}/${LIBCHDB_SO}
 
 if [ ${build_type} == "RelWithDebInfo" ] && [ "${CHDB_LITE}" != "1" ]; then
-    cp -a ${PYCHDB}.dSYM ${PROJ_DIR}/${CHDB_PY_MODULE}.dSYM
-    cp -a ${LIBCHDB}.dSYM ${PROJ_DIR}/${LIBCHDB_SO}.dSYM
+    # Moved, not copied: the two bundles are ~7 GB, nothing reads them from the build
+    # dir afterwards, and the static-lib build that follows in the same dir needs the room.
+    rm -rf ${PROJ_DIR}/${CHDB_PY_MODULE}.dSYM ${PROJ_DIR}/${LIBCHDB_SO}.dSYM
+    mv ${PYCHDB}.dSYM ${PROJ_DIR}/${CHDB_PY_MODULE}.dSYM
+    mv ${LIBCHDB}.dSYM ${PROJ_DIR}/${LIBCHDB_SO}.dSYM
 fi
 
 echo -e "\nSymbols:"

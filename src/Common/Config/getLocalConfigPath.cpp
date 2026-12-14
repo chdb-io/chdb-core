@@ -1,4 +1,7 @@
 #include <Common/Config/getLocalConfigPath.h>
+#include <base/pathToString.h>
+
+#include <Common/Config/getConfigPath.h>
 
 #include <filesystem>
 #include <vector>
@@ -11,25 +14,24 @@ namespace DB
 
 std::optional<std::string> getLocalConfigPath(const std::string & home_path)
 {
-    std::string config_path;
-
-    std::vector<std::string> names;
+    /// As in `getClientConfigPath`: the candidates stay `std::filesystem::path`, so that the
+    /// UTF-8 home directory is not round-tripped through the Windows active code page.
+    std::vector<fs::path> names;
     names.emplace_back("./clickhouse-local");
+
     if (!home_path.empty())
-        names.emplace_back(home_path + "/.clickhouse-local/config");
+        names.emplace_back(pathFromString(home_path) / ".clickhouse-local" / "config");
+
+#if !defined(OS_WINDOWS)
+    /// chdb_spec: not on Windows, where a path without a drive letter means the root of the current
+    /// drive (C:\etc\clickhouse-local), a place any local user can create, so another user could
+    /// hand chDB its configuration.
     names.emplace_back("/etc/clickhouse-local/config");
+#endif
 
     for (const auto & name : names)
-    {
-        for (const auto & extension : {".xml", ".yaml", ".yml"})
-        {
-            config_path = name + extension;
-
-            std::error_code ec;
-            if (fs::exists(config_path, ec))
-                return config_path;
-        }
-    }
+        if (auto config_path = tryGetConfigPath(pathToString(name)))
+            return config_path;
 
     return std::nullopt;
 }

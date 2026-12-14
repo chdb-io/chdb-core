@@ -5,11 +5,15 @@
 #include "chdb.h"
 #include "ChdbPyType.h"
 #include "PybindWrapper.h"
+#include "PythonMessage.h"
 #include "config.h"
 
 #include <filesystem>
+#include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <IO/Progress.h>
 
 #if USE_CLIENT_AI
@@ -32,10 +36,16 @@ class __attribute__((visibility("default"))) query_result;
 class __attribute__((visibility("default"))) streaming_query_result;
 class __attribute__((visibility("default"))) streaming_insert_result;
 
-class connection_wrapper
+class connection_wrapper : public std::enable_shared_from_this<connection_wrapper>
 {
 private:
-    chdb_connection * conn;
+    chdb_connection * conn = nullptr;
+    mutable std::mutex lifecycle_mutex;
+    std::condition_variable lifecycle_changed;
+    size_t active_operations = 0;
+    bool closing = false;
+    bool closed = false;
+    void finishOperation();
     std::string db_path;
     bool is_memory_db;
     bool is_readonly;
@@ -48,15 +58,41 @@ private:
 #endif
 
 public:
+    class Operation
+    {
+    public:
+        Operation(const Operation &) = delete;
+        Operation & operator=(const Operation &) = delete;
+        Operation(Operation &&) = delete;
+        ~Operation();
+
+        chdb_connection * cell() const { return cell_; }
+
+    private:
+        friend class connection_wrapper;
+        Operation(std::shared_ptr<connection_wrapper> owner_, chdb_connection * cell_);
+        std::shared_ptr<connection_wrapper> owner;
+        chdb_connection * cell_;
+        Operation * previous = nullptr;
+    };
+
     explicit connection_wrapper(const std::string & conn_str);
-    chdb_connection get_conn() { return *conn; }
     ~connection_wrapper();
+    static std::shared_ptr<connection_wrapper> createPython(const std::string & conn_str);
+    static bool closePythonConnectionsAtExit();
+    Operation startOperation();
+    size_t activeOperationCount() const;
+    bool needsExitClose() const;
+    bool isOpen() const;
     cursor_wrapper * cursor();
     void commit();
     void close();
     void set_progress_callback(const py::object & callback);
     query_result * query(const std::string & query_str, const std::string & format = "CSV", const py::dict & params = py::dict());
     py::object query_df(const std::string & query_str, const py::dict & params = py::dict());
+    py::object query_arrow_reader(const std::string & query_str, const py::dict & params = py::dict(), const py::dict & options = py::dict());
+    streaming_query_result * send_query_arrow(const std::string & query_str, const py::dict & params = py::dict(), const py::dict & options = py::dict());
+    py::object streaming_fetch_arrow(streaming_query_result * streaming_result);
     streaming_query_result * send_query(const std::string & query_str, const std::string & format = "CSV", const py::dict & params = py::dict());
     query_result * streaming_fetch_result(streaming_query_result * streaming_result);
     py::object streaming_fetch_df(streaming_query_result * streaming_result);
@@ -66,9 +102,15 @@ public:
     void insert_append(streaming_insert_result * ins, const py::bytes & data);
     query_result * insert_done(streaming_insert_result * ins);
     void insert_cancel(streaming_insert_result * ins);
+    /// Durable-object primitives: the engine builds the BACKUP/RESTORE
+    /// statement from the parts, and classifies SQL without running it.
+    void backup_database(const std::string & database, const std::string & file_path, const std::string & base_file_path);
+    void restore_database(const std::string & database, const std::string & file_path);
+    py::dict classify_query(const std::string & sql, const std::string & target_database);
     std::string generate_sql(const std::string & prompt);
 
     // Move the private methods declarations here
+    void requireOpen() const;
     std::pair<std::string, std::map<std::string, std::string>> parse_connection_string(const std::string & conn_str);
     std::vector<std::string> build_clickhouse_args(const std::string & path, const std::map<std::string, std::string> & params);
 
@@ -154,7 +196,7 @@ public:
         auto error_message = chdb_result_error(result);
         if (error_message)
         {
-            return py::str(error_message);
+            return py::str(CHDB::messageForPython(error_message));
         }
         return py::str();
     }
@@ -169,6 +211,8 @@ public:
     query_result(chdb_result * result) : result_wrapper(std::make_shared<local_result_wrapper>(result)) { }
     query_result(chdb_result * result, bool keep_buf) : result_wrapper(std::make_shared<local_result_wrapper>(result, keep_buf)) { }
     ~query_result() = default;
+    /// NOT NUL-terminated, and only chdb_result_length() bytes long. Callers must carry
+    /// the size: do not hand this pointer to anything that looks for a terminator.
     char * data() { return result_wrapper->data(); }
     py::bytes bytes() { return result_wrapper->bytes(); }
     py::str str() { return result_wrapper->str(); }
@@ -207,7 +251,7 @@ public:
         auto error_message = chdb_result_error(result);
         if (error_message)
         {
-            return py::str(error_message);
+            return py::str(CHDB::messageForPython(error_message));
         }
         return py::str();
     }
@@ -233,7 +277,7 @@ public:
         auto msg = chdb_stream_insert_error(stream);
         if (msg)
         {
-            return py::str(msg);
+            return py::str(CHDB::messageForPython(msg));
         }
         return py::str();
     }
@@ -281,7 +325,7 @@ public:
 class cursor_wrapper
 {
 private:
-    connection_wrapper * conn;
+    std::shared_ptr<connection_wrapper> conn;
     chdb_result * current_result;
 
     void release_result()
@@ -295,7 +339,7 @@ private:
     }
 
 public:
-    explicit cursor_wrapper(connection_wrapper * connection) : conn(connection), current_result(nullptr) { }
+    explicit cursor_wrapper(std::shared_ptr<connection_wrapper> connection) : conn(std::move(connection)), current_result(nullptr) { }
 
     ~cursor_wrapper() { release_result(); }
 
@@ -310,6 +354,7 @@ public:
 
     py::memoryview get_memview()
     {
+        conn->requireOpen();
         if (current_result == nullptr)
         {
             return py::memoryview(py::memoryview::from_memory(nullptr, 0, true));
@@ -319,45 +364,53 @@ public:
 
     size_t data_size()
     {
+        conn->requireOpen();
         return chdb_result_length(current_result);
     }
 
     size_t rows_read()
     {
+        conn->requireOpen();
         return chdb_result_rows_read(current_result);
     }
 
     size_t bytes_read()
     {
+        conn->requireOpen();
         return chdb_result_bytes_read(current_result);
     }
 
     size_t storage_rows_read()
     {
+        conn->requireOpen();
         return chdb_result_storage_rows_read(current_result);
     }
 
     size_t storage_bytes_read()
     {
+        conn->requireOpen();
         return chdb_result_storage_bytes_read(current_result);
     }
 
     double elapsed()
     {
+        conn->requireOpen();
         return chdb_result_elapsed(current_result);
     }
 
     bool has_error()
     {
+        conn->requireOpen();
         return chdb_result_error(current_result) != nullptr;
     }
 
     py::str error_message()
     {
+        conn->requireOpen();
         auto error_message = chdb_result_error(current_result);
         if (error_message)
         {
-            return py::str(error_message);
+            return py::str(CHDB::messageForPython(error_message));
         }
         return py::str();
     }

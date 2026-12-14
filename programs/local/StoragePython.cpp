@@ -39,9 +39,6 @@
 #include <Poco/Logger.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
-#if USE_JEMALLOC
-#include <Common/memory.h>
-#endif
 
 using namespace CHDB;
 
@@ -347,7 +344,7 @@ Pipe StoragePython::readImpl(
     ArrowTableReaderPtr arrow_table_reader;
     {
         py::gil_scoped_acquire acquire;
-        if (PyArrowTable::isPyArrowTable(data_source))
+        if (PyArrowTable::isPyArrowObject(data_source))
         {
             auto arrow_stream = PyArrowStreamFactory::createFromPyObject(data_source, sample_block.getNames());
             arrow_table_reader = std::make_shared<ArrowTableReader>(
@@ -658,9 +655,6 @@ void StoragePython::prepareColumnCache(
     const ContextPtr & context_)
 {
     py::gil_scoped_acquire acquire;
-#if USE_JEMALLOC
-    ::Memory::MemoryCheckScope memory_check_scope;
-#endif
 
     auto & data_source = data_source_wrapper->getDataSource();
 
@@ -758,7 +752,7 @@ void StoragePython::prepareColumnCache(
                     /// so a future consumer of this path cannot misread an
                     /// unset default as broadcast.
                     if (col.buf != nullptr && col.data.ptr() != nullptr && py::hasattr(col.data, "strides"))
-                        col.stride = col.data.attr("strides").attr("__getitem__")(0).cast<size_t>();
+                        col.stride = col.data.attr("strides").attr("__getitem__")(0).cast<ssize_t>();
                 }
                 if (col.buf == nullptr)
                     throw Exception(

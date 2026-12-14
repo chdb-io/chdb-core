@@ -18,17 +18,45 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+      # A three-hour wheel build cannot be affected by the rules deciding which
+      # releases reach PyPI: that step runs on tags only, so a pull request
+      # never executes it. Listing them here is what stops a one-line edit from
+      # occupying the self-hosted pool, and Pull-CI runs their table test on
+      # every pull request instead.
+      - '.github/scripts/pypi-upload-wanted.sh'
+      - '.github/scripts/pypi-upload-wanted-test.sh'
+      # The daily-sync and nightly tooling cannot change what this builds.
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
     paths-ignore:
       - '**/*.md'
+      # A three-hour wheel build cannot be affected by the rules deciding which
+      # releases reach PyPI: that step runs on tags only, so a pull request
+      # never executes it. Listing them here is what stops a one-line edit from
+      # occupying the self-hosted pool, and Pull-CI runs their table test on
+      # every pull request instead.
+      - '.github/scripts/pypi-upload-wanted.sh'
+      - '.github/scripts/pypi-upload-wanted-test.sh'
+      # The daily-sync and nightly tooling cannot change what this builds.
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
 
 concurrency:
-  # Superseded PR pushes stack multi-hour builds onto a small self-hosted pool,
-  # starving later runs. Never cancel main or release runs.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Replace stale pull request runs. On main a newer push replaces a pending run, but
+  # a merged ClickHouse sync gets a group of its own: its build is the nightly. The
+  # merge commit's message names the sync branch (a squash or rebase merge's does
+  # not, and that build shares main's group).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ contains(github.event.head_commit.message, format(' from {0}/sync/clickhouse-master', github.repository_owner)) && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -36,11 +64,33 @@ env:
   EFFECTIVE_DEBUG_MODE: 'false'
 
 jobs:
+  # Main's build of a merged ClickHouse sync pull request is the nightly: its wheel
+  # gets a nightly version and goes to the nightly release.
+  nightly_gate:
+    name: Nightly gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read   # which pull request the push merged
+    uses: ./.github/workflows/nightly_gate.yml
+
   build_universal_wheel_on_linux:
     name: Build on Linux (cross-compile for macOS arm64)
     runs-on: [self-hosted, linux, arm64, ubuntu-latest]
-    if: ${{ !github.event.pull_request.draft }}
+    needs: nightly_gate
+    outputs:
+      nightly: ${{ needs.nightly_gate.outputs.nightly }}
+    # Skip draft pull requests, and releases that are not version tags: the
+    # rolling `nightly` pre-release is created once and must not start a build.
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
     timeout-minutes: 600
+    # The nightly, main's build of a merged sync, builds and tests the Python wheel
+    # only: it skips the static library, chdb-core-lite, debug symbols, the
+    # libchdb/ADBC/Go checks and the checks of other packages, and tests each Python
+    # version against one pandas line (3.14 against both). The sync pull request's own
+    # CI ran all of it on every platform. Everything else builds as before.
+    env:
+      WHEEL_ONLY: ${{ needs.nightly_gate.outputs.nightly == 'true' }}
     steps:
       - name: Install Python build dependencies
         run: |
@@ -51,8 +101,8 @@ jobs:
             libffi-dev liblzma-dev p7zip-full
       - name: Upgrade Rust toolchain
         run: |
-          rustup toolchain install nightly-2026-03-22
-          rustup default nightly-2026-03-22
+          rustup toolchain install nightly-2026-11-02
+          rustup default nightly-2026-11-02
           rustup component add rust-src
           rustc --version
           cargo --version
@@ -74,15 +124,11 @@ jobs:
           fi
           which wasm-ld || echo "wasm-ld not found in PATH"
           ccache -s
-      - name: Update git
-        run: |
-          sudo add-apt-repository ppa:git-core/ppa -y
-          sudo apt-get -o DPkg::Lock::Timeout=600 update
-          sudo apt-get -o DPkg::Lock::Timeout=600 install -y git
-          git --version
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Verify Git version (install only if needed)
+        run: bash .github/scripts/ensure-ci-git.sh
       - name: Update submodules
         # Authenticated clones; see the script header.
         env:
@@ -134,7 +180,7 @@ jobs:
           fi
         continue-on-error: false
       - name: Run chdb/build/build_static_lib_mac_on_linux.sh
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         timeout-minutes: 600
         env:
           # For the cctools clones in chdb/build/install_cctools.sh.
@@ -181,7 +227,7 @@ jobs:
       # libchdb.so / pybind11 dylibs are reused from the chdb-core build.
       # ---------------------------------------------------------------------
       - name: Build chdb-core-lite (cross-compile for macOS arm64)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         timeout-minutes: 600
         run: |
           source ~/.cargo/env
@@ -194,7 +240,7 @@ jobs:
           ls -lh chdb/_chdb-lite.abi3.so
         continue-on-error: false
       - name: Upload chdb-core-lite build artifact
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: macos-arm64-build-artifacts-lite
@@ -203,11 +249,22 @@ jobs:
 
   test_on_macos:
     name: Test on macOS arm64
-    runs-on: macos-14-xlarge
+    runs-on: macos-15-xlarge
     needs: build_universal_wheel_on_linux
-    if: ${{ !github.event.pull_request.draft }}
+    # An explicit status check: the implicit success() would also look at the
+    # nightly gate, which other events skip, and skip this job with it.
+    if: ${{ !cancelled() && needs.build_universal_wheel_on_linux.result == 'success' && !github.event.pull_request.draft }}
     timeout-minutes: 600
+    env:
+      WHEEL_ONLY: ${{ needs.build_universal_wheel_on_linux.outputs.nightly == 'true' }}
     steps:
+      # First step in the job: a cutoff recorded later is skipped when an
+      # earlier step fails, and the collector then falls back to reporting
+      # everything it finds, which on a self-hosted runner means the previous
+      # job's cores and crash reports attributed to this one.
+      - name: Record the crash-diagnostics cutoff
+        if: always()
+        run: echo "CRASH_SINCE=$(date +%s)" >> "$GITHUB_ENV"
       - name: Check machine architecture
         run: |
           echo "=== Machine Architecture Information ==="
@@ -285,6 +342,8 @@ jobs:
             pyenv shell $version
             python -m pip install --upgrade pip
             python -m pip install setuptools wheel tox pandas pyarrow twine psutil deltalake wheel>=0.40.0 jupyter nbconvert "fastjsonschema<2.22"
+            if [ "$version" = "3.9" ]; then polars_spec="polars==1.10.0"; else polars_spec="polars"; fi
+            python -m pip install "$polars_spec"
             # numba (via llvmlite) bundles its own libc++; tests/test_numba_compatibility.py uses it to
             # guard against the macOS weak-symbol coalescing crash. Tolerate Python versions that have no
             # numba wheel yet -- the test auto-skips when numba is unavailable.
@@ -294,10 +353,23 @@ jobs:
       - name: Remove /usr/local/bin/python3
         run: |
           sudo rm -f /usr/local/bin/python3
+      # Pin an exact Go patch release. go1.27.4 and go1.26.11 added a cgo
+      # linker-input check that accepts only __.SYMDEF / __.SYMDEF SORTED as an
+      # archive symbol table and rejects libchdb.a, whose cctools-built index
+      # is __.SYMDEF_64 ("unrecognized binary format"). A minor-line spec such
+      # as '1.27' or 'stable' resolves to those releases, so it cannot be used
+      # until Go accepts __.SYMDEF_64.
       - name: Install go for macOS
+        if: env.WHEEL_ONLY != 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Install lz4 for macOS
+        if: env.WHEEL_ONLY != 'true'
         run: |
           brew update
-          brew install go lz4
+          brew install lz4
           go version
       - uses: actions/checkout@v7
         id: checkout
@@ -316,6 +388,9 @@ jobs:
           bump-my-version replace --new-version $TAG_NAME
           echo "Version files updated to $TAG_NAME"
           pyenv shell --unset
+      - name: Set version for main wheel
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: python3 .github/scripts/set-main-wheel-version.py ${{ needs.build_universal_wheel_on_linux.outputs.nightly == 'true' && '--nightly' || '' }}
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -347,51 +422,97 @@ jobs:
           echo "Verifying signatures..."
           codesign -dvv ./libchdb.so
           codesign -dvv ./chdb/_chdb.abi3.so
+      - name: Setup core dump collection
+        run: |
+          mkdir -p tmp/core
+          sudo sysctl kern.corefile=$PWD/tmp/core/core.%P
+          sudo sysctl kern.coredump=1
+          ulimit -c unlimited
       - name: Run chdb/test_smoke.sh
         timeout-minutes: 600
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9
           bash gen_manifest.sh
           bash -x ./chdb/test_smoke.sh cross-compile
       - name: Run chdb/build/test_go_example.sh
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         timeout-minutes: 600
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           bash ./chdb/build/test_go_example.sh ${{ github.workspace }}/libchdb.a
         continue-on-error: false
       - name: Run chdb/build/check_static_lib_hermetic.sh
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         timeout-minutes: 60
         run: |
+          # ulimit does not survive a step boundary.
+          ulimit -c unlimited
           bash ./chdb/build/check_static_lib_hermetic.sh \
             ${{ github.workspace }}/libchdb.a \
             ${{ github.workspace }}/programs/local/chdb.h
       - name: Run libchdb stub in examples dir
+        if: env.WHEEL_ONLY != 'true'
         run: |
+          # ulimit does not survive a step boundary.
+          ulimit -c unlimited
           bash -x ./examples/runStub.sh
           bash -x ./examples/runArrowTest.sh
           bash -x ./examples/runArrowStreamParse.sh
           bash -x ./examples/runArrowQueryTest.sh
           bash -x ./examples/runInsertProgressTest.sh
           bash -x ./examples/runStreamInsertTest.sh
+          bash -x ./examples/runAsanRegressionTest.sh
           bash -x ./examples/runVersionHeaderTest.sh
           bash -x ./examples/runVersionTest.sh
           bash -x ./examples/runConnSettingsTest.sh
+          bash -x ./examples/runConnSetGetTest.sh
+          bash -x ./examples/runResultSchemaTest.sh
           bash -x ./examples/runStackTraceTest.sh
           bash -x ./examples/runStreamErrorTest.sh
           bash -x ./examples/runQueryParamsTest.sh
           bash -x ./examples/runStreamQueryEofTest.sh
           bash -x ./examples/runShutdownTest.sh
+          bash -x ./examples/runDurableAbiTest.sh
+          bash -x ./examples/runScalarUDFTest.sh
+          bash -x ./examples/runForeignStackTest.sh
+          bash -x ./examples/runHostColumnsTest.sh
       # Both ADBC validation suites, against the libchdb just built. Placed
       # here rather than after the wheel tests so an unrelated failure there
       # does not withhold the result.
       - name: ADBC validation suites
+        if: env.WHEEL_ONLY != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # ulimit does not survive a step boundary.
+          ulimit -c unlimited
           set -eo pipefail
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
+
+          # Three anonymous clones live under this step and none of them is ours
+          # to pass a token to directly: FetchContent clones apache/arrow-adbc,
+          # that clone updates its own apache/arrow-testing submodule, and pip
+          # installs a git+https requirement. Anonymous clones from the shared
+          # runner egress address get answered with HTTP 401
+          # ("could not read Username for 'https://github.com'"). Same header
+          # actions/checkout uses; GIT_CONFIG_* is inherited by every child
+          # process and never written to disk. Nothing here talks to the
+          # superproject, so the header cannot collide with the credential
+          # actions/checkout persists there.
+          if [ -n "${GITHUB_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+            export GIT_CONFIG_VALUE_0
+          fi
 
           BUILD_DIR="$RUNNER_TEMP/adbc-validation"
           VENV="$RUNNER_TEMP/adbc-validation-venv"
@@ -415,6 +536,7 @@ jobs:
           "$VENV/bin/python" -m tests.generate_documentation \
             --output "$RUNNER_TEMP/adbc-docs"
       - uses: actions/upload-artifact@v7
+        if: env.WHEEL_ONLY != 'true'
         with:
           name: adbc-capability-matrix
           path: ${{ runner.temp }}/adbc-docs/chdb.md
@@ -435,12 +557,6 @@ jobs:
         run: |
           echo "=== Wheel sizes ==="
           du -sh dist/*
-      - name: Setup core dump collection
-        run: |
-          mkdir -p tmp/core
-          sudo sysctl kern.corefile=$PWD/tmp/core/core.%P
-          sudo sysctl kern.coredump=1
-          ulimit -c unlimited
       - name: Start MinIO for S3 streaming-insert tests
         continue-on-error: true
         run: |
@@ -498,6 +614,10 @@ jobs:
             # pandas 3.x requires Python >=3.11
             if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$WHEEL_ONLY" == "true" && "$version" != "3.14" ]]; then
+              # Nightly: every Python still runs, since each loads its own
+              # pybind11 shim from the wheel; pandas 2.x is covered on 3.14.
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             else
               PANDAS_CONSTRAINTS=("pandas<3.0" "pandas>=3.0")
             fi
@@ -542,6 +662,9 @@ jobs:
                   exit $EXIT_CODE
                 fi
               else
+                if [ "$WHEEL_ONLY" = true ]; then  # the nightly: per-test results for its dashboard
+                  export CHDB_JUNIT_DIR="$GITHUB_WORKSPACE/junit/py${version}-${PANDAS_CONSTRAINT//[!0-9A-Za-z.]/_}"
+                fi
                 make test
               fi
 
@@ -575,6 +698,9 @@ jobs:
         continue-on-error: false
       - name: Test torch compatibility on Python 3.11
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.11
@@ -585,11 +711,14 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Test chdb DataStore tests against upstream chdb (latest tag)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.11
@@ -598,8 +727,11 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Run notebook tests
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9
@@ -609,6 +741,7 @@ jobs:
         continue-on-error: false
       # Verify+package debug must run before the lite swap (overwrites _chdb.abi3.so).
       - name: Verify debug symbols are usable
+        if: env.WHEEL_ONLY != 'true'
         run: |
           verify() {
             local so=$1 symbol=$2 dsym=$3
@@ -629,6 +762,7 @@ jobs:
           verify chdb/_chdb.abi3.so PyInit__chdb _chdb.abi3.so.dSYM
           verify libchdb.so query_stable libchdb.so.dSYM
       - name: Package debug symbols
+        if: env.WHEEL_ONLY != 'true'
         run: |
           ls *.dSYM
           tar -czvf macos-arm64-debuginfo.tar.gz *.dSYM
@@ -639,19 +773,19 @@ jobs:
       # to "chdb-core-lite" when CHDB_LITE=1 (Restore step at the end undoes it).
       # -----------------------------------------------------------------------
       - name: Download chdb-core-lite build artifact
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && env.WHEEL_ONLY != 'true' }}
         uses: actions/download-artifact@v8
         with:
           name: macos-arm64-build-artifacts-lite
           path: ./artifacts-lite
       - name: Swap in chdb-core-lite .abi3.so and sign
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && env.WHEEL_ONLY != 'true' }}
         run: |
           mv ./artifacts-lite/_chdb-lite.abi3.so ./chdb/_chdb.abi3.so
           codesign -f -s - ./chdb/_chdb.abi3.so
           ls -lh ./chdb/_chdb.abi3.so
       - name: Build chdb-core-lite wheel
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && env.WHEEL_ONLY != 'true' }}
         run: |
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
@@ -674,7 +808,7 @@ jobs:
           # fi
           # echo "OK: $(basename $WHEEL) is $SIZE bytes (${MIB} MiB), under 50 MiB"
       - name: Test chdb-core-lite wheel on Python 3.9 and 3.14
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && env.WHEEL_ONLY != 'true' }}
         run: |
           ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
@@ -698,11 +832,14 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Test chdb-core-lite DataStore tests against upstream chdb (latest tag)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.11
@@ -716,25 +853,94 @@ jobs:
       - name: Restore pyproject.toml (chdb-core-lite build mutates it in place)
         if: always() && steps.checkout.outcome == 'success'
         run: git checkout -- pyproject.toml
-      - name: Check and upload core files if present
-        if: always()
+      # Only when something failed, so a green run pays nothing at all.
+      # The trade is real and one-sided: a subprocess can die on a signal
+      # while the step around it still exits 0, and such a crash now goes
+      # unreported. The dump it leaves is still removed below, so at least
+      # it does not sit on a shared disk that nobody is going to read.
+      - name: Collect crash diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 30
         run: |
-          if ls tmp/core/core.* >/dev/null 2>&1; then
-            echo "CORE_FILES_FOUND=true" >> $GITHUB_ENV
-            tar -czvf core-files-macos-arm64.tar.gz tmp/core/core.*
-            echo "Core files tar created: core-files-macos-arm64.tar.gz"
-            ls -lh core-files-macos-arm64.tar.gz
-          else
+          .github/scripts/collect-crash-diagnostics.sh \
+            crash-diagnostics "${{ env.CRASH_SINCE || 0 }}"
+      - name: Upload crash diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-diagnostics-macos-arm64
+          path: crash-diagnostics/
+          if-no-files-found: ignore
+      - name: Check and upload core files if present
+        if: failure()
+        run: |
+          # The symbolicated backtrace is already in the job log, so the dump
+          # is a convenience for digging interactively rather than the evidence
+          # itself. Archiving one costs minutes and needs as much free disk
+          # again for the archive, and a crash loop leaves several, so the
+          # archive is skipped when the dumps are large or the disk is tight.
+          # Skipping loses the convenience; failing the upload or filling a
+          # shared runner's disk costs someone else's build.
+          CORE_DIR=tmp/core
+          # 8 GiB: one dump of this engine has been measured at 4.7 GiB, so the
+          # cap admits a single crash comfortably and stops a repeat.
+          MAX_BYTES=${CORE_ARCHIVE_MAX_BYTES:-8589934592}
+          df -Pk "$CORE_DIR" 2>/dev/null || true
+          df -Pk . || true
+          if ! ls "$CORE_DIR"/core.* >/dev/null 2>&1; then
             echo "CORE_FILES_FOUND=false" >> $GITHUB_ENV
-            echo "No core files found in tmp/core"
+            echo "No core files found in $CORE_DIR"
+            exit 0
           fi
+          raw=$(( $(du -ck "$CORE_DIR"/core.* 2>/dev/null | tail -1 | cut -f1) * 1024 ))
+          # The archive is written here, not into CORE_DIR, and on these
+          # runners that is a different filesystem: measuring the wrong one
+          # lets tar fail past the guard and leave a partial archive behind.
+          avail=$(( $(df -Pk . | tail -1 | awk '{print $4}') * 1024 ))
+          echo "core dumps: $raw bytes | free where the archive goes: $avail bytes | cap: $MAX_BYTES bytes"
+          if [ "$raw" -gt "$MAX_BYTES" ]; then
+            echo "CORE_FILES_FOUND=false" >> $GITHUB_ENV
+            echo "Not archiving: $raw bytes of dumps is over the $MAX_BYTES cap."
+            echo "The stack is in the Collect crash diagnostics step above."
+            exit 0
+          fi
+          if [ "$avail" -lt "$raw" ]; then
+            echo "CORE_FILES_FOUND=false" >> $GITHUB_ENV
+            echo "Not archiving: $avail bytes free is less than the $raw bytes to compress."
+            echo "The stack is in the Collect crash diagnostics step above."
+            exit 0
+          fi
+          echo "CORE_FILES_FOUND=true" >> $GITHUB_ENV
+          tar -czf core-files-macos-arm64.tar.gz "$CORE_DIR"/core.*
+          ls -lh core-files-macos-arm64.tar.gz
         continue-on-error: true
       - name: Upload core files artifact
-        if: always() && env.CORE_FILES_FOUND == 'true'
+        if: failure() && env.CORE_FILES_FOUND == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: core-files-macos-arm64
           path: core-files-macos-arm64.tar.gz
+      # Unconditional, unlike the collection above. A dump of this engine runs
+      # to gigabytes and /tmp/core is shared and outlives the job on a
+      # self-hosted runner, so leaving one behind fills the disk and fails some
+      # later job for a reason that has nothing to do with it. That is most
+      # likely on exactly the runs that collect nothing: a crash that did not
+      # fail its step leaves a dump no one will ever come looking for.
+          # A dump is only worth keeping while someone is still
+          # looking at the failure it came from.
+          retention-days: 7
+      - name: Remove core dumps
+        if: always()
+        continue-on-error: true
+        run: |
+          for d in /tmp/core tmp/core; do
+            [ -d "$d" ] || continue
+            echo "$d holds $(du -sh "$d" 2>/dev/null | cut -f1)"
+            rm -f "$d"/core.* 2>/dev/null || sudo rm -f "$d"/core.* 2>/dev/null || true
+          done
+          echo "core dumps removed"
       - name: Show files
         run: ls -lh dist
         shell: bash
@@ -759,7 +965,7 @@ jobs:
           chmod 0644 chdb.h chdb.hpp
           tar -czvf macos-arm64-libchdb.tar.gz libchdb.so chdb.h chdb.hpp
       - name: Package libchdb.a
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         run: |
           cp programs/local/chdb.h chdb.h
           cp programs/local/chdb.hpp chdb.hpp
@@ -784,6 +990,16 @@ jobs:
           gh release upload ${{ github.ref_name }} macos-arm64-debuginfo.tar.gz --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      # The nightly's test results, for its dashboard, also when the tests failed; a
+      # failed upload must not keep the nightly wheel upload below from running.
+      - name: Upload test results
+        if: always() && needs.build_universal_wheel_on_linux.outputs.nightly == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-macos-arm64
+          path: junit/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: chdb-artifacts-macos-arm64
@@ -793,14 +1009,29 @@ jobs:
             ./macos-arm64-libchdb-static.tar.gz
             ./macos-arm64-debuginfo.tar.gz
           overwrite: true
+      # The build of a merged sync feeds the nightly release directly;
+      # nightly_publish.yml finishes it once all four platforms are done.
+      - name: Upload the wheel to the nightly release
+        if: needs.build_universal_wheel_on_linux.outputs.nightly == 'true' && vars.NIGHTLY_PUBLISH_ENABLED == 'true'
+        run: .github/nightly/upload_wheel.sh dist/chdb_core-*.whl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      # A release goes to PyPI, a candidate does not, and a release opts out by
+      # saying [no-pypi] in its notes. The script owns that policy and logs
+      # which way it went; see it for why the quota makes the opt-out worth
+      # having, and why the notes are where it lives. The GitHub release above
+      # is not gated by any of it.
       - name: Upload pypi
-        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'rc')
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
+          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || exit 0
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9
           python -m twine upload dist/chdb_core-*.whl
         env:
+          # Reads the release notes the decision is written in.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
       # NOTE: chdb-core-lite PyPI publishing temporarily disabled; uncomment to re-enable.

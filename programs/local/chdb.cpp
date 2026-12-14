@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include "chdb.h"
 #include "chdb-internal.h"
 #include "ChunkCollectorOutputFormat.h"
@@ -5,15 +6,23 @@
 
 #include <csignal>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <tuple>
 #include <ChdbClient.h>
 #include <EmbeddedServer.h>
+#include <Interpreters/DatabaseCatalog.h>
 #if USE_PYTHON
 #    include <PythonTableCache.h>
 #endif
 #include <IO/SharedThreadPools.h>
+/// chdb: `DB::LocalServer app` below needs the types LocalServer.h only declares (its unique_ptr members).
+#include <Server/TCPServer.h>
 #include <Common/AsynchronousMetrics.h>
+#include <Common/EventNotifier.h>
 #include <Common/MemoryTracker.h>
+#include <Common/quoteString.h>
 #include <Common/SignalHandlers.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
@@ -30,6 +39,7 @@ void chdb_musl_compile_stub(int arg)
 #endif
 
 #if USE_JEMALLOC
+#    include <Common/Jemalloc.h>
 #    include <Common/memory.h>
 #endif
 
@@ -53,29 +63,40 @@ namespace CHDB
 extern "C"
 {
     extern chdb_state chdb_arrow_scan(chdb_connection, const char *, chdb_arrow_stream);
+    extern chdb_result * chdb_insert_arrow_array(
+        chdb_connection, const char *, chdb_arrow_schema, chdb_arrow_array, const chdb_arrow_insert_options *);
+    extern chdb_result * chdb_insert_arrow_stream(
+        chdb_connection, const char *, chdb_arrow_stream, const chdb_arrow_insert_options *);
     extern chdb_result * chdb_query_arrow(chdb_connection, const char *, chdb_arrow_stream, const chdb_arrow_options *);
     extern chdb_result * chdb_query_arrow_n(chdb_connection, const char *, size_t, chdb_arrow_stream, const chdb_arrow_options *);
     extern chdb_result * chdb_stream_query_arrow(chdb_connection, const char *, const chdb_arrow_options *);
     extern chdb_result * chdb_stream_query_arrow_n(chdb_connection, const char *, size_t, const chdb_arrow_options *);
     extern chdb_state chdb_stream_fetch_arrow(chdb_connection, chdb_result *, chdb_arrow_stream);
+    extern chdb_result * chdb_create_scalar_function(chdb_connection, const char *, const chdb_scalar_function_options *);
+    extern chdb_result * chdb_register_table(
+        chdb_connection, const char *, const chdb_column_source * const *, size_t, uint64_t, void *, void (*)(void *));
     /// ADBC entrypoint (chdb-adbc.cpp). Anchor declaration with erased pointer
     /// types — C linkage, address-only use; real signature is in adbc/adbc.h.
     /// Return type matches AdbcStatusCode (uint8_t) without pulling in adbc.h.
     extern unsigned char chdb_adbc_init(int, void *, void *);
 }
 
-/// Force-link references: chdb-arrow.cpp.o and chdb-arrow-output.cpp.o each
-/// live in their own translation unit and have no internal callers, so the
-/// linker would discard them under --gc-sections / .a archive semantics
-/// when libchdb.so is linked from main.cpp's perspective. Taking the
-/// address of one entry point from each .o keeps the whole .o alive.
+/// Force-link references: chdb-arrow.cpp.o, chdb-arrow-insert.cpp.o,
+/// chdb-arrow-output.cpp.o, chdb-udf.cpp.o and chdb-columns.cpp.o each live in their own translation unit and have
+/// no internal callers, so the linker would discard them under --gc-sections /
+/// .a archive semantics when libchdb.so is linked from main.cpp's perspective.
+/// Taking the address of one entry point from each .o keeps the whole .o alive.
 [[maybe_unused]] void * force_link_arrow_functions[] = {
     reinterpret_cast<void*>(chdb_arrow_scan),
+    reinterpret_cast<void*>(chdb_insert_arrow_array),
+    reinterpret_cast<void*>(chdb_insert_arrow_stream),
     reinterpret_cast<void*>(chdb_query_arrow),
     reinterpret_cast<void*>(chdb_query_arrow_n),
     reinterpret_cast<void*>(chdb_stream_query_arrow),
     reinterpret_cast<void*>(chdb_stream_query_arrow_n),
     reinterpret_cast<void*>(chdb_stream_fetch_arrow),
+    reinterpret_cast<void*>(chdb_create_scalar_function),
+    reinterpret_cast<void*>(chdb_register_table),
     reinterpret_cast<void*>(chdb_adbc_init)
 };
 #endif
@@ -132,6 +153,16 @@ std::unique_ptr<MaterializedQueryResult> pyEntryClickHouseLocal(int argc, char *
     try
     {
         std::lock_guard<std::mutex> lock(CHDB_MUTEX);
+        /// chdb_spec: every call boots a LocalServer, whose global context initializes the
+        /// process-wide EventNotifier (Context::makeGlobalContext), and nothing shut it down, so
+        /// from the second call in a process on, startup threw "EventNotifier is initialized
+        /// twice". Shut it down once this call's server is gone, as EmbeddedServer::cleanup does
+        /// for a connection's engine -- unless a connection is open: then the notifier is that
+        /// engine's (and this server could not start, the catalog being taken).
+        SCOPE_EXIT({
+            if (!DB::EmbeddedServer::hasActiveClients())
+                DB::EventNotifier::shutdown();
+        });
         DB::ThreadStatus thread_status;
         DB::LocalServer app;
         app.init(argc, argv);
@@ -140,7 +171,9 @@ std::unique_ptr<MaterializedQueryResult> pyEntryClickHouseLocal(int argc, char *
         /// on SIGSEGV/SIGILL/etc.  This is a no-op when the caller has opted out via
         /// chdb_set_signal_handlers_enabled(0), and it is safe to call on every query
         /// because addSignalHandler() is idempotent with respect to the OS handler.
+#if !defined(OS_WINDOWS)
         HandledSignals::instance().setupCommonDeadlySignalHandlers();
+#endif
 
         int ret = app.run();
         std::unique_ptr<MaterializedQueryResult> result;
@@ -154,27 +187,18 @@ std::unique_ptr<MaterializedQueryResult> pyEntryClickHouseLocal(int argc, char *
             result = std::make_unique<MaterializedQueryResult>(app.getErrorMsg());
         }
 
-        if (HandledSignals::disable_signal_handlers.load(std::memory_order_relaxed))
-            chdb_reset_signal_handlers();
-
         return result;
     }
     catch (const DB::Exception & e)
     {
-        if (HandledSignals::disable_signal_handlers.load(std::memory_order_relaxed))
-            chdb_reset_signal_handlers();
         throw std::domain_error(DB::getExceptionMessage(e, false));
     }
     catch (const boost::program_options::error & e)
     {
-        if (HandledSignals::disable_signal_handlers.load(std::memory_order_relaxed))
-            chdb_reset_signal_handlers();
         throw std::invalid_argument("Bad arguments: " + std::string(e.what()));
     }
     catch (...)
     {
-        if (HandledSignals::disable_signal_handlers.load(std::memory_order_relaxed))
-            chdb_reset_signal_handlers();
         throw std::domain_error(DB::getCurrentExceptionMessage(true));
     }
 }
@@ -231,9 +255,6 @@ chdb_connection * connect_chdb_with_exception(int argc, char ** argv)
         conn->connected = true;
         auto conn_ptr = std::make_unique<chdb_conn *>(conn.get());
 
-        if (HandledSignals::disable_signal_handlers.load(std::memory_order_relaxed))
-            chdb_reset_signal_handlers();
-
         client.release();
         conn.release();
         return reinterpret_cast<chdb_connection *>(conn_ptr.release());
@@ -241,6 +262,11 @@ chdb_connection * connect_chdb_with_exception(int argc, char ** argv)
     catch (const DB::Exception & e)
     {
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Failed to create connection: {}", DB::getExceptionMessage(e, false));
+    }
+    catch (const Poco::Exception & e)
+    {
+        /// what() of a Poco exception is only its class name ("System exception"); the message is in displayText().
+        throw std::domain_error(std::string("Connection failed: ") + e.displayText());
     }
     catch (const std::exception & e)
     {
@@ -268,18 +294,29 @@ using namespace CHDB;
 
 local_result * query_stable(int argc, char ** argv)
 {
-    auto query_result = pyEntryClickHouseLocal(argc, argv);
-    if (!query_result->getError().empty() || query_result->result_buffer == nullptr)
-        return nullptr;
+    /// pyEntryClickHouseLocal reports bad arguments and engine errors by throwing. No C++
+    /// exception may leave a C API function: the host has its own C++ runtime, and an
+    /// exception thrown by chDB's private one terminates the process when it reaches the
+    /// host's frames. nullptr is this function's only error signal.
+    try
+    {
+        auto query_result = pyEntryClickHouseLocal(argc, argv);
+        if (!query_result->getError().empty() || query_result->result_buffer == nullptr)
+            return nullptr;
 
-    local_result * res = new local_result;
-    res->len = query_result->result_buffer->size();
-    res->buf = query_result->result_buffer->data();
-    res->_vec = query_result->result_buffer.release();
-    res->rows_read = query_result->rows_read;
-    res->bytes_read = query_result->bytes_read;
-    res->elapsed = query_result->elapsed;
-    return res;
+        local_result * res = new local_result;
+        res->len = query_result->result_buffer->size();
+        res->buf = query_result->result_buffer->data();
+        res->_vec = query_result->result_buffer.release();
+        res->rows_read = query_result->rows_read;
+        res->bytes_read = query_result->bytes_read;
+        res->elapsed = query_result->elapsed;
+        return res;
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
 }
 
 void free_result(local_result * result)
@@ -542,12 +579,7 @@ chdb_connection * chdb_connect(int argc, char ** argv)
 {
     try
     {
-        auto * conn = connect_chdb_with_exception(argc, argv);
-
-        if (HandledSignals::disable_signal_handlers.load(std::memory_order_relaxed))
-            chdb_reset_signal_handlers();
-
-        return conn;
+        return connect_chdb_with_exception(argc, argv);
     }
     catch (const DB::Exception & e)
     {
@@ -722,20 +754,19 @@ DB::NameToNameMap buildParameterMap(
     return params;
 }
 
-CApiQueryParameterGuard::CApiQueryParameterGuard(DB::ChdbClient * client_, const DB::NameToNameMap & params)
-    : client(client_)
+CApiQueryParameterGuard::CApiQueryParameterGuard(DB::ChdbClient * client, const DB::NameToNameMap & params)
 {
     if (client && !params.empty())
     {
-        client->setQueryParameters(params);
+        std::tie(previous_client, previous_params) = DB::ChdbClient::setCallQueryParameters({client, &params});
         applied = true;
     }
 }
 
 CApiQueryParameterGuard::~CApiQueryParameterGuard()
 {
-    if (client && applied)
-        client->clearQueryParameters();
+    if (applied)
+        DB::ChdbClient::setCallQueryParameters({previous_client, previous_params});
 }
 
 } // namespace CHDB
@@ -1365,17 +1396,276 @@ const char * chdb_result_error(chdb_result * result)
     return query_result->getError().c_str();
 }
 
+namespace
+{
+const std::vector<std::string> * resultColumnField(chdb_result * result, int col, bool names)
+{
+    if (!result || col < 0)
+        return nullptr;
+    auto * query_result = reinterpret_cast<QueryResult *>(result);
+    const auto & field = names ? query_result->column_names : query_result->column_types;
+    return static_cast<size_t>(col) < field.size() ? &field : nullptr;
+}
+}
+
+int chdb_result_column_count(chdb_result * result)
+{
+    if (!result)
+        return 0;
+
+    auto * query_result = reinterpret_cast<QueryResult *>(result);
+    return static_cast<int>(query_result->column_names.size());
+}
+
+const char * chdb_result_column_name(chdb_result * result, int col)
+{
+    const auto * names = resultColumnField(result, col, /*names=*/true);
+    return names ? (*names)[col].c_str() : nullptr;
+}
+
+const char * chdb_result_column_type(chdb_result * result, int col)
+{
+    const auto * types = resultColumnField(result, col, /*names=*/false);
+    return types ? (*types)[col].c_str() : nullptr;
+}
+
 const char * chdb_version(void)
 {
     return CHDB_VERSION;
 }
 
+namespace CHDB
+{
+namespace
+{
+
+/// Backup and restore differ only in the keyword and the direction word, so
+/// one builder writes both. The caller hands us a bare database name and a
+/// bare path; we quote each for the syntactic position it lands in, which is
+/// the whole point of taking them apart instead of accepting a SQL string.
+/// A path the engine will read the same way we do.
+///
+/// `backups.allowed_path` resolves a relative value against the data
+/// directory, and a relative archive path then resolves against *that*, so a
+/// caller passing `backups/x.tar.gz` lands two directories deeper than it
+/// meant and only finds out by looking. There is no reading of a relative
+/// path here that is both obvious and correct, so refuse it. Refuse a missing
+/// directory too: the engine's own message for it names the allow-list rather
+/// than the directory, which sends people to the wrong place.
+void checkArchivePath(std::string_view what, std::string_view file_path, bool must_exist)
+{
+    if (file_path.empty())
+        throw std::invalid_argument(std::string(what) + " must not be empty");
+    /// A null byte would end the string the lexer sees while leaving the rest
+    /// of the argument behind it, so refuse rather than truncate.
+    if (file_path.find('\0') != std::string_view::npos)
+        throw std::invalid_argument(std::string(what) + " must not contain a null byte");
+
+    const std::filesystem::path path = pathFromString(file_path);
+    if (!path.is_absolute())
+        throw std::invalid_argument(
+            std::string(what) + " must be absolute: a relative path resolves against backups.allowed_path, "
+            "which itself resolves against the data directory");
+
+    const auto parent = path.parent_path();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(parent, ec))
+        throw std::invalid_argument(
+            "Directory '" + pathToString(parent) + "' does not exist; create it, or point " + std::string(what)
+            + " somewhere that does. It must also be covered by backups.allowed_path");
+
+    if (must_exist && !std::filesystem::is_regular_file(path, ec))
+        throw std::invalid_argument("Backup archive '" + pathToString(path) + "' does not exist");
+}
+
+String buildBackupOrRestoreQuery(
+    bool restore, std::string_view database, std::string_view file_path, std::string_view base_file_path)
+{
+    if (database.empty())
+        throw std::invalid_argument("Database name must not be empty");
+    if (database.find('\0') != std::string_view::npos)
+        throw std::invalid_argument("Database name must not contain a null byte");
+
+    checkArchivePath(restore ? "Source archive path" : "Destination archive path", file_path, /*must_exist=*/restore);
+
+    String query = (restore ? "RESTORE DATABASE " : "BACKUP DATABASE ") + DB::backQuote(database)
+        + (restore ? " FROM File(" : " TO File(") + DB::quoteString(file_path) + ")";
+
+    if (!base_file_path.empty())
+    {
+        if (restore)
+            throw std::invalid_argument("A base archive applies to backup only; RESTORE reads the base named in the archive");
+
+        checkArchivePath("Base archive path", base_file_path, /*must_exist=*/true);
+        query += " SETTINGS base_backup = File(" + DB::quoteString(base_file_path) + ")";
+    }
+
+    return query;
+}
+
+chdb_result * runBackupOrRestore(
+    chdb_connection conn,
+    bool restore,
+    const char * database,
+    size_t database_len,
+    const char * file_path,
+    size_t file_path_len,
+    const char * base_file_path,
+    size_t base_file_path_len)
+{
+    if (!conn)
+        return reinterpret_cast<chdb_result *>(new MaterializedQueryResult("Unexpected null connection"));
+
+    auto * connection = reinterpret_cast<chdb_conn *>(conn);
+    if (!checkConnectionValidity(connection))
+        return reinterpret_cast<chdb_result *>(new MaterializedQueryResult("Invalid or closed connection"));
+
+    try
+    {
+        const auto query = buildBackupOrRestoreQuery(
+            restore,
+            std::string_view(database ? database : "", database ? database_len : 0),
+            std::string_view(file_path ? file_path : "", file_path ? file_path_len : 0),
+            std::string_view(base_file_path ? base_file_path : "", base_file_path ? base_file_path_len : 0));
+
+        /// Neither statement returns rows; the format only names the empty
+        /// buffer's encoding.
+        static constexpr std::string_view result_format = "CSV";
+        auto * client = static_cast<DB::ChdbClient *>(connection->server);
+        auto query_result
+            = client->executeMaterializedQuery(query.data(), query.size(), result_format.data(), result_format.size());
+        return reinterpret_cast<chdb_result *>(query_result.release());
+    }
+    catch (const std::exception & e)
+    {
+        return reinterpret_cast<chdb_result *>(new MaterializedQueryResult(std::string("Error: ") + e.what()));
+    }
+    catch (...)
+    {
+        return reinterpret_cast<chdb_result *>(new MaterializedQueryResult(DB::getCurrentExceptionMessage(true)));
+    }
+}
+
+}
+}
+
+chdb_result * chdb_backup_database_n(
+    chdb_connection conn,
+    const char * database,
+    size_t database_len,
+    const char * file_path,
+    size_t file_path_len,
+    const char * base_file_path,
+    size_t base_file_path_len)
+{
+    return CHDB::runBackupOrRestore(
+        conn, /*restore=*/false, database, database_len, file_path, file_path_len, base_file_path, base_file_path_len);
+}
+
+chdb_result * chdb_restore_database_n(
+    chdb_connection conn, const char * database, size_t database_len, const char * file_path, size_t file_path_len)
+{
+    return CHDB::runBackupOrRestore(
+        conn, /*restore=*/true, database, database_len, file_path, file_path_len, /*base_file_path=*/nullptr, 0);
+}
+
+chdb_state chdb_classify_query_n(
+    chdb_connection conn,
+    const char * sql,
+    size_t sql_len,
+    const char * target_database,
+    size_t target_database_len,
+    chdb_query_analysis_v1 * out_analysis)
+{
+    if (!conn || !out_analysis)
+        return CHDBError;
+
+    /// The caller declares how much room it has. Anything smaller than the
+    /// header we would write past is a mismatched build, not a smaller
+    /// version -- refuse rather than scribble outside it.
+    const uint32_t declared_size = out_analysis->struct_size;
+    if (declared_size < sizeof(chdb_query_analysis_v1))
+        return CHDBError;
+
+    auto * connection = reinterpret_cast<chdb_conn *>(conn);
+    if (!checkConnectionValidity(connection))
+        return CHDBError;
+
+    try
+    {
+        auto * client = static_cast<DB::ChdbClient *>(connection->server);
+        client->analyzeQuery(
+            sql,
+            sql_len,
+            std::string_view(target_database ? target_database : "", target_database ? target_database_len : 0),
+            *out_analysis);
+        out_analysis->struct_size = declared_size;
+        return CHDBSuccess;
+    }
+    catch (...)
+    {
+        return CHDBError;
+    }
+}
+
+chdb_state chdb_set(chdb_connection conn, const char * key, const char * value)
+{
+    if (!conn || !key)
+        return CHDBError;
+
+    auto * connection = reinterpret_cast<chdb_conn *>(conn);
+    if (!checkConnectionValidity(connection))
+        return CHDBError;
+
+    try
+    {
+        auto * client = static_cast<DB::ChdbClient *>(connection->server);
+        const std::string value_str = value ? value : "";
+        client->setConnectionSetting(key, value ? &value_str : nullptr);
+        return CHDBSuccess;
+    }
+    catch (...)
+    {
+        return CHDBError;
+    }
+}
+
+const char * chdb_get(chdb_connection conn, const char * key)
+{
+    if (!conn || !key)
+        return nullptr;
+
+    auto * connection = reinterpret_cast<chdb_conn *>(conn);
+    if (!checkConnectionValidity(connection))
+        return nullptr;
+
+    try
+    {
+        /// Per thread, so the pointer outlives the connection and threads don't clobber it.
+        thread_local std::string value;
+        auto * client = static_cast<DB::ChdbClient *>(connection->server);
+        if (!client->getConnectionSetting(key, value))
+            return nullptr;
+        return value.c_str();
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+}
+
 void chdb_set_signal_handlers_enabled(int enabled)
 {
+#if defined(OS_WINDOWS)
+    /// Windows reports faults through SEH, and chDB installs no signal handlers there,
+    /// so there is nothing to enable or take back. Kept as a no-op for the C ABI.
+    (void)enabled;
+#else
     HandledSignals::disable_signal_handlers.store(!enabled, std::memory_order_relaxed);
 
     if (!enabled)
         chdb_reset_signal_handlers();
+#endif
 }
 
 chdb_state chdb_shutdown(void)
@@ -1399,6 +1689,17 @@ chdb_state chdb_shutdown(void)
     if (!DB::EmbeddedServer::beginShutdown())
         return CHDBError;
 
+    /// chdb_spec: Closing the last client is not proof that Context and its
+    /// catalog finished shutting down. Do not destroy pools beneath a catalog
+    /// left alive by an exception in embedded cleanup.
+    if (!DB::EmbeddedServer::lastCleanupSucceeded() || DB::DatabaseCatalog::isAvailable())
+    {
+        std::fputs("chDB shutdown refused: Context/catalog cleanup did not complete\n", stderr);
+        return CHDBError;
+    }
+    /// chdb_spec: end embedded catalog-before-pool invariant.
+
+    const char * shutdown_stage = "static thread pools";
     try
     {
         /// Order matters: the shared pools run their workers on threads borrowed
@@ -1406,15 +1707,35 @@ chdb_state chdb_shutdown(void)
         /// a worker parked inside a shared pool.
         DB::StaticThreadPool::shutdownAll();
 
+        shutdown_stage = "global thread pool";
         /// Declines to join, and logs which pools are to blame, when a job still
         /// holds a pool thread -- a pool owned by some static-lifetime object we
         /// cannot reach, such as a filesystem cache. Those threads then outlive
         /// this call, as they did before it existed, so report the failure.
         if (!GlobalThreadPool::shutdownAndJoin())
+        {
+            std::fputs("chDB shutdown failed: global thread pool did not become idle\n", stderr);
             return CHDBError;
+        }
+
+#if USE_JEMALLOC
+        /// chdb_spec: the engine turns jemalloc's background purge threads on when it starts
+        /// (jemalloc_enable_background_threads), and they outlived this call. A host that unloaded
+        /// the library afterwards (dlclose, as Deno does at exit) then had them wake up in code that
+        /// was no longer mapped. Turning them off joins them.
+        shutdown_stage = "jemalloc background threads";
+        DB::Jemalloc::setBackgroundThreads(false);
+#endif
+    }
+    catch (const std::exception & e)
+    {
+        std::fprintf(stderr, "chDB shutdown failed during %s: %s\n", shutdown_stage, e.what());
+        DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+        return CHDBError;
     }
     catch (...)
     {
+        std::fprintf(stderr, "chDB shutdown failed during %s: unknown exception\n", shutdown_stage);
         DB::tryLogCurrentException(__PRETTY_FUNCTION__);
         return CHDBError;
     }
@@ -1428,7 +1749,12 @@ chdb_state chdb_shutdown(void)
 
 void chdb_reset_signal_handlers(void)
 {
-    static constexpr int deadly_signals[] = {SIGABRT, SIGSEGV, SIGILL, SIGBUS, SIGSYS, SIGFPE, SIGTSTP, SIGTRAP};
+#if defined(OS_HAS_SIGNAL_HANDLERS)
+    /// No instance means chDB never installed a handler, so there is nothing of ours
+    /// to take back. Do not construct the singleton just to find that out.
+    auto * instance = HandledSignals::tryGetInstance();
+    if (!instance)
+        return;
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -1439,17 +1765,30 @@ void chdb_reset_signal_handlers(void)
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
 
-    for (int sig : deadly_signals)
-        sigaction(sig, &sa, nullptr);
+    /// Serialize against concurrent appends in addSignalHandler(), which a query or a
+    /// connect on another thread can be doing right now, and against other concurrent
+    /// callers. This is a leaf lock: nothing is acquired while holding it.
+    std::lock_guard<std::mutex> lock(instance->handled_signals_mutex);
 
-    if (auto * instance = HandledSignals::tryGetInstance())
+    /// Only the signals chDB actually installed a handler for. Resetting a fixed list of
+    /// deadly signals instead would hand SIG_DFL to signals the embedding process owns,
+    /// which is fatal for a host that recovers from them as a matter of course -- a JVM
+    /// turns SIGSEGV into NullPointerException and SIGFPE into ArithmeticException.
+    /// A signal can have several records (one per handler that replaced another), so walk
+    /// the list through a seen-set to reset each signal once.
+    sigset_t already_reset;
+    sigemptyset(&already_reset);
+    /// `handled_signals` also records the action each install replaced (HandledSignals::reset()
+    /// restores those, ClickHouse#133286); this function keeps its documented SIG_DFL.
+    for (const auto & handled_signal : instance->handled_signals)
     {
-        /// Serialize the clear against concurrent appends in addSignalHandler()
-        /// (e.g. the EmbeddedServer connect path, which runs outside CHDB_MUTEX) and
-        /// against other concurrent chdb_reset_signal_handlers() callers. This leaf lock
-        /// is acquired last and released here, so it cannot deadlock with CHDB_MUTEX even
-        /// when this function is called while CHDB_MUTEX is held (pyEntryClickHouseLocal).
-        std::lock_guard<std::mutex> lock(instance->handled_signals_mutex);
-        instance->handled_signals.clear();
+        const int sig = handled_signal.first;
+        if (sigismember(&already_reset, sig) == 1)
+            continue;
+        sigaddset(&already_reset, sig);
+        sigaction(sig, &sa, nullptr);
     }
+
+    instance->handled_signals.clear();
+#endif
 }

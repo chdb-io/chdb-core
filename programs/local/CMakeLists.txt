@@ -7,9 +7,14 @@ if (OS_WASM)
     set (CLICKHOUSE_LOCAL_SOURCES
         chdb.cpp
         ChunkCollectorOutputFormat.cpp
+        ChdbSettingsOverrides.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
+        InstancePaths.cpp
+        LocalFilesystemRestriction.cpp
         ChdbClient.cpp
+        QueryClassifier.cpp
     )
 else()
     set (CLICKHOUSE_LOCAL_SOURCES
@@ -18,9 +23,14 @@ else()
         ArrowStreamWrapper.cpp
         ArrowTableReader.cpp
         ChunkCollectorOutputFormat.cpp
+        ChdbSettingsOverrides.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
+        InstancePaths.cpp
+        LocalFilesystemRestriction.cpp
         ChdbClient.cpp
+        QueryClassifier.cpp
     )
 
     # Arrow C Data Interface API + ADBC driver, compiled into both libchdb
@@ -28,13 +38,25 @@ else()
     # so the wheel doubles as the ADBC driver.
     set (CHDB_ARROW_SOURCES
         chdb-arrow.cpp
+        chdb-arrow-insert.cpp
         chdb-arrow-output.cpp
         chdb-adbc.cpp
+        chdb-udf.cpp
+        ArrowStreamRegistry.cpp
         ArrowStreamSource.cpp
+        ArrowUDFConversion.cpp
+        CApiScalarUDF.cpp
         StorageArrowStream.cpp
         TableFunctionArrowStream.cpp
     )
-    set (CLICKHOUSE_LOCAL_SOURCES ${CLICKHOUSE_LOCAL_SOURCES} ${CHDB_ARROW_SOURCES})
+    # Host columns: tables read from the caller's memory and results kept as
+    # column views, also in both libchdb and the Python module.
+    set (CHDB_COLUMNS_SOURCES
+        chdb-columns.cpp
+        ColumnsResult.cpp
+        HostColumns.cpp
+    )
+    set (CLICKHOUSE_LOCAL_SOURCES ${CLICKHOUSE_LOCAL_SOURCES} ${CHDB_ARROW_SOURCES} ${CHDB_COLUMNS_SOURCES})
 endif()
 
 # Add force function references only for static library builds
@@ -53,6 +75,9 @@ if (USE_PYTHON)
         LocalChdb.cpp
         LocalServer.cpp
         EmbeddedServer.cpp
+        EmbeddedKeeper.cpp
+        InstancePaths.cpp
+        LocalFilesystemRestriction.cpp
         ChdbClient.cpp
         NumpyArray.cpp
         NumpyNestedTypes.cpp
@@ -63,6 +88,7 @@ if (USE_PYTHON)
         PandasDataFrame.cpp
         PandasDataFrameBuilder.cpp
         PandasScan.cpp
+        PolarsDataFrame.cpp
         AIQueryProcessor.cpp
         PyArrowStreamFactory.cpp
         PyArrowTable.cpp
@@ -71,7 +97,12 @@ if (USE_PYTHON)
         PythonDict.cpp
         ChdbGlobalFunctions.cpp
         ChdbPyType.cpp
+        PythonAggregateUDF.cpp
+        PythonArrowUDF.cpp
         PythonScalarUDF.cpp
+        PythonUDAFRegistry.cpp
+        PythonUDFCommon.cpp
+        PythonUDFConversion.cpp
         PythonUDFRegistry.cpp
         PyBorrowGuard.cpp
         PythonArrowStream.cpp
@@ -120,10 +151,19 @@ if (USE_PYTHON)
     endif()
 
     # remove all warnings, because pybind11 will generate a lot of warnings
+    set(CHDB_SOURCES_COMPILE_FLAGS "-w")
+    if (OS_WINDOWS)
+        # chdb_spec: pybind11's non_limited_api.h includes <windows.h> before any ClickHouse
+        # header, which leaves macros such as DELETE, IN, OUT, ERROR, TRUE and FALSE defined for
+        # the rest of the translation unit. Including Poco's UnWindows.h first gets windows.h
+        # through its include guard with those macros undefined again.
+        string(APPEND CHDB_SOURCES_COMPILE_FLAGS
+            " -include ${ClickHouse_SOURCE_DIR}/base/poco/Foundation/include/Poco/UnWindows.h")
+    endif()
     foreach(_file ${CHDB_SOURCES})
         set_source_files_properties(${_file}
             PROPERTIES COMPILE_FLAGS
-            "-w"
+            "${CHDB_SOURCES_COMPILE_FLAGS}"
         )
     endforeach(_file)
 endif()
@@ -168,11 +208,19 @@ if (USE_PYTHON)
     if (OS_LINUX)
         target_compile_options(clickhouse-local-lib PRIVATE -Wno-poison-system-directories)
     endif()
+    if (OS_WINDOWS)
+        # chdb_spec: a PE module resolves every import at link time, so the stable-ABI import
+        # library python3.lib (python3.dll) is linked here; the 3.9 one, so the module never needs
+        # a function newer Pythons added. MS_WIN64 is defined by pyconfig.h of 3.9-3.11 only for
+        # MSVC; without it Py_ssize_t is 32 bits.
+        if (NOT DEFINED CHDB_PYTHON_LIB_DIR_PREFIX)
+            set(CHDB_PYTHON_LIB_DIR_PREFIX "${CHDB_PYTHON_INCLUDE_DIR_PREFIX}")
+        endif()
+        target_compile_definitions(clickhouse-local-lib PRIVATE "MS_WIN64=")
+        target_link_libraries(clickhouse-local-lib PRIVATE "${CHDB_PYTHON_LIB_DIR_PREFIX}/3.9/python3.lib")
+    endif()
 endif()
 
-if (TARGET ch_rust::skim)
-    target_link_libraries(clickhouse-local-lib PRIVATE ch_rust::skim)
-endif()
 if (TARGET ch_contrib::azure_sdk)
     target_link_libraries(clickhouse-local-lib PRIVATE ch_contrib::azure_sdk)
 endif()

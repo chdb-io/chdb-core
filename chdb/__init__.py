@@ -3,46 +3,17 @@ import os
 import threading
 
 
-class ChdbError(Exception):
-    """Base exception class for chDB-related errors.
-
-    This exception is raised when chDB query execution fails or encounters
-    an error. It inherits from the standard Python Exception class and
-    provides error information from the underlying ClickHouse engine.
-
-    The exception message typically contains detailed error information
-    from ClickHouse, including syntax errors, type mismatches, missing
-    tables/columns, and other query execution issues.
-
-    Attributes:
-        args: Tuple containing the error message and any additional arguments
-
-    Examples:
-        >>> try:
-        ...     result = chdb.query("SELECT * FROM non_existent_table")
-        ... except chdb.ChdbError as e:
-        ...     print(f"Query failed: {e}")
-        Query failed: Table 'non_existent_table' doesn't exist
-
-        >>> try:
-        ...     result = chdb.query("SELECT invalid_syntax FROM")
-        ... except chdb.ChdbError as e:
-        ...     print(f"Syntax error: {e}")
-        Syntax error: Syntax error near 'FROM'
-
-    Note:
-        This exception is automatically raised by chdb.query() and related
-        functions when the underlying ClickHouse engine reports an error.
-        You should catch this exception when handling potentially failing
-        queries to provide appropriate error handling in your application.
-    """
+from ._exceptions import ChdbError
+from .polars_io import to_polars, _require_polars
 
 
 _arrow_format = set({"arrowtable"})
+_polars_format = set({"polars"})
 _df_format = set({"dataframe", "datastore"})
 _process_result_format_funs = {
     "arrowtable": lambda x: to_arrowTable(x),
     "datastore": lambda x: to_datastore(x),
+    "polars": lambda x: to_polars(x),
 }
 
 # If any UDF is defined, the path of the UDF will be set to this variable
@@ -51,30 +22,29 @@ _process_result_format_funs = {
 # UDF script path will be f"{g_udf_path}/{func_name}.py"
 g_udf_path = ""
 
-__version__ = "0.0.1b1"
+__version__ = "26.11.1"
 if sys.version_info[:2] >= (3, 7):
-    # get the path of the current file
     current_path = os.path.dirname(os.path.abspath(__file__))
-    # change the current working directory to the path of the current file
-    # and import _chdb then change the working directory back
-    cwd = os.getcwd()
-    os.chdir(current_path)
-    # Pre-load _chdb.abi3.so with RTLD_DEEPBIND so that its DT_NEEDED
+    # Pre-load the _chdb extension with RTLD_DEEPBIND so that its DT_NEEDED
     # dependency (pybind11 stubs) resolves weak operator new/delete from
-    # _chdb's jemalloc rather than from a global libstdc++ (e.g. ray, torch).
+    # _chdb's jemalloc rather than from a global libstdc++ (e.g. ray, torch),
+    # and _chdb's own operator new/delete win over a preloaded allocator's.
+    # Pick the file the import below loads: free-threading builds are not
+    # named _chdb.abi3.so.
     if sys.platform == "linux":
         import ctypes
+        import importlib.machinery
         _RTLD_DEEPBIND = 0x00008
-        try:
-            ctypes.CDLL(
-                os.path.join(current_path, "_chdb.abi3.so"),
-                mode=sys.getdlopenflags() | _RTLD_DEEPBIND,
-            )
-        except OSError:
-            pass
+        for _suffix in importlib.machinery.EXTENSION_SUFFIXES:
+            _ext_path = os.path.join(current_path, "_chdb" + _suffix)
+            if os.path.exists(_ext_path):
+                try:
+                    ctypes.CDLL(_ext_path, mode=sys.getdlopenflags() | _RTLD_DEEPBIND)
+                except OSError:
+                    pass
+                break
     from . import _chdb  # noqa
 
-    os.chdir(cwd)
     conn = _chdb.connect()
     engine_version = str(conn.query("SELECT version();", "CSV").bytes())[3:-4]
     conn.close()
@@ -166,6 +136,7 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
             - "Parquet" - Parquet format
             - "DataFrame" - Pandas DataFrame
             - "ArrowTable" - PyArrow Table
+            - "Polars" - Polars DataFrame
             - "Debug" - Enable verbose logging
 
         path (str, optional): Database file path. Defaults to "" (in-memory database).
@@ -184,6 +155,7 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
         - str: For text formats like CSV, JSON
         - pd.DataFrame: When output_format is "DataFrame" or "dataframe"
         - pa.Table: When output_format is "ArrowTable" or "arrowtable"
+        - pl.DataFrame: When output_format is "Polars" or "polars"
         - chdb result object: For other formats
 
     Raises:
@@ -243,7 +215,10 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
 
     lower_output_format = output_format.lower()
     result_func = _process_result_format_funs.get(lower_output_format, lambda x: x)
-    if lower_output_format in _arrow_format:
+    if lower_output_format in _polars_format:
+        # Fail before running the query, like Connection.query does.
+        _require_polars(f'output format "{output_format}"')
+    if lower_output_format in _arrow_format or lower_output_format in _polars_format:
         output_format = "Arrow"
 
     with g_conn_lock:
@@ -257,11 +232,12 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
         try:
             if lower_output_format in _df_format:
                 res = conn.query_df(sql, params=params)
-                return result_func(res)
-
-            res = conn.query(sql, output_format, params=params)
-
-            if res.has_error():
+            else:
+                res = conn.query(sql, output_format, params=params)
+        except RuntimeError as e:
+            raise ChdbError(str(e)) from e.with_traceback(None)
+        else:
+            if lower_output_format not in _df_format and res.has_error():
                 raise ChdbError(res.error_message())
             return result_func(res)
         finally:
@@ -278,11 +254,14 @@ sql = query
 PyReader = _chdb.PyReader
 create_function = _chdb.create_function
 drop_function = _chdb.drop_function
+create_aggregate_function = _chdb.create_aggregate_function
+drop_aggregate_function = _chdb.drop_aggregate_function
 NullHandling = _chdb.NullHandling
 ExceptionHandling = _chdb.ExceptionHandling
+UDFType = _chdb.UDFType
 
 from . import dbapi, session, udf, utils  # noqa: E402
-from .udf import func  # noqa: E402
+from .udf import agg, func  # noqa: E402
 from .state import connect  # noqa: E402
 
 __all__ = [
@@ -292,15 +271,19 @@ __all__ = [
     "query",
     "sql",
     "func",
+    "agg",
     "create_function",
     "drop_function",
+    "create_aggregate_function",
+    "drop_aggregate_function",
     "NullHandling",
     "ExceptionHandling",
+    "UDFType",
     "chdb_version",
     "engine_version",
-    "to_df",
     "to_arrowTable",
     "to_datastore",
+    "to_polars",
     "dbapi",
     "session",
     "udf",

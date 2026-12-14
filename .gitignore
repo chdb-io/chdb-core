@@ -1,6 +1,9 @@
 # local CI environment overrides (see ci/local.env.example)
 ci/local.env
 
+# scratch / temporary working files
+/tmp/
+
 # emacs files
 *~
 *\#
@@ -26,6 +29,7 @@ ci/local.env
 # logs
 *.log
 *.debuglog
+*.bashlog
 *.stderr
 *.stderr-fatal*
 *.stdout
@@ -41,7 +45,6 @@ xray-log.*
 /docs/tools/venv
 /docs/tools/translate/venv
 /docs/tools/translate/output.md
-/docs/en/single.md
 /docs/ru/single.md
 /docs/zh/single.md
 /docs/ja/single.md
@@ -49,6 +52,9 @@ xray-log.*
 
 # callgrind files
 callgrind.out.*
+
+# jemalloc heap profiles
+jeprof.*.heap
 
 # ignore kdevelop files
 *.kdev4
@@ -284,7 +290,15 @@ test_main
 /examples/chdbStreamInsertTest
 /examples/chdbStreamQueryEofTest
 /examples/chdbShutdownTest
+/examples/chdbDurableAbiTest
+/examples/chdbConnSetGetTest
+/examples/chdbResultSchemaTest
+/examples/chdbScalarUDFTest
+/examples/chdb_durable_abi_test_db
+/examples/chdb_durable_abi_test_backups
 libchdb.so
+# The split static library manifest (chdb/build/split_static_lib.py)
+libchdb_split.json
 *.gz
 *.bz2
 *.tgz

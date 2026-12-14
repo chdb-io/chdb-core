@@ -58,7 +58,10 @@
         /* Arrow Integration */
         chdb_arrow_scan;
         chdb_arrow_array_scan;
+        chdb_arrow_register_table;
         chdb_arrow_unregister_table;
+        chdb_insert_arrow_array;
+        chdb_insert_arrow_stream;
         chdb_query_arrow;
         chdb_query_arrow_n;
         chdb_stream_query_arrow;
@@ -67,9 +70,46 @@
         chdb_stream_query_arrow_with_params_n;
         chdb_stream_fetch_arrow;
 
+        /* Host Columns */
+        chdb_register_table;
+        chdb_unregister_table;
+        chdb_query_columns_n;
+        chdb_query_columns_with_params_n;
+        chdb_result_row_count;
+        chdb_result_chunk_count;
+        chdb_result_column;
+        chdb_column_layout;
+        chdb_column_type;
+        chdb_column_row_count;
+        chdb_column_value_width;
+        chdb_column_values;
+        chdb_column_offsets;
+        chdb_column_null_map;
+        chdb_column_child_count;
+        chdb_column_child;
+        chdb_column_child_name;
+
+        /* Scalar User-Defined Functions */
+        chdb_create_scalar_function;
+        chdb_drop_scalar_function;
+
         /* ADBC driver entrypoint */
         chdb_adbc_init;
         AdbcDriverInit;
+
+        /* Result Schema */
+        chdb_result_column_count;
+        chdb_result_column_name;
+        chdb_result_column_type;
+
+        /* Connection Settings */
+        chdb_set;
+        chdb_get;
+
+        /* Backup, Restore and Statement Classification */
+        chdb_backup_database_n;
+        chdb_restore_database_n;
+        chdb_classify_query_n;
 
         /* Signal Handler Control */
         chdb_set_signal_handlers_enabled;

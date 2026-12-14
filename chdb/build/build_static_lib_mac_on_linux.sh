@@ -7,6 +7,10 @@ build_type=${2:-RelWithDebInfo}
 MY_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 . ${MY_DIR}/../vars.sh cross-compile
 
+# The archive keeps a function only if ForceFunctionReferences.cpp references it; fail before
+# the build rather than ship an archive without the functions the file is missing.
+python3 ${MY_DIR}/generate_force_references.py --check
+
 # Validate architecture
 if [[ "$TARGET_ARCH" != "x86_64" && "$TARGET_ARCH" != "arm64" ]]; then
     echo "Error: Invalid architecture. Use 'x86_64' or 'arm64'"
@@ -88,7 +92,8 @@ GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=0"
 UNWIND="-DUSE_UNWIND=0"
 HDFS="-DENABLE_HDFS=0 -DENABLE_GSASL_LIBRARY=0 -DENABLE_KRB5=0"
 MYSQL="-DENABLE_MYSQL=1"
-ICU="-DENABLE_ICU=0"
+# ICU with a trimmed data set (135 KB instead of 33 MB), see contrib/icudata-minimal.
+ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=1"
 RUST_FEATURES="-DENABLE_RUST=0"
 JEMALLOC="-DENABLE_JEMALLOC=0"
 LLVM="-DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0"
@@ -113,19 +118,19 @@ CMAKE_ARGS="-DCMAKE_BUILD_TYPE=${build_type} \
     -DENABLE_AZURE_BLOB_STORAGE=1 -DENABLE_CLICKHOUSE_COPIER=0 -DENABLE_CLICKHOUSE_DISKS=0 -DENABLE_CLICKHOUSE_FORMAT=0 -DENABLE_CLICKHOUSE_GIT_IMPORT=0 \
     -DENABLE_AWS_S3=1 -DENABLE_HIVE=0 -DENABLE_AVRO=1 \
     -DENABLE_CLICKHOUSE_OBFUSCATOR=0 -DENABLE_CLICKHOUSE_ODBC_BRIDGE=0 -DENABLE_CLICKHOUSE_STATIC_FILES_DISK_UPLOADER=0 \
-    -DENABLE_KAFKA=1 -DENABLE_LIBPQXX=1 -DENABLE_NATS=0 -DENABLE_AMQPCPP=0 -DENABLE_NURAFT=0 \
-    -DENABLE_CASSANDRA=0 -DENABLE_ODBC=0 -DENABLE_NLP=0 \
+    -DENABLE_KAFKA=1 -DENABLE_LIBPQXX=1 -DENABLE_NATS=0 -DENABLE_AMQPCPP=0 -DENABLE_NURAFT=1 \
+    -DENABLE_CASSANDRA=0 -DENABLE_ODBC=0 ${NLP} \
     -DENABLE_LDAP=0 \
     -DENABLE_CLIENT_AI=1 \
     ${MYSQL} \
     -DUSE_MONGODB=1 \
     -DENABLE_USEARCH=1 -DENABLE_SIMSIMD=1 \
     ${HDFS} \
-    -DENABLE_LIBRARIES=0 -DENABLE_SQIDS=1 ${RUST_FEATURES} \
+    -DENABLE_LIBRARIES=0 -DENABLE_SQIDS=1 -DENABLE_ULID=1 ${RUST_FEATURES} \
     ${GLIBC_COMPATIBILITY} \
     -DENABLE_UTILS=0 ${LLVM} ${UNWIND} \
     ${ICU} -DENABLE_UTF8PROC=1 ${JEMALLOC} \
-    -DENABLE_PARQUET=1 -DENABLE_ROCKSDB=1 -DENABLE_SQLITE=1 -DENABLE_VECTORSCAN=1 \
+    -DENABLE_PARQUET=1 -DENABLE_ARROW_LIBRARY=1 -DENABLE_ROCKSDB=1 -DENABLE_SQLITE=1 -DENABLE_VECTORSCAN=1 \
     -DENABLE_PROTOBUF=1 -DENABLE_THRIFT=1 -DENABLE_MSGPACK=1 \
     -DENABLE_BROTLI=1 -DENABLE_H3=1 -DENABLE_CURL=1 \
     -DENABLE_CLICKHOUSE_ALL=0 -DUSE_STATIC_LIBRARIES=1 -DSPLIT_SHARED_LIBRARIES=0 \
@@ -163,7 +168,8 @@ fi
 echo "Preparing cpp-example directory..."
 cd ${MY_DIR}/cpp-example
 cp ${PROJ_DIR}/programs/local/chdb.h .
-cp ${MY_DIR}/libchdb.a .
+# A hard link, not a copy: the full libchdb.a is ~9 GB and the link only reads it.
+ln -f ${MY_DIR}/libchdb.a .
 echo "Copied chdb.h and libchdb.a to cpp-example directory"
 
 # Compile example program
@@ -218,6 +224,19 @@ else
     echo -e "\nStrip the libchdb_minimal.a:"
     ${STRIP} -S libchdb_minimal.a
 fi
+
+# Rename every symbol outside the C API so a consumer's own references can no longer bind
+# to them (chdb-io/chdb-rust#53) - macOS's counterpart of the Linux prelink step. After
+# minimisation, which reads the link map in the original names, and before the copy that
+# ships. Gate 2 on the macOS runner checks that only the C API kept its names.
+python3 ${MY_DIR}/rename_static_lib_symbols_macos.py ${MY_DIR}/libchdb_minimal.a \
+    --objcopy llvm-objcopy-21 --nm llvm-nm-21
+
+# cctools ar indexed the archive as __.SYMDEF_64 while it still held gigabytes of debug info,
+# and llvm-strip and llvm-objcopy keep that index format. go1.27.4 and go1.26.11 reject an
+# archive with a __.SYMDEF_64 index in #cgo LDFLAGS ("unrecognized binary format"), so
+# rebuild the index for the size the stripped archive has now.
+${CMAKE_RANLIB_FILEPATH} ${MY_DIR}/libchdb_minimal.a
 
 # Copy final library to project root
 echo "Copying libchdb_minimal.a to project root as libchdb.a..."

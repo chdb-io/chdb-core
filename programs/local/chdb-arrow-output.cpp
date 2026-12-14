@@ -53,13 +53,17 @@ CHColumnToArrowColumn::Settings buildConverterSettings(
     settings.output_date_as_uint16 = false;
     settings.output_uuid_as_fixed_byte_array = output_uuid_as_fixed_byte_array;
     settings.output_variant_as_string = output_variant_as_string;
-    settings.output_unsupported_types_as_binary = false;
+    /// `format_settings` (what an opaque value is serialized with) keeps its defaults: there is no
+    /// query context here.
+    settings.output_unsupported_types = FormatSettings::ArrowUnsupportedTypes::THROW;
 
     if (options)
     {
         settings.output_string_as_string = options->string_as_string != 0;
         settings.low_cardinality_as_dictionary = options->low_cardinality_as_dictionary != 0;
-        settings.output_unsupported_types_as_binary = options->unsupported_as_binary != 0;
+        settings.output_unsupported_types = options->unsupported_as_binary != 0
+            ? FormatSettings::ArrowUnsupportedTypes::BINARY
+            : FormatSettings::ArrowUnsupportedTypes::THROW;
     }
     return settings;
 }
@@ -86,6 +90,21 @@ chdb_result * makeMetricsResult(
 chdb_result * makeErrorResult(String message)
 {
     return reinterpret_cast<chdb_result *>(new CHDB::MaterializedQueryResult(std::move(message)));
+}
+
+/// What chdb_result_column_* report, as for the other output formats. The Arrow types alone
+/// cannot tell a DateTime from a UInt32 or an Enum8 from an Int8; the ClickHouse types can.
+void setResultSchema(CHDB::QueryResult & result, const ColumnsWithTypeAndName & header)
+{
+    if (!result.column_names.empty())
+        return;
+    result.column_names.reserve(header.size());
+    result.column_types.reserve(header.size());
+    for (const auto & column : header)
+    {
+        result.column_names.push_back(column.name);
+        result.column_types.push_back(column.type->getName());
+    }
 }
 
 /// Releases for an ArrowArrayStream we synthesize for the one-batch fetch path.
@@ -233,7 +252,25 @@ chdb_result * runMaterializedArrowQuery(
 
     auto * chunk_result = static_cast<CHDB::ChunkQueryResult *>(query_result.get());
     if (!chunk_result->header)
-        return makeErrorResult(CHDB::kErrorMissingResultHeader);
+    {
+        /// A statement without a result set (DDL, INSERT, SET) succeeded: an empty
+        /// stream with no columns, like the empty buffer of the text formats.
+        auto reader = arrow::RecordBatchReader::Make({}, arrow::schema(arrow::FieldVector{}));
+        if (!reader.ok())
+            return makeErrorResult(reader.status().ToString());
+        auto status = arrow::ExportRecordBatchReader(reader.ValueUnsafe(), out_stream);
+        if (!status.ok())
+            return makeErrorResult(status.ToString());
+        return reinterpret_cast<chdb_result *>(new CHDB::MaterializedQueryResult(
+            CHDB::ResultBuffer(),
+            chunk_result->elapsed,
+            chunk_result->rows_read,
+            chunk_result->bytes_read,
+            chunk_result->storage_rows_read,
+            chunk_result->storage_bytes_read,
+            chunk_result->rows_written,
+            chunk_result->bytes_written));
+    }
 
     const auto & header_columns = chunk_result->header->getColumnsWithTypeAndName();
 
@@ -246,7 +283,10 @@ chdb_result * runMaterializedArrowQuery(
     /// Chunks pass through untouched — no DateTime widening, no
     /// per-chunk castColumn allocation. Engine column types map 1:1
     /// onto the CHColumnToArrowColumn kernel just like format="ArrowStream".
-    std::vector<Chunk> chunks_for_export = std::move(chunk_result->chunks);
+    /// CHColumnToArrowColumn takes memory-tracked `Chunks`; the collected result is a std::vector.
+    Chunks chunks_for_export(
+        std::make_move_iterator(chunk_result->chunks.begin()), std::make_move_iterator(chunk_result->chunks.end()));
+    chunk_result->chunks.clear();
 
     std::shared_ptr<arrow::Table> table;
     try
@@ -292,12 +332,14 @@ chdb_result * runMaterializedArrowQuery(
     if (!status.ok())
         return makeErrorResult(status.ToString());
 
-    return makeMetricsResult(
+    auto * metrics = makeMetricsResult(
         chunk_result->elapsed,
         chunk_result->rows_read,
         chunk_result->bytes_read,
         chunk_result->storage_rows_read,
         chunk_result->storage_bytes_read);
+    setResultSchema(*reinterpret_cast<CHDB::QueryResult *>(metrics), header_columns);
+    return metrics;
 }
 
 } // namespace
@@ -626,6 +668,7 @@ chdb_state chdb_stream_fetch_arrow(
                 std::vector<Chunk> probe;
                 probe.emplace_back(std::move(probe_cols), 0);
                 ensureConverterInitialized(*state, src_header, &probe.front());
+                setResultSchema(*stream, src_header);
             }
             auto priv = std::make_unique<OneBatchPrivate>();
             priv->schema = state->schema;
@@ -635,8 +678,12 @@ chdb_state chdb_stream_fetch_arrow(
 
         const auto & src_header = chunk_iter->header->getColumnsWithTypeAndName();
         ensureConverterInitialized(*state, src_header, &chunk_iter->chunks.front());
+        setResultSchema(*stream, src_header);
 
-        std::vector<Chunk> batch_chunks = std::move(chunk_iter->chunks);
+        /// CHColumnToArrowColumn takes memory-tracked `Chunks`; the collected batch is a std::vector.
+        Chunks batch_chunks(
+            std::make_move_iterator(chunk_iter->chunks.begin()), std::make_move_iterator(chunk_iter->chunks.end()));
+        chunk_iter->chunks.clear();
 
         std::shared_ptr<arrow::Table> table;
         state->converter->chChunkToArrowTable(table, batch_chunks, state->header_columns.size());

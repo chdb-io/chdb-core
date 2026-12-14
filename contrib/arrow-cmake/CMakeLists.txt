@@ -1,32 +1,132 @@
-# We dont use arrow's cmakefiles because they uses too many depends and download some libs in compile time
-# But you can update auto-generated parquet files manually:
-# cd {BUILD_DIR}/contrib/arrow/cpp/src/parquet && mkdir -p build && cd build
-# cmake .. -DARROW_COMPUTE=ON -DARROW_PARQUET=ON -DARROW_SIMD_LEVEL=NONE -DARROW_VERBOSE_THIRDPARTY_BUILD=ON
-#          -DARROW_BUILD_SHARED=1 -DARROW_BUILD_UTILITIES=OFF -DARROW_BUILD_INTEGRATION=OFF
-#          -DBoost_FOUND=1 -DARROW_TEST_LINKAGE="shared"
-# make -j8
-# copy {BUILD_DIR}/contrib/arrow/cpp/src/parquet/*.cpp,*.h -> {BUILD_DIR}/contrib/arrow-cmake/cpp/src/parquet/
+# Arrow and Parquet are implemented in ClickHouse: the native Parquet reader and writer
+# (`src/Processors/Formats/Impl/Parquet`), the native `Arrow` and `ArrowStream` formats and the Arrow C data interface
+# (`src/Processors/Formats/Impl/ArrowIPC`), and Arrow Flight on gRPC (`src/Server/ArrowFlight`,
+# `src/Storages/ArrowFlight`). The Apache Arrow C++ library and parquet-cpp are not built.
+#
+# Only the definitions of the formats are taken from `contrib/arrow`:
+# - the FlatBuffers schemas of the Arrow IPC metadata (`format/*.fbs`);
+# - the structures generated from `parquet.thrift` (`cpp/src/generated/parquet_types.*`);
+# - the protocol of Arrow Flight (`format/Flight.proto` and `format/FlightSql.proto`).
+#
+# chdb: chDB still builds the Apache Arrow C++ library, without parquet-cpp and the Arrow Flight library, for
+# its Python and C APIs: see "chdb: the Apache Arrow C++ library" at the end of this file.
 
-# Also useful parquet reader:
-# cd {BUILD_DIR}/contrib/arrow/cpp && mkdir -p build && cd build
-# cmake .. -DARROW_PARQUET=1 -DARROW_WITH_SNAPPY=1 -DPARQUET_BUILD_EXECUTABLES=1
-# make -j8
-# {BUILD_DIR}/contrib/arrow/cpp/build/release/parquet-reader some_file.parquet
-
-set (ENABLE_PARQUET_DEFAULT ${ENABLE_LIBRARIES})
-if (OS_FREEBSD)
-    set (ENABLE_PARQUET_DEFAULT OFF)
-endif()
-option (ENABLE_PARQUET "Enable parquet" ${ENABLE_PARQUET_DEFAULT})
-
-# ORC (a) is the only consumer of protobuf/protoc here and (b) is not needed for
-# Parquet read. Default ON — matches the previous unconditional ORC build, so non-wasm
-# builds are unchanged; the wasm build forces it OFF in cmake/target.cmake to drop the
-# protobuf/protoc bootstrap.
-option (ENABLE_ORC "Enable ORC (needs protobuf/protoc)" ON)
-
+# `ENABLE_PARQUET` is declared in `contrib/CMakeLists.txt`, before `flatbuffers-cmake`.
 if (NOT ENABLE_PARQUET)
     message(STATUS "Not using parquet")
+    return()
+endif()
+
+set(ARROW_SRC_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/src")
+
+# === Arrow IPC metadata bindings
+# Generated with our `flatc` from the schemas of the format. `Message.fbs` includes the schemas of tensors,
+# so their bindings are generated too.
+
+if (NOT CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME OR NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL CMAKE_SYSTEM_PROCESSOR)
+    set(FLATC_EXECUTABLE "${PROJECT_BINARY_DIR}/native/contrib/flatbuffers-cmake/flatc")
+else ()
+    set(FLATC_EXECUTABLE $<TARGET_FILE:flatc>)
+endif()
+
+set(ARROW_FORMAT_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/format")
+# The bindings live in a "generated" subdirectory of the include directory: #include <generated/Message_generated.h>.
+set(ARROW_IPC_GENERATED_INCLUDE_DIR "${ClickHouse_BINARY_DIR}/contrib/flatbuffers")
+set(ARROW_IPC_GENERATED_DIR "${ARROW_IPC_GENERATED_INCLUDE_DIR}/generated")
+
+set(ARROW_FBS
+  ${ARROW_FORMAT_DIR}/File.fbs
+  ${ARROW_FORMAT_DIR}/Message.fbs
+  ${ARROW_FORMAT_DIR}/Schema.fbs
+  ${ARROW_FORMAT_DIR}/SparseTensor.fbs
+  ${ARROW_FORMAT_DIR}/Tensor.fbs)
+
+set(ARROW_IPC_GENERATED_HEADERS
+  ${ARROW_IPC_GENERATED_DIR}/File_generated.h
+  ${ARROW_IPC_GENERATED_DIR}/Message_generated.h
+  ${ARROW_IPC_GENERATED_DIR}/Schema_generated.h
+  ${ARROW_IPC_GENERATED_DIR}/SparseTensor_generated.h
+  ${ARROW_IPC_GENERATED_DIR}/Tensor_generated.h)
+
+add_custom_command(OUTPUT ${ARROW_IPC_GENERATED_HEADERS}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ARROW_IPC_GENERATED_DIR}"
+        COMMAND ${FLATC_EXECUTABLE}
+        --cpp
+        --cpp-std c++11
+        --no-warnings
+        -o "${ARROW_IPC_GENERATED_DIR}"
+        ${ARROW_FBS}
+        DEPENDS ${ARROW_FBS} ${FLATC_EXECUTABLE})
+
+add_custom_target(_arrow_ipc_generated DEPENDS ${ARROW_IPC_GENERATED_HEADERS})
+
+# Interface target exposing only the FlatBuffers-generated Arrow IPC metadata headers
+# (Message_generated.h, Schema_generated.h, File_generated.h) plus the FlatBuffers library.
+# The native Arrow IPC reader/writer (src/Processors/Formats/Impl/ArrowIPC) parses/builds the IPC
+# metadata with FlatBuffers and decodes the buffers directly to/from ClickHouse columns.
+# The sources of Arrow are not on the include path: no code of ClickHouse can include its headers.
+add_library(_arrow_ipc_metadata INTERFACE)
+target_include_directories(_arrow_ipc_metadata SYSTEM INTERFACE "${ARROW_IPC_GENERATED_INCLUDE_DIR}")
+target_link_libraries(_arrow_ipc_metadata INTERFACE ch_contrib::flatbuffers)
+add_dependencies(_arrow_ipc_metadata _arrow_ipc_generated)
+add_library(ch_contrib::arrow_ipc_metadata ALIAS _arrow_ipc_metadata)
+
+# === Parquet format
+# The structures generated from `parquet.thrift` with the minimal Thrift runtime to (de)serialize them:
+# everything the native Parquet reader and writer need from third-party code. The generated code is
+# compiled from a copy in a directory of its own.
+#
+# The enums are given the fixed underlying type `int32_t`, the type of a Thrift enum on the wire. Without it, a value
+# outside the range of an enum, which a corrupted file may contain, is undefined behavior as soon as it is loaded, and
+# the generated code loads it before the reader can validate it: e.g. when a vector of `SchemaElement` grows and moves
+# its elements. With a fixed underlying type, every `int32_t` is a valid value of the enum.
+set(PARQUET_FORMAT_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/parquet_format_include")
+foreach (file parquet_types.h parquet_types.tcc parquet_types.cpp)
+    set(source "${ARROW_SRC_DIR}/generated/${file}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+    file(READ "${source}" content)
+    string(REPLACE "  enum type {" "  enum type : int32_t {" content "${content}")
+    # The only Arrow header included by the generated code. It does nothing outside Windows.
+    # chdb_spec: on Windows it undefines OPTIONAL, which <windows.h> (included there by the Thrift headers)
+    # defines and the generated FieldRepetitionType has as a member, so there the include becomes that.
+    if (OS_WINDOWS)
+        string(REPLACE "#include \"parquet/windows_compatibility.h\"\n" "#ifdef OPTIONAL\n#undef OPTIONAL\n#endif\n" content "${content}")
+    else ()
+        string(REPLACE "#include \"parquet/windows_compatibility.h\"\n" "" content "${content}")
+    endif ()
+    set(output "${PARQUET_FORMAT_INCLUDE_DIR}/generated/${file}")
+    set(previous_content "")
+    if (EXISTS "${output}")
+        file(READ "${output}" previous_content)
+    endif()
+    # Rewriting an unchanged file would rebuild everything that includes it after each run of CMake.
+    if (NOT previous_content STREQUAL content)
+        file(WRITE "${output}" "${content}")
+    endif()
+endforeach()
+file(READ "${PARQUET_FORMAT_INCLUDE_DIR}/generated/parquet_types.h" content)
+string(REGEX MATCHALL "enum type {" unfixed_enums "${content}")
+if (unfixed_enums)
+    message(FATAL_ERROR "Not all enums of parquet_types.h got a fixed underlying type")
+endif()
+
+add_library(_parquet_format "${PARQUET_FORMAT_INCLUDE_DIR}/generated/parquet_types.cpp")
+target_include_directories(_parquet_format SYSTEM PUBLIC "${PARQUET_FORMAT_INCLUDE_DIR}")
+target_link_libraries(_parquet_format PUBLIC ch_contrib::thrift_minimal)
+add_library(ch_contrib::parquet_format ALIAS _parquet_format)
+
+# === Arrow Flight protocol
+
+include(flight.cmake)
+
+# === chdb: the Apache Arrow C++ library
+# Upstream no longer builds it (ClickHouse#135153). chDB keeps it for `programs/local` - pyarrow and Arrow C
+# stream input, Arrow query results, the ADBC driver and the Arrow UDFs - and for the converters these use
+# (`ArrowColumnToCHColumn`, `CHColumnToArrowColumn`, `ArrowBufferedStreams`, `ArrowBlockOutputFormat`).
+# parquet-cpp and the Arrow Flight library are not built: nothing in chDB uses them any more.
+option (ENABLE_ARROW_LIBRARY "Enable the Apache Arrow C++ library (chDB's Arrow APIs)" ${ENABLE_LIBRARIES})
+if (NOT ENABLE_ARROW_LIBRARY)
+    message(STATUS "Not using the Apache Arrow C++ library")
     return()
 endif()
 
@@ -34,7 +134,6 @@ endif()
 if(NOT DEFINED CMAKE_C_STANDARD)
   set(CMAKE_C_STANDARD 11)
 endif()
-
 
 # This ensures that a standard higher than the minimum can be passed correctly
 if(NOT DEFINED CMAKE_CXX_STANDARD)
@@ -46,12 +145,12 @@ endif()
 # We require a C++20 compliant compiler
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(ARROW_VERSION "23.0.1")
+set(ARROW_VERSION "25.0.0")
 string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" ARROW_BASE_VERSION "${ARROW_VERSION}")
 
-set(ARROW_VERSION_MAJOR "23")
+set(ARROW_VERSION_MAJOR "25")
 set(ARROW_VERSION_MINOR "0")
-set(ARROW_VERSION_PATCH "1")
+set(ARROW_VERSION_PATCH "0")
 
 if(ARROW_VERSION_MAJOR STREQUAL "0")
     # Arrow 0.x.y => SO version is "x", full SO version is "x.y.0"
@@ -64,192 +163,11 @@ else()
 endif()
 
 
-# === orc
-set(ORC_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/orc/c++")
-set(ORC_INCLUDE_DIR "${ORC_SOURCE_DIR}/include")
-set(ORC_SOURCE_SRC_DIR "${ORC_SOURCE_DIR}/src")
-# set(ORC_SOURCE_WRAP_DIR "${ORC_SOURCE_DIR}/wrap")
-
-set(ORC_BUILD_SRC_DIR "${CMAKE_CURRENT_BINARY_DIR}/../orc/c++/src")
-set(ORC_BUILD_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/../orc/c++/include")
-
-set(ORC_ADDITION_SOURCE_DIR ${CMAKE_CURRENT_BINARY_DIR})
-set(ARROW_SRC_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/src")
-
-if (NOT CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME OR NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL CMAKE_SYSTEM_PROCESSOR OR USE_MUSL)
-    set(PROTOBUF_EXECUTABLE "${PROJECT_BINARY_DIR}/native/contrib/google-protobuf-cmake/protoc")
-    set(GRPC_EXECUTABLE "${PROJECT_BINARY_DIR}/native/contrib/grpc-cmake/grpc_cpp_plugin")
-else ()
-    set(PROTOBUF_EXECUTABLE $<TARGET_FILE:protoc>)
-    set(GRPC_EXECUTABLE $<TARGET_FILE:grpc_cpp_plugin>)
-endif()
-set(PROTO_DIR "${ORC_SOURCE_DIR}/../proto")
-
-if (ENABLE_ORC)
-add_custom_command(OUTPUT orc_proto.pb.h orc_proto.pb.cc
-        COMMAND ${PROTOBUF_EXECUTABLE}
-        -I ${PROTO_DIR}
-        --cpp_out="${CMAKE_CURRENT_BINARY_DIR}"
-        "${PROTO_DIR}/orc_proto.proto")
-endif()
-
-# === flatbuffers
-set(FLATBUFFERS_SRC_DIR "${ClickHouse_SOURCE_DIR}/contrib/flatbuffers")
-set(FLATBUFFERS_BINARY_DIR "${ClickHouse_BINARY_DIR}/contrib/flatbuffers")
-set(FLATBUFFERS_INCLUDE_DIR "${FLATBUFFERS_SRC_DIR}/include")
-
-set(FLATBUFFERS_SRCS
-  ${FLATBUFFERS_SRC_DIR}/src/idl_parser.cpp
-  ${FLATBUFFERS_SRC_DIR}/src/idl_gen_text.cpp
-  ${FLATBUFFERS_SRC_DIR}/src/reflection.cpp
-  ${FLATBUFFERS_SRC_DIR}/src/util.cpp)
-
-add_library(_flatbuffers STATIC ${FLATBUFFERS_SRCS})
-# SYSTEM so the FlatBuffers headers don't trip ClickHouse's -Werror -Weverything (e.g. -Wdocumentation)
-# in consumers that include them directly, such as the native Arrow IPC reader/writer.
-target_include_directories(_flatbuffers SYSTEM PUBLIC ${FLATBUFFERS_INCLUDE_DIR})
-target_compile_definitions(_flatbuffers PRIVATE -DFLATBUFFERS_LOCALE_INDEPENDENT=0)
-
-# Interface target exposing only the FlatBuffers-generated Arrow IPC metadata headers
-# (Message_generated.h, Schema_generated.h, File_generated.h) plus the FlatBuffers library.
-# The native Arrow IPC reader/writer (src/Processors/Formats/Impl/ArrowIPC) links this instead
-# of the Apache Arrow C++ runtime: it parses/builds the IPC metadata with FlatBuffers and decodes
-# the buffers directly to/from ClickHouse columns. The include base ".../cpp/src" lets the code
-# use <generated/Message_generated.h> while the generated headers' own relative includes resolve.
-add_library(_arrow_ipc_metadata INTERFACE)
-target_include_directories(_arrow_ipc_metadata SYSTEM INTERFACE "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/src")
-target_link_libraries(_arrow_ipc_metadata INTERFACE _flatbuffers)
-add_library(ch_contrib::arrow_ipc_metadata ALIAS _arrow_ipc_metadata)
-
-
 # ===  hdfs
-# NOTE: cannot use ch_contrib::hdfs since it's INCLUDE_DIRECTORIES does not includes trailing "hdfs/"
-set(HDFS_INCLUDE_DIR "${ClickHouse_SOURCE_DIR}/contrib/libhdfs3/include/hdfs/")
+# `io/hdfs_internal.cc` loads libhdfs at run time and needs only its header. libhdfs3 is gone with upstream's
+# native HDFS client (ClickHouse#135861), so take the one Arrow vendors.
+set(HDFS_INCLUDE_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/thirdparty/hadoop/include")
 
-# arrow-cmake cmake file calling orc cmake subroutine which detects certain compiler features.
-# Apple Clang compiler failed to compile this code without specifying c++11 standard.
-# As result these compiler features detected as absent. In result it failed to compile orc itself.
-# In orc makefile there is code that sets flags, but arrow-cmake ignores these flags.
-if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
-    set(CXX11_FLAGS "-std=c++0x")
-endif ()
-
-set (ORC_CXX_HAS_INITIALIZER_LIST 1)
-set (ORC_CXX_HAS_NOEXCEPT 1)
-set (ORC_CXX_HAS_NULLPTR 1)
-set (ORC_CXX_HAS_OVERRIDE 1)
-set (ORC_CXX_HAS_UNIQUE_PTR 1)
-set (ORC_CXX_HAS_CSTDINT 1)
-set (ORC_CXX_HAS_THREAD_LOCAL 1)
-
-include(orc_check.cmake)
-configure_file("${ORC_SOURCE_SRC_DIR}/Adaptor.hh.in" "${ORC_BUILD_INCLUDE_DIR}/Adaptor.hh")
-
-
-# ARROW_ORC + adapters/orc/CMakefiles
-set(ORC_SRCS
-        "${CMAKE_CURRENT_BINARY_DIR}/orc_proto.pb.h"
-        "${ORC_ADDITION_SOURCE_DIR}/orc_proto.pb.cc"
-        "${ORC_SOURCE_SRC_DIR}/Adaptor.cc"
-        "${ORC_SOURCE_SRC_DIR}/Adaptor.hh.in"
-        "${ORC_SOURCE_SRC_DIR}/BlockBuffer.cc"
-        "${ORC_SOURCE_SRC_DIR}/BlockBuffer.hh"
-        "${ORC_SOURCE_SRC_DIR}/BloomFilter.cc"
-        "${ORC_SOURCE_SRC_DIR}/BloomFilter.hh"
-        "${ORC_SOURCE_SRC_DIR}/Bpacking.hh"
-        "${ORC_SOURCE_SRC_DIR}/BpackingDefault.cc"
-        "${ORC_SOURCE_SRC_DIR}/BpackingDefault.hh"
-        "${ORC_SOURCE_SRC_DIR}/ByteRLE.cc"
-        "${ORC_SOURCE_SRC_DIR}/ByteRLE.hh"
-        "${ORC_SOURCE_SRC_DIR}/ColumnPrinter.cc"
-        "${ORC_SOURCE_SRC_DIR}/ColumnReader.cc"
-        "${ORC_SOURCE_SRC_DIR}/ColumnReader.hh"
-        "${ORC_SOURCE_SRC_DIR}/ColumnWriter.cc"
-        "${ORC_SOURCE_SRC_DIR}/ColumnWriter.hh"
-        "${ORC_SOURCE_SRC_DIR}/Common.cc"
-        "${ORC_SOURCE_SRC_DIR}/Compression.cc"
-        "${ORC_SOURCE_SRC_DIR}/Compression.hh"
-        "${ORC_SOURCE_SRC_DIR}/ConvertColumnReader.cc"
-        "${ORC_SOURCE_SRC_DIR}/ConvertColumnReader.hh"
-        "${ORC_SOURCE_SRC_DIR}/CpuInfoUtil.cc"
-        "${ORC_SOURCE_SRC_DIR}/CpuInfoUtil.hh"
-        "${ORC_SOURCE_SRC_DIR}/Dispatch.hh"
-        "${ORC_SOURCE_SRC_DIR}/Exceptions.cc"
-        "${ORC_SOURCE_SRC_DIR}/Int128.cc"
-        "${ORC_SOURCE_SRC_DIR}/LzoDecompressor.cc"
-        "${ORC_SOURCE_SRC_DIR}/LzoDecompressor.hh"
-        "${ORC_SOURCE_SRC_DIR}/MemoryPool.cc"
-        "${ORC_SOURCE_SRC_DIR}/Murmur3.cc"
-        "${ORC_SOURCE_SRC_DIR}/Murmur3.hh"
-        "${ORC_SOURCE_SRC_DIR}/Options.hh"
-        "${ORC_SOURCE_SRC_DIR}/OrcFile.cc"
-        "${ORC_SOURCE_SRC_DIR}/RLE.cc"
-        "${ORC_SOURCE_SRC_DIR}/RLE.hh"
-        "${ORC_SOURCE_SRC_DIR}/RLEV2Util.cc"
-        "${ORC_SOURCE_SRC_DIR}/RLEV2Util.hh"
-        "${ORC_SOURCE_SRC_DIR}/RLEv1.cc"
-        "${ORC_SOURCE_SRC_DIR}/RLEv1.hh"
-        "${ORC_SOURCE_SRC_DIR}/RLEv2.hh"
-        "${ORC_SOURCE_SRC_DIR}/Reader.cc"
-        "${ORC_SOURCE_SRC_DIR}/Reader.hh"
-        "${ORC_SOURCE_SRC_DIR}/RleDecoderV2.cc"
-        "${ORC_SOURCE_SRC_DIR}/RleEncoderV2.cc"
-        "${ORC_SOURCE_SRC_DIR}/SchemaEvolution.cc"
-        "${ORC_SOURCE_SRC_DIR}/SchemaEvolution.hh"
-        "${ORC_SOURCE_SRC_DIR}/Statistics.cc"
-        "${ORC_SOURCE_SRC_DIR}/Statistics.hh"
-        "${ORC_SOURCE_SRC_DIR}/StripeStream.cc"
-        "${ORC_SOURCE_SRC_DIR}/StripeStream.hh"
-        "${ORC_SOURCE_SRC_DIR}/Timezone.cc"
-        "${ORC_SOURCE_SRC_DIR}/Timezone.hh"
-        "${ORC_SOURCE_SRC_DIR}/TypeImpl.cc"
-        "${ORC_SOURCE_SRC_DIR}/TypeImpl.hh"
-        "${ORC_SOURCE_SRC_DIR}/Utils.hh"
-        "${ORC_SOURCE_SRC_DIR}/Vector.cc"
-        "${ORC_SOURCE_SRC_DIR}/Writer.cc"
-        "${ORC_SOURCE_SRC_DIR}/io/InputStream.cc"
-        "${ORC_SOURCE_SRC_DIR}/io/InputStream.hh"
-        "${ORC_SOURCE_SRC_DIR}/io/OutputStream.cc"
-        "${ORC_SOURCE_SRC_DIR}/io/OutputStream.hh"
-        "${ORC_SOURCE_SRC_DIR}/io/Cache.cc"
-        "${ORC_SOURCE_SRC_DIR}/io/Cache.hh"
-        "${ORC_SOURCE_SRC_DIR}/sargs/ExpressionTree.cc"
-        "${ORC_SOURCE_SRC_DIR}/sargs/ExpressionTree.hh"
-        "${ORC_SOURCE_SRC_DIR}/sargs/Literal.cc"
-        "${ORC_SOURCE_SRC_DIR}/sargs/PredicateLeaf.cc"
-        "${ORC_SOURCE_SRC_DIR}/sargs/PredicateLeaf.hh"
-        "${ORC_SOURCE_SRC_DIR}/sargs/SargsApplier.cc"
-        "${ORC_SOURCE_SRC_DIR}/sargs/SargsApplier.hh"
-        "${ORC_SOURCE_SRC_DIR}/sargs/SearchArgument.cc"
-        "${ORC_SOURCE_SRC_DIR}/sargs/SearchArgument.hh"
-        "${ORC_SOURCE_SRC_DIR}/sargs/TruthValue.cc"
-        )
-
-if (ENABLE_ORC)
-add_library(_orc ${ORC_SRCS})
-target_link_libraries(_orc PRIVATE
-    ch_contrib::protobuf
-    ch_contrib::lz4
-    ch_contrib::snappy
-    ch_contrib::zlib
-    ch_contrib::zstd)
-target_include_directories(_orc SYSTEM BEFORE PUBLIC
-    ${ORC_INCLUDE_DIR}
-    "${ClickHouse_SOURCE_DIR}/contrib/arrow-cmake/cpp/src/orc/c++/include")
-target_compile_options(_orc PRIVATE
-    -include "${ClickHouse_SOURCE_DIR}/contrib/google-protobuf/src/google/protobuf/stubs/port.h"
-)
-if (TARGET ch_contrib::jemalloc)
-    target_link_libraries(_orc PRIVATE ch_contrib::jemalloc)
-endif ()
-target_include_directories(_orc SYSTEM BEFORE PUBLIC ${ORC_BUILD_INCLUDE_DIR})
-target_include_directories(_orc SYSTEM PRIVATE
-    ${ORC_SOURCE_SRC_DIR}
-    ${ORC_SOURCE_WRAP_DIR}
-    ${ORC_BUILD_SRC_DIR}
-    ${ORC_ADDITION_SOURCE_DIR}
-    ${ARROW_SRC_DIR})
-endif()
 
 # === arrow
 
@@ -260,10 +178,11 @@ configure_file("${LIBRARY_DIR}/util/config.h.cmake" "${ARROW_GENERATED_SRC_DIR}/
 configure_file("${LIBRARY_DIR}/util/config_internal.h.cmake" "${ARROW_GENERATED_SRC_DIR}/arrow/util/config_internal.h" ESCAPE_QUOTES)
 
 # arrow/cpp/src/arrow/CMakeLists.txt (ARROW_SRCS + ARROW_COMPUTE + ARROW_IPC)
+# `ipc/feather.cc` is left out: chDB reads and writes no Feather files, and the bindings of `feather.fbs`
+# are no longer generated above.
 # find . \( -iname \*.cc -o -iname \*.cpp -o -iname \*.c \) | sort | awk '{print "\"${LIBRARY_DIR}" substr($1,2) "\"" }' | grep -v 'test.cc' | grep -v 'json' | grep -v 'flight' \|
-# grep -v 'csv' | grep -v 'acero' | grep -v 'dataset' | grep -v 'testing' | grep -v 'gpu' | grep -v 'engine' | grep -v 'filesystem' | grep -v 'benchmark.cc'
+# grep -v 'csv' | grep -v 'acero' | grep -v 'dataset' | grep -v 'testing' | grep -v 'gpu' | grep -v 'engine' | grep -v 'filesystem' | grep -v 'benchmark.cc' | grep -v 'adapters/orc'
 set(ARROW_SRCS
-        # adapters/orc/*.cc need orc/OrcFile.hh; appended below only when ENABLE_ORC.
         "${LIBRARY_DIR}/array/array_base.cc"
         "${LIBRARY_DIR}/array/array_binary.cc"
         "${LIBRARY_DIR}/array/array_decimal.cc"
@@ -365,6 +284,7 @@ set(ARROW_SRCS
         "${LIBRARY_DIR}/extension_type.cc"
         "${LIBRARY_DIR}/extension/bool8.cc"
         "${LIBRARY_DIR}/extension/json.cc"
+        "${LIBRARY_DIR}/extension/parquet_variant.cc"
         "${LIBRARY_DIR}/extension/uuid.cc"
         "${LIBRARY_DIR}/integration/c_data_integration_internal.cc"
         "${LIBRARY_DIR}/io/buffered.cc"
@@ -379,7 +299,6 @@ set(ARROW_SRCS
         "${LIBRARY_DIR}/io/stdio.cc"
         "${LIBRARY_DIR}/io/transform.cc"
         "${LIBRARY_DIR}/ipc/dictionary.cc"
-        "${LIBRARY_DIR}/ipc/feather.cc"
         "${LIBRARY_DIR}/ipc/file_to_stream.cc"
         "${LIBRARY_DIR}/ipc/message.cc"
         "${LIBRARY_DIR}/ipc/metadata_internal.cc"
@@ -414,7 +333,7 @@ set(ARROW_SRCS
         "${LIBRARY_DIR}/util/bitmap_ops.cc"
         "${LIBRARY_DIR}/util/bpacking.cc"
         "${LIBRARY_DIR}/util/bpacking_scalar.cc"
-        "${LIBRARY_DIR}/util/bpacking_simd_default.cc"
+        "${LIBRARY_DIR}/util/bpacking_simd_128.cc"
         "${LIBRARY_DIR}/util/byte_size.cc"
         "${LIBRARY_DIR}/util/byte_stream_split_internal.cc"
         "${LIBRARY_DIR}/util/cancel.cc"
@@ -453,6 +372,7 @@ set(ARROW_SRCS
         "${LIBRARY_DIR}/util/trie.cc"
         "${LIBRARY_DIR}/util/union_util.cc"
         "${LIBRARY_DIR}/util/unreachable.cc"
+        "${LIBRARY_DIR}/util/ulp_distance.cc"
         "${LIBRARY_DIR}/util/uri.cc"
         "${LIBRARY_DIR}/util/utf8.cc"
         "${LIBRARY_DIR}/util/value_parsing.cc"
@@ -485,17 +405,20 @@ set(ARROW_SRCS
         "${LIBRARY_DIR}/visitor.cc"
         )
 
-# The Arrow<->ORC adapter pulls in orc/OrcFile.hh; only compile it when ORC is on.
-if (ENABLE_ORC)
-    list (APPEND ARROW_SRCS
-        "${ARROW_SRC_DIR}/arrow/adapters/orc/adapter.cc"
-        "${ARROW_SRC_DIR}/arrow/adapters/orc/util.cc"
-        "${ARROW_SRC_DIR}/arrow/adapters/orc/options.cc")
-endif()
-
 
 add_definitions(-DARROW_WITH_BROTLI)
 SET(ARROW_SRCS "${LIBRARY_DIR}/util/compression_brotli.cc" ${ARROW_SRCS})
+
+# file_to_stream.cc / stream_to_file.cc are standalone Arrow CLI tools - each has its own
+# main(). chdb_wasm is an executable with its own (stub) main; in the wasm link one of these
+# tool main()s shadows it and runs on module init (prints a usage line and returns 1). Drop
+# them for wasm - chdb never uses them. Native keeps them (they sit unreferenced in
+# libarrow.a), so non-wasm builds are byte-unaffected.
+if (OS_WASM)
+    list (REMOVE_ITEM ARROW_SRCS
+        "${LIBRARY_DIR}/ipc/file_to_stream.cc"
+        "${LIBRARY_DIR}/ipc/stream_to_file.cc")
+endif ()
 
 if (TARGET ch_contrib::bzip2)
     add_definitions(-DARROW_WITH_BZ2)
@@ -583,17 +506,6 @@ if (TARGET ch_contrib::jemalloc)
 endif()
 
 
-# file_to_stream.cc / stream_to_file.cc are standalone Arrow CLI tools — each has its own
-# main(). chdb_wasm is an executable with its own (stub) main; in the wasm link one of these
-# tool main()s shadows it and runs on module init (prints a usage line and returns 1). Drop
-# them for wasm — chdb never uses them. Native keeps them (they sit unreferenced in
-# libarrow.a), so non-wasm builds are byte-unaffected.
-if (OS_WASM)
-    list (REMOVE_ITEM ARROW_SRCS
-        "${LIBRARY_DIR}/ipc/file_to_stream.cc"
-        "${LIBRARY_DIR}/ipc/stream_to_file.cc")
-endif ()
-
 # Enable Arrow's SIMD codepaths (bit unpacking, byte stream split, UTF-8 validation); otherwise they fall back
 # to scalar. These headers include <xsimd/xsimd.hpp>, hence the xsimd dependency. Our production target is ARM,
 # where NEON is part of the aarch64 baseline. On x86 we follow X86_ARCH_LEVEL: the build already targets
@@ -612,7 +524,7 @@ elseif (ARCH_AMD64 AND X86_ARCH_LEVEL VERSION_GREATER_EQUAL 3)
         ARROW_HAVE_RUNTIME_SSE4_2 ARROW_HAVE_RUNTIME_AVX2 ARROW_HAVE_RUNTIME_BMI2)
     # bpacking's unpack() has no compile-time AVX2 path, only a runtime-dispatched one, so its source is needed.
     SET(ARROW_SRCS ${ARROW_SRCS}
-        "${LIBRARY_DIR}/util/bpacking_simd_avx2.cc"
+        "${LIBRARY_DIR}/util/bpacking_simd_256.cc"
         "${LIBRARY_DIR}/util/byte_stream_split_internal_avx2.cc")
     if (X86_ARCH_LEVEL VERSION_GREATER_EQUAL 4)
         list (APPEND ARROW_SIMD_DEFS ARROW_HAVE_AVX512 ARROW_HAVE_RUNTIME_AVX512)
@@ -630,7 +542,7 @@ add_library(ch_contrib::arrow ALIAS _arrow)
 target_link_libraries(_arrow PRIVATE
     boost::filesystem
 
-    _flatbuffers
+    ch_contrib::flatbuffers
 
     ch_contrib::double_conversion
 
@@ -642,132 +554,26 @@ target_link_libraries(_arrow PRIVATE
     $<$<TARGET_EXISTS:ch_contrib::bzip2>:ch_contrib::bzip2>
     $<$<TARGET_EXISTS:ch_contrib::jemalloc>:ch_contrib::jemalloc>
 )
-# PUBLIC so the xsimd headers are visible to _parquet too (it links _arrow PUBLIC).
+# PUBLIC: Arrow's SIMD entry points are inline in its headers (see ARROW_SIMD_DEFS above).
 target_link_libraries(_arrow PUBLIC ch_contrib::xsimd)
-
-# ORC carries the protobuf/protoc dependency; only link/depend on it when enabled.
-if (ENABLE_ORC)
-    target_link_libraries(_arrow PUBLIC _orc)
-    add_dependencies(_arrow protoc)
-endif()
 
 target_include_directories(_arrow SYSTEM BEFORE PUBLIC ${ARROW_SRC_DIR})
 target_include_directories(_arrow SYSTEM BEFORE PUBLIC "${ClickHouse_SOURCE_DIR}/contrib/arrow-cmake/cpp/src")
+# Must come before ${ARROW_SRC_DIR}, so that our generated bindings shadow the ones Arrow ships.
+target_include_directories(_arrow SYSTEM BEFORE PUBLIC ${ARROW_IPC_GENERATED_INCLUDE_DIR})
+add_dependencies(_arrow _arrow_ipc_generated)
 
 target_include_directories(_arrow SYSTEM PRIVATE ${ARROW_SRC_DIR})
-
 target_include_directories(_arrow SYSTEM PRIVATE ${HDFS_INCLUDE_DIR})
 
-# === arrow flight
-
-include(flight.cmake)
-
-# === parquet
-
-set(LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/src/parquet")
-set(GEN_LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/src/generated")
-# arrow/cpp/src/parquet/CMakeLists.txt
-set(PARQUET_SRCS
-        "${LIBRARY_DIR}/arrow/fuzz_internal.cc"
-        "${LIBRARY_DIR}/arrow/path_internal.cc"
-        "${LIBRARY_DIR}/arrow/reader.cc"
-        "${LIBRARY_DIR}/arrow/reader_internal.cc"
-        "${LIBRARY_DIR}/arrow/schema.cc"
-        "${LIBRARY_DIR}/arrow/schema_internal.cc"
-        "${LIBRARY_DIR}/arrow/variant_internal.cc"
-        "${LIBRARY_DIR}/arrow/writer.cc"
-        "${LIBRARY_DIR}/benchmark_util.cc"
-        "${LIBRARY_DIR}/bloom_filter.cc"
-        "${LIBRARY_DIR}/bloom_filter_reader.cc"
-        "${LIBRARY_DIR}/chunker_internal.cc"
-        "${LIBRARY_DIR}/column_reader.cc"
-        "${LIBRARY_DIR}/column_scanner.cc"
-        "${LIBRARY_DIR}/column_writer.cc"
-        "${LIBRARY_DIR}/decoder.cc"
-        "${LIBRARY_DIR}/encoder.cc"
-        "${LIBRARY_DIR}/encryption/crypto_factory.cc"
-        "${LIBRARY_DIR}/encryption/encryption.cc"
-        "${LIBRARY_DIR}/encryption/encryption_internal.cc"
-        "${LIBRARY_DIR}/encryption/encryption_internal_nossl.cc"
-        "${LIBRARY_DIR}/encryption/file_key_unwrapper.cc"
-        "${LIBRARY_DIR}/encryption/file_key_wrapper.cc"
-        "${LIBRARY_DIR}/encryption/file_system_key_material_store.cc"
-        "${LIBRARY_DIR}/encryption/internal_file_decryptor.cc"
-        "${LIBRARY_DIR}/encryption/internal_file_encryptor.cc"
-        "${LIBRARY_DIR}/encryption/key_material.cc"
-        "${LIBRARY_DIR}/encryption/key_metadata.cc"
-        "${LIBRARY_DIR}/encryption/key_toolkit.cc"
-        "${LIBRARY_DIR}/encryption/key_toolkit_internal.cc"
-        "${LIBRARY_DIR}/encryption/kms_client.cc"
-        "${LIBRARY_DIR}/encryption/local_wrap_kms_client.cc"
-        "${LIBRARY_DIR}/encryption/openssl_internal.cc"
-        "${LIBRARY_DIR}/exception.cc"
-        "${LIBRARY_DIR}/file_reader.cc"
-        "${LIBRARY_DIR}/file_writer.cc"
-        "${LIBRARY_DIR}/geospatial/statistics.cc"
-        "${LIBRARY_DIR}/geospatial/util_internal.cc"
-        "${LIBRARY_DIR}/geospatial/util_json_internal.cc"
-        "${LIBRARY_DIR}/level_comparison.cc"
-        "${LIBRARY_DIR}/level_comparison_avx2.cc"
-        "${LIBRARY_DIR}/level_conversion.cc"
-        "${LIBRARY_DIR}/level_conversion_bmi2.cc"
-        "${LIBRARY_DIR}/metadata.cc"
-        "${LIBRARY_DIR}/page_index.cc"
-        "${LIBRARY_DIR}/platform.cc"
-        "${LIBRARY_DIR}/printer.cc"
-        "${LIBRARY_DIR}/properties.cc"
-        "${LIBRARY_DIR}/schema.cc"
-        "${LIBRARY_DIR}/size_statistics.cc"
-        "${LIBRARY_DIR}/statistics.cc"
-        "${LIBRARY_DIR}/stream_reader.cc"
-        "${LIBRARY_DIR}/stream_writer.cc"
-        "${LIBRARY_DIR}/types.cc"
-        "${LIBRARY_DIR}/xxhasher.cc"
-
-        "${GEN_LIBRARY_DIR}/parquet_types.cpp"
-        )
-#list(TRANSFORM PARQUET_SRCS PREPEND "${LIBRARY_DIR}/") # cmake 3.12
-add_library(_parquet ${PARQUET_SRCS})
-add_library(ch_contrib::parquet ALIAS _parquet)
-target_include_directories(_parquet SYSTEM BEFORE
-    PUBLIC
-        "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src")
-target_link_libraries(_parquet
-    PUBLIC
-        _arrow
-        ch_contrib::thrift
-    PRIVATE
-        boost::headers_only
-        boost::regex
-        OpenSSL::Crypto OpenSSL::SSL
-        ch_contrib::rapidjson
-        $<$<TARGET_EXISTS:ch_contrib::jemalloc>:ch_contrib::jemalloc>)
-
-
 if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
-    target_compile_options(_parquet PRIVATE -fno-sanitize=undefined)
     target_compile_options(_arrow PRIVATE -fno-sanitize=undefined)
 endif ()
-
-# Define Thrift version for parquet (we use 0.16.0)
-add_definitions(-DPARQUET_THRIFT_VERSION_MAJOR=0)
-add_definitions(-DPARQUET_THRIFT_VERSION_MINOR=16)
 
 # As per https://github.com/apache/arrow/pull/35672 you need to enable it explicitly.
 add_definitions(-DARROW_ENABLE_THREADING)
 
-# === tools
-
-set(TOOLS_DIR "${ClickHouse_SOURCE_DIR}/contrib/arrow/cpp/tools/parquet")
-set(PARQUET_TOOLS parquet_dump_schema parquet_reader parquet_scan)
-foreach (TOOL ${PARQUET_TOOLS})
-    add_executable(${TOOL} "${TOOLS_DIR}/${TOOL}.cc")
-    target_link_libraries(${TOOL} PRIVATE _parquet)
-endforeach ()
-
 # The library is large - avoid bloat.
 if (OMIT_HEAVY_DEBUG_SYMBOLS)
     target_compile_options (_arrow PRIVATE -g1)
-    target_compile_options (_parquet PRIVATE -g1)
 endif()

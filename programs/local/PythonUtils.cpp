@@ -1,3 +1,5 @@
+#include <Common/isValidUTF8.h>
+#include "PythonMessage.h"
 #include "PythonUtils.h"
 #include "config.h"
 
@@ -10,10 +12,6 @@
 #include <utf8proc.h>
 #include <Columns/ColumnString.h>
 #include <Common/logger_useful.h>
-
-#if USE_JEMALLOC
-#include <Common/memory.h>
-#endif
 
 namespace DB
 {
@@ -197,24 +195,19 @@ const void * tryGetPyArray(
         if (row_count > 0)
         {
             auto elem_type = obj.attr("iloc").attr("__getitem__")(0).attr("__class__").attr("__name__").cast<std::string>();
-            if (elem_type == "str" || elem_type == "unicode")
-            {
-                result = array;
-                return array.data();
-            }
             if (elem_type == "bytes" || elem_type == "object")
             {
                 // chdb todo: better handle for bytes and object type
                 auto str_obj = obj.attr("astype")(py::dtype("str"));
                 array = str_obj.attr("values");
-                result = array;
-                tmp = array;
-                tmp.inc_ref();
-                return array.data();
             }
         }
 
+        // Series.values can be a new array that nothing else holds (a read-only view
+        // under pandas copy-on-write, or a conversion of an extension array).
         result = array;
+        tmp = array;
+        tmp.inc_ref();
         return array.data();
     }
     else if (type_name == "Table")
@@ -265,6 +258,20 @@ void insertObjToStringColumn(PyObject * obj, ColumnString * string_column)
         string_column->insertData(str.data(), str.size());
         return;
     }
+    /// A bytes-like object already holds the bytes of a String; str() would write its repr (b'...').
+    if (PyBytes_Check(obj) || PyByteArray_Check(obj) || PyMemoryView_Check(obj))
+    {
+        py::gil_scoped_acquire acquire;
+        auto bytes = PyBytes_Check(obj) ? py::reinterpret_borrow<py::object>(obj) : py::reinterpret_steal<py::object>(PyBytes_FromObject(obj));
+        if (!bytes)
+            throw py::error_already_set();
+        char * data = nullptr;
+        Py_ssize_t size = 0;
+        if (PyBytes_AsStringAndSize(bytes.ptr(), &data, &size) != 0)
+            throw py::error_already_set();
+        string_column->insertData(data, static_cast<size_t>(size));
+        return;
+    }
     /// try convert the object to string
     try
     {
@@ -287,11 +294,57 @@ void insertObjToStringColumn(PyObject * obj, ColumnString * string_column)
             type_name = "unknown";
         }
 
-#if USE_JEMALLOC
-        ::Memory::MemoryCheckScope memory_check_scope;
-#endif
         throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Error converting Python object {} to string: {}", type_name, e.what());
     }
+}
+
+}
+
+
+namespace CHDB
+{
+
+std::string messageForPython(std::string_view message)
+{
+    const auto is_valid = [](std::string_view text)
+    { return DB::UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(text.data()), text.size()); };
+
+    if (is_valid(message))
+        return std::string(message);
+
+#if defined(OS_WINDOWS)
+    const int size = static_cast<int>(message.size());
+    if (const int wide_size = MultiByteToWideChar(CP_ACP, 0, message.data(), size, nullptr, 0); wide_size > 0)
+    {
+        std::wstring wide(static_cast<size_t>(wide_size), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, message.data(), size, wide.data(), wide_size);
+        if (const int utf8_size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, nullptr, 0, nullptr, nullptr); utf8_size > 0)
+        {
+            std::string utf8(static_cast<size_t>(utf8_size), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, utf8.data(), utf8_size, nullptr, nullptr);
+            return utf8;
+        }
+    }
+#endif
+
+    std::string result;
+    result.reserve(message.size());
+    for (size_t pos = 0; pos < message.size();)
+    {
+        const auto lead = static_cast<unsigned char>(message[pos]);
+        const size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : (lead >> 3) == 0x1E ? 4 : 0;
+        if (length != 0 && pos + length <= message.size() && is_valid(message.substr(pos, length)))
+        {
+            result.append(message.substr(pos, length));
+            pos += length;
+        }
+        else
+        {
+            result.append("\xEF\xBF\xBD");
+            ++pos;
+        }
+    }
+    return result;
 }
 
 }

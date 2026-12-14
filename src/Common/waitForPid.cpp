@@ -1,3 +1,8 @@
+/// Waits for a child process. Not built on Windows: process creation there is
+/// `CreateProcess`/`WaitForSingleObject`, and the only caller, `ShellCommand`, is not built
+/// either. See docs/en/development/build-cross-windows.md.
+#if !defined(OS_WINDOWS)
+
 #include <Common/waitForPid.h>
 #include <Common/VersionNumber.h>
 #include <Poco/Environment.h>
@@ -235,7 +240,7 @@ static PollPidResult pollPid(pid_t pid, int timeout_in_ms)
 namespace DB
 {
 
-/// WASM has no child processes (no fork/exec); pollPid never succeeds.
+/// WebAssembly has no child processes: there is no `fork` and no `exec`, so nothing to wait for.
 static PollPidResult pollPid(pid_t /*pid*/, int /*timeout_in_ms*/)
 {
     return PollPidResult::FAILED;
@@ -290,3 +295,5 @@ bool waitForPid(pid_t pid, size_t timeout_in_seconds)
 
 }
 #pragma clang diagnostic pop
+
+#endif

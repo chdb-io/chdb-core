@@ -1,6 +1,8 @@
+#include <base/pathToString.h>
 #include "LocalServer.h"
+#include "InstancePaths.h"
+#include "ChdbSettingsOverrides.h"
 #include "chdb-internal.h"
-#include <Common/SignalHandlers.h>
 #include "ChunkCollectorOutputFormat.h"
 #if USE_PYTHON
 #include "TableFunctionPython.h"
@@ -8,8 +10,15 @@
 #include "StorageArrowStream.h"
 #include "TableFunctionArrowStream.h"
 #endif
+
+#include <Common/SignalHandlers.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Formats/FormatFactory.h>
+#include <Server/StartupWarnings.h>
+
+#if !defined(OS_WINDOWS)
+#include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <exception>
 #include <filesystem>
@@ -18,9 +27,19 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <base/getMemoryAmount.h>
+#include <base/safeExit.h>
+#include <Poco/Util/XMLConfiguration.h>
+#include <Poco/String.h>
+#include <Poco/Logger.h>
+#include <Poco/NullChannel.h>
+#include <Poco/SimpleFileChannel.h>
+#include <Databases/DatabaseURL.h>
+#include <Databases/DatabaseMemory.h>
+#include <Databases/DatabasesCommon.h>
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseFilesystem.h>
-#include <Databases/DatabaseMemory.h>
+#include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOverlay.h>
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
@@ -33,6 +52,7 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/SharedThreadPools.h>
+#include <Interpreters/CancellationChecker.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
@@ -43,15 +63,55 @@
 #include <Interpreters/ServerAsynchronousMetrics.h>
 #include <Access/DiskAccessStorage.h>
 #include <Access/MemoryAccessStorage.h>
+#include <Common/PoolId.h>
+#include <Common/Exception.h>
+#include <base/errnoToString.h>
+#include <Common/Macros.h>
+#include <Common/Config/ConfigProcessor.h>
+#include <Common/ThreadStatus.h>
+#include <Common/ThreadFuzzer.h>
+#include <Common/TLDListsHolder.h>
 #include <Common/quoteString.h>
+#include <Common/ThreadPool.h>
+#include <Common/scope_guard_safe.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
+#include <Storages/MergeTree/ColumnsCache.h>
 #include <Common/StackTrace.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnPatternFormatter.h>
 #include <Loggers/OwnSplitChannel.h>
+#include <IO/WriteHelpers.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Common/ErrorHandlers.h>
+#include <Functions/UserDefined/IUserDefinedSQLObjectsStorage.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/pointInPolygon.h>
+#include <Functions/registerFunctions.h>
+#include <Parsers/registerParsers.h>
+#include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
+#include <TableFunctions/registerTableFunctions.h>
+#include <Storages/registerStorages.h>
+#include <Dictionaries/registerDictionaries.h>
+#include <Interpreters/SecretArgumentsRegistry.h>
+#include <Disks/registerDisks.h>
+#include <Formats/registerFormats.h>
+#include <Processors/QueryPlan/QueryPlanStepRegistry.h>
+#include <boost/program_options/options_description.hpp>
+#include <base/argsToConfig.h>
+#include <filesystem>
+#include <Common/filesystemHelpers.h>
+#include <Common/getMultipleKeysFromConfig.h>
+#include <Common/ProfileEvents.h>
+#include <Interpreters/ServerAsynchronousMetrics.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTPHandlerFactory.h>
 #include <Server/createServer.h>
@@ -69,16 +129,23 @@
 #include <base/getMemoryAmount.h>
 #include <base/safeExit.h>
 #include <boost/program_options/options_description.hpp>
+#if !defined(OS_WINDOWS)
 #include <sys/resource.h>
+#endif
 #include <Poco/Logger.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/NullChannel.h>
 #include <Poco/SimpleFileChannel.h>
 #include <Poco/String.h>
-#include <Poco/ThreadPool.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Common/Config/getConfigPath.h>
 #include <Common/Config/getLocalConfigPath.h>
+#include <Common/getUserHomePath.h>
+#if defined(OS_WINDOWS)
+#include <Poco/Net/Net.h>
+#include <mutex>
+#endif
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ErrorHandlers.h>
@@ -96,7 +163,10 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/getMultipleKeysFromConfig.h>
+#include <Common/getUserHomePath.h>
 #include <Common/logger_useful.h>
+
+#include <thread>
 
 #include "config.h"
 
@@ -128,19 +198,27 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_introspection_functions;
+    extern const SettingsString default_format;
     extern const SettingsSeconds http_receive_timeout;
     extern const SettingsSeconds http_send_timeout;
+    extern const SettingsBool fsync_metadata;
     extern const SettingsBool implicit_select;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
     extern const SettingsLocalFSReadMethod storage_file_read_method;
-    extern const SettingsBool output_format_arrow_use_native_writer;
 }
 
 namespace ServerSetting
 {
     extern const ServerSettingsUInt32 allow_feature_tier;
     extern const ServerSettingsDouble cache_size_to_ram_max_ratio;
+    extern const ServerSettingsString columns_cache_policy;
+    extern const ServerSettingsDouble columns_cache_free_memory_ratio;
+    extern const ServerSettingsUInt64 columns_cache_history_window_ms;
+    extern const ServerSettingsUInt64 columns_cache_size;
+    extern const ServerSettingsDouble columns_cache_size_ratio;
+    extern const ServerSettingsDouble columns_cache_size_to_ram_ratio;
+    extern const ServerSettingsBool enable_gpu;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
     extern const ServerSettingsBool jemalloc_enable_background_threads;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
@@ -150,6 +228,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 compiled_expression_cache_elements_size;
     extern const ServerSettingsUInt64 compiled_expression_cache_size;
     extern const ServerSettingsUInt64 database_catalog_drop_table_concurrency;
+    extern const ServerSettingsUInt64 database_catalog_shutdown_table_concurrency;
     extern const ServerSettingsString default_database;
     extern const ServerSettingsString index_mark_cache_policy;
     extern const ServerSettingsUInt64 index_mark_cache_size;
@@ -158,6 +237,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 index_uncompressed_cache_size;
     extern const ServerSettingsDouble index_uncompressed_cache_size_ratio;
     extern const ServerSettingsUInt64 point_in_polygon_cache_size;
+    extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
+    extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
     extern const ServerSettingsString vector_similarity_index_cache_policy;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_size;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_max_entries;
@@ -181,6 +262,9 @@ namespace ServerSetting
     extern const ServerSettingsString unique_key_bitmap_cache_policy;
     extern const ServerSettingsUInt64 unique_key_bitmap_cache_size_bytes;
     extern const ServerSettingsDouble unique_key_bitmap_cache_size_ratio;
+    extern const ServerSettingsString unique_key_sst_reader_cache_policy;
+    extern const ServerSettingsUInt64 unique_key_sst_reader_cache_size_bytes;
+    extern const ServerSettingsDouble unique_key_sst_reader_cache_size_ratio;
     extern const ServerSettingsString iceberg_metadata_files_cache_policy;
     extern const ServerSettingsUInt64 iceberg_metadata_files_cache_size;
     extern const ServerSettingsUInt64 iceberg_metadata_files_cache_max_entries;
@@ -206,6 +290,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_unexpected_parts_loading_thread_pool_size;
     extern const ServerSettingsUInt64 max_per_cpu_untracked_memory;
     extern const ServerSettingsUInt64 per_cpu_untracked_memory_thread_buffer;
+    extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
     extern const ServerSettingsBool show_addresses_in_stack_traces;
@@ -216,12 +301,18 @@ namespace ServerSetting
     extern const ServerSettingsString primary_index_cache_policy;
     extern const ServerSettingsUInt64 primary_index_cache_size;
     extern const ServerSettingsDouble primary_index_cache_size_ratio;
-    extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
+    extern const ServerSettingsString statistics_cache_policy;
+    extern const ServerSettingsUInt64 statistics_cache_size;
+    extern const ServerSettingsDouble statistics_cache_size_ratio;
+    extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
     extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
     extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_free_size;
     extern const ServerSettingsUInt64 format_parsing_thread_pool_queue_size;
+    extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
+    extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
+    extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -242,12 +333,11 @@ namespace ServerSetting
     extern const ServerSettingsBool listen_try;
     extern const ServerSettingsInt32 max_connections;
     extern const ServerSettingsUInt64 max_concurrent_queries;
-    extern const ServerSettingsUInt64 global_profiler_real_time_period_ns;
-    extern const ServerSettingsUInt64 global_profiler_cpu_time_period_ns;
     extern const ServerSettingsSeconds keep_alive_timeout;
     extern const ServerSettingsUInt64 max_keep_alive_requests;
     extern const ServerSettingsBool asynchronous_metrics_enable_heavy_metrics;
     extern const ServerSettingsUInt32 asynchronous_heavy_metrics_update_period_s;
+    extern const ServerSettingsString logger_log;
 }
 
 namespace ErrorCodes
@@ -257,6 +347,7 @@ namespace ErrorCodes
     extern const int FILE_ALREADY_EXISTS;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int NETWORK_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_FORMAT;
     extern const int UNSUPPORTED_METHOD;
 }
@@ -302,10 +393,6 @@ void applySettingsOverridesForLocal(ContextMutablePtr context)
     settings[Setting::allow_introspection_functions] = true;
     settings[Setting::storage_file_read_method] = LocalFSReadMethod::mmap;
     settings[Setting::implicit_select] = true;
-    /// v26.7's native Arrow IPC writer emits corrupt date32 buffers in the macOS
-    /// x86_64 cross-build (pyarrow reads zeros or garbage); default to the mature
-    /// libarrow writer until that is root-caused. Users can still opt in.
-    settings[Setting::output_format_arrow_use_native_writer] = false;
 
     context->setSettings(settings);
 }
@@ -316,6 +403,18 @@ LocalServer::~LocalServer()
 {
     cleanup();
     resetQueryOutputVector();
+
+#if !defined(OS_WASM)
+    /// Stop and join the asynchronous logging threads, like `BaseDaemon` does at shutdown.
+    /// They must not keep consuming the log queues while `exit` runs static destructors,
+    /// and ThreadSanitizer reports finished but unjoined threads as leaks at exit.
+    /// Only the asynchronous channel is closed: with `logger.async = 0` there are no logging
+    /// threads to stop, and logging must stay usable because later destructors still log
+    /// (e.g. `~ClientApplicationBase` reports failures via `tryLogCurrentException`).
+    /// A closed asynchronous channel delivers messages synchronously, so those logs survive too.
+    /// Last, so chdb's cleanup() above can still log.
+    closeAsyncLogging();
+#endif
 }
 
 Poco::Util::LayeredConfiguration & LocalServer::getClientConfiguration()
@@ -323,12 +422,15 @@ Poco::Util::LayeredConfiguration & LocalServer::getClientConfiguration()
     return config();
 }
 
-void LocalServer::processError(std::string_view) const
+void LocalServer::processError(std::string_view query) const
 {
-    if (ignore_error)
+    /// The reader of the output went away, e.g. `clickhouse-local -q '...' | head -1`: stop quietly.
+    if (stdout_is_broken)
         return;
 
-    if (is_interactive)
+    /// `--ignore-error` asks to carry on with the next statement, not to hide what went wrong, so
+    /// the exception is reported here rather than rethrown - rethrowing it would end the run.
+    if (is_interactive || ignore_error)
     {
         String message;
         if (server_exception)
@@ -344,7 +446,10 @@ void LocalServer::processError(std::string_view) const
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
         fmt::print(stderr, "Received exception:\n{}\n", message);
-        fmt::print(stderr, "\n");
+        if (is_interactive)
+            fmt::print(stderr, "\n");
+        else
+            fmt::print(stderr, "(query: {})\n", query);
 #pragma clang diagnostic pop
     }
     else
@@ -357,31 +462,64 @@ void LocalServer::processError(std::string_view) const
 }
 
 
+
+
 void LocalServer::initialize(Poco::Util::Application & self)
 {
+#if defined(OS_WINDOWS)
+    /// chdb_spec: Winsock needs WSAStartup before any socket call (gethostname included). The
+    /// executable does it in main(); the Python module never runs main(), so do it here, once.
+    /// It is reference-counted and never undone, which also keeps it alive through teardown.
+    static std::once_flag winsock_started;
+    std::call_once(winsock_started, [] { Poco::Net::initializeNetwork(); });
+#endif
     Poco::Util::Application::initialize(self);
 
-    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path_cstr)
-        home_path = home_path_cstr;
+    /// Not the raw `HOME`: on Windows the home directory lives in `USERPROFILE`
+    /// (see getUserHomePath), and without it the `~/.clickhouse-local` config
+    /// auto-discovery below never fires there.
+    home_path = pathFromString(getUserHomePath());
 
     /// Load config files if exists
     std::string config_path;
     if (getClientConfiguration().has("config-file"))
         config_path = getClientConfiguration().getString("config-file");
-    else if (config_path.empty() && fs::exists("config.xml"))
-        config_path = "config.xml";
-    else if (config_path.empty())
-        config_path = getLocalConfigPath(home_path).value_or("");
+    /// A configuration file can be written in XML or in YAML, so `config.xml`, `config.yaml` and
+    /// `config.yml` in the current directory are all picked up.
+    else if (auto path_in_current_directory = tryGetConfigPath("config"))
+        config_path = *path_in_current_directory;
+    else
+        config_path = getLocalConfigPath(pathToGenericString(home_path)).value_or("");
 
-    if (fs::exists(config_path))
+    /// The names of the merge directories are derived from the name of the main config file, see
+    /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
+    /// them from and a `config.d` in the current directory would be silently ignored. Process a
+    /// config embedded in the binary in place of the missing file, taking the current directory as
+    /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
+    /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
+    /// an otherwise empty `config.xml` next to it.
+    if (!fs::exists(pathFromString(config_path)))
     {
-        ConfigProcessor config_processor(config_path);
-        ConfigProcessor::setConfigPath(fs::path(config_path).parent_path());
-        auto loaded_config = config_processor.loadConfig();
-        getClientConfiguration().add(loaded_config.configuration.duplicate(), PRIO_DEFAULT, false);
-        loaded_config_path = config_path;
+        config_path = "config.xml";
+        ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");
     }
+
+    ConfigProcessor config_processor(config_path);
+    const fs::path config_dir = pathFromString(config_path).parent_path();
+    ConfigProcessor::setConfigPath(config_dir.empty() ? "." : pathToGenericString(config_dir));
+    auto loaded_config = config_processor.loadConfig();
+    getClientConfiguration().add(loaded_config.configuration.duplicate(), PRIO_DEFAULT, false);
+    loaded_config_path = config_path;
+
+    /// Use <echo_formatted/>, <echo_query_id/>, <enable_progress_table_toggle/> unless the
+    /// corresponding dashed CLI option is specified. Shared with `clickhouse-client`.
+    remapClientConfigurationAliases();
+
+    /// The config file is loaded after the command line is processed, so the option parser
+    /// never sees values that come only from the file. Validate them now, before any query
+    /// can start: a config typo must not fail open (e.g. run a mutating query and only then
+    /// throw from a lazy read at the use site).
+    validateClientConfiguration();
 
     server_settings.loadSettingsFromConfig(config());
 
@@ -450,6 +588,15 @@ void LocalServer::initialize(Poco::Util::Application & self)
         0, // We don't need any threads if there are no DROP queries.
         server_settings[ServerSetting::database_catalog_drop_table_concurrency]);
 
+    /// Zero means the number of CPU cores.
+    const size_t shutdown_concurrency = server_settings[ServerSetting::database_catalog_shutdown_table_concurrency]
+        ? server_settings[ServerSetting::database_catalog_shutdown_table_concurrency]
+        : getNumberOfCPUCoresToUse();
+    getDatabaseCatalogShutdownTablesThreadPool().initialize(
+        shutdown_concurrency,
+        0, // Threads are only needed during server shutdown.
+        shutdown_concurrency);
+
     getMergeTreePrefixesDeserializationThreadPool().initialize(
         server_settings[ServerSetting::max_prefixes_deserialization_thread_pool_size],
         server_settings[ServerSetting::max_prefixes_deserialization_thread_pool_free_size],
@@ -459,6 +606,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
         server_settings[ServerSetting::max_format_parsing_thread_pool_size],
         server_settings[ServerSetting::max_format_parsing_thread_pool_free_size],
         server_settings[ServerSetting::format_parsing_thread_pool_queue_size]);
+
+    getAIRequestThreadPool().initialize(
+        server_settings[ServerSetting::ai_function_max_thread_pool_size],
+        server_settings[ServerSetting::ai_function_max_thread_pool_free_size],
+        server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 }
 
 
@@ -470,7 +622,6 @@ DatabasePtr createMemoryDatabaseIfNotExists(ContextPtr context, const String & d
     DatabasePtr system_database = DatabaseCatalog::instance().tryGetDatabase(database_name);
     if (!system_database)
     {
-        /// TODO: add attachTableDelayed into DatabaseMemory to speedup loading
         system_database = std::make_shared<DatabaseMemory>(database_name, context);
         /// Lock the UUID before attaching the database to avoid assertion failure in addUUIDMapping
         if (UUID uuid = system_database->getUUID(); uuid != UUIDHelpers::Nil)
@@ -478,6 +629,68 @@ DatabasePtr createMemoryDatabaseIfNotExists(ContextPtr context, const String & d
         DatabaseCatalog::instance().attachDatabase(database_name, system_database);
     }
     return system_database;
+}
+
+void deferDatabaseTables(IDatabase & database, std::function<void(IDatabase &)> populate)
+{
+    dynamic_cast<DatabaseWithOwnTablesBase &>(database).setDeferredPopulation(std::move(populate));
+}
+
+void createMemoryDatabaseWithDeferredTables(ContextPtr context, const String & database_name, std::function<void(IDatabase &)> populate)
+{
+    deferDatabaseTables(*createMemoryDatabaseIfNotExists(context, database_name), std::move(populate));
+}
+
+void attachRemainingSystemTables(ContextPtr context, IDatabase & system_database)
+{
+    attachSystemTablesServerExceptOne(context, system_database, false, false);
+}
+
+void deferSystemDatabaseTables(ContextPtr context, IDatabase & system_database)
+{
+    validateSystemUserQueryLog(context, system_database);
+
+    deferDatabaseTables(system_database,
+        [context](IDatabase & database) { attachRemainingSystemTables(context, database); });
+
+    attachSystemTableOne(context, system_database);
+}
+
+/// The UUID from `metadata/<name>.sql` if it defines an `Atomic` database, otherwise Nil.
+UUID tryReadAtomicDatabaseUUID(const String & name, ContextPtr context)
+{
+    auto db_disk = context->getDatabaseDisk();
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(name));
+    if (!db_disk->existsFile(metadata_file_path))
+        return UUIDHelpers::Nil;
+
+    auto ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, context, db_disk, metadata_file_path);
+    const auto & create = ast->as<const ASTCreateQuery &>();
+    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Atomic")
+        return UUIDHelpers::Nil;
+    return create.uuid;
+}
+
+/// Records the database like `CREATE DATABASE` does, so that runs with another default database attach it.
+void writeMissingDatabaseMetadataFile(const IDatabase & database, ContextPtr context)
+{
+    auto db_disk = context->getDatabaseDisk();
+    const String database_name = database.getDatabaseName();
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(database_name));
+    if (db_disk->existsFile(metadata_file_path))
+        return;
+
+    String statement = fmt::format("ATTACH DATABASE {} UUID '{}'\nENGINE = Atomic\n", TABLE_WITH_UUID_NAME_PLACEHOLDER, toString(database.getUUID()));
+    auto metadata_tmp_file_path = pathToGenericString(DatabaseCatalog::getMetadataTmpFilePath(database_name));
+    db_disk->createDirectories(pathToGenericString(DatabaseCatalog::getMetadataDirPath()));
+    db_disk->removeFileIfExists(metadata_tmp_file_path);
+    writeMetadataFile(
+        db_disk,
+        /*file_path=*/metadata_tmp_file_path,
+        /*content=*/statement,
+        /*fsync_metadata=*/context->getSettingsRef()[Setting::fsync_metadata]);
+    /// Does not replace the metadata of another database with this name.
+    db_disk->moveFile(metadata_tmp_file_path, metadata_file_path);
 }
 
 DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPtr context)
@@ -491,17 +704,32 @@ DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPt
     /// Using a hardcoded `"default"` here means a non-default `default_database`
     /// (e.g. `--default_database=mydb`) silently loses data on restart because
     /// the lookup misses the previous run's symlink and a fresh UUID is picked.
-    fs::path existing_path_symlink = fs::weakly_canonical(context->getPath()) / DatabaseCatalog::getMetadataDirPath(name_);
+    const fs::path context_path = pathFromString(context->getPath());
+    fs::path existing_path_symlink = fs::weakly_canonical(context_path) / DatabaseCatalog::getMetadataDirPath(name_);
     if (FS::isSymlinkNoThrow(existing_path_symlink))
-        default_database_uuid = parse<UUID>(FS::readSymlink(existing_path_symlink).filename());
+    {
+        auto symlink_path = FS::readSymlink(existing_path_symlink);
+        /// If symlink ends with '/':
+        if (!symlink_path.has_filename() && symlink_path.has_parent_path())
+            symlink_path = symlink_path.parent_path();
+        default_database_uuid = parse<UUID>(pathToGenericString(symlink_path.filename()));
+    }
+    /// The file is written on the first run, before any table creates the symlink.
+    else if (UUID uuid_from_metadata_file = tryReadAtomicDatabaseUUID(name_, context); uuid_from_metadata_file != UUIDHelpers::Nil)
+        default_database_uuid = uuid_from_metadata_file;
     else
         default_database_uuid = UUIDHelpers::generateV4();
 
-    fs::path default_database_metadata_path = fs::weakly_canonical(context->getPath()) / "store"
-        / DatabaseCatalog::getPathForUUID(default_database_uuid);
+    fs::path default_database_metadata_path = fs::weakly_canonical(context_path) /
+        DatabaseCatalog::getStoreDirPath(default_database_uuid);
 
-    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, default_database_metadata_path, default_database_uuid, context));
-    overlay->registerNextDatabase(std::make_shared<DatabaseFilesystem>(name_, "", context));
+    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, pathToGenericString(default_database_metadata_path), default_database_uuid, context));
+    /// The URL database handles local files, URLs and object storage uniformly: with the `file://`
+    /// base URL, a plain table name resolves to `file://<name>` -- a path relative to the current
+    /// directory, read by the File engine (globs included) -- while a name with a URL scheme
+    /// (`https://`, `s3://`, ...) is dispatched by the scheme to the matching engine. This enables
+    /// queries like `SELECT * FROM 'data.csv'` and `SELECT * FROM 'https://example.com/data.csv'`.
+    overlay->registerNextDatabase(std::make_shared<DatabaseURL>(name_, "file://", context));
     return overlay;
 }
 
@@ -510,15 +738,22 @@ DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPt
 /// If path is specified and not empty, will try to setup server environment and load existing metadata
 void LocalServer::tryInitPath()
 {
-    std::string path;
+    /// Kept as `fs::path` until the final `set*Path` boundaries: on Windows a round trip
+    /// through a narrow string and back into `std::filesystem` would reinterpret the bytes
+    /// through the active code page (see base/pathToString.h).
+    fs::path path;
 
-    if (getClientConfiguration().has("path"))
+    if (getClientConfiguration().has("path") && (path_from_command_line || !getClientConfiguration().has("tmp")))
     {
-        /// User-supplied path.
-        path = getClientConfiguration().getString("path");
-        Poco::trimInPlace(path);
+        /// User-supplied path. A path from the command line takes precedence over --tmp, so that wrappers
+        /// can pass --tmp as a baseline and still redirect particular invocations to an explicit location.
+        /// A path from a config file does not, so --tmp always gives a unique temporary directory
+        /// and never loads or locks the directory configured in the home or the current directory.
+        auto path_string = getClientConfiguration().getString("path");
+        Poco::trimInPlace(path_string);
+        path = pathFromString(path_string);
 
-        if (path.empty())
+        if (path_string.empty())
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot work with empty storage path that is explicitly specified"
@@ -526,6 +761,11 @@ void LocalServer::tryInitPath()
                 " correct the --path.");
         }
     }
+    /// chdb: without --path the data goes to a unique temporary directory that is removed on exit, as
+    /// it did before upstream made a durable directory in the home (`$XDG_DATA_HOME/clickhouse-local`,
+    /// locked by a status file) the default of clickhouse-local. Every `pyEntryClickHouseLocal` call
+    /// runs a LocalServer, and an embedded engine must not persist data, or make the processes of a
+    /// user contend for one directory, unless asked to: --tmp is the default here, and is accepted.
     else
     {
         /// The user requested to use a temporary path - use a unique path in the system temporary directory
@@ -547,7 +787,7 @@ void LocalServer::tryInitPath()
             parent_folder = std::filesystem::current_path();
 
             (void)std::filesystem::is_directory(parent_folder); // checks the path is accessible (may throw on I/O error)
-            LOG_DEBUG(log, "Will create working directory inside current directory: {}", parent_folder.string());
+            LOG_DEBUG(log, "Will create working directory inside current directory: {}", pathToString(parent_folder));
         }
 
         /// we can have another clickhouse-local running simultaneously, even with the same PID (for ex. - several dockers mounting the same folder)
@@ -558,51 +798,57 @@ void LocalServer::tryInitPath()
         default_path = parent_folder / fmt::format("clickhouse-local-{}", UUIDHelpers::generateV4());
 
         if (fs::exists(default_path))
-            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Unsuccessful attempt to set up the working directory: {} already exists.", default_path.string());
+            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Unsuccessful attempt to set up the working directory: {} already exists.", pathToString(default_path));
 
         /// The directory can be created lazily during the runtime.
         temporary_directory_to_delete = default_path;
+        /// chdb: `use_temporary_path` stays false. chdb processes its temporary directory exactly like an
+        /// explicit --path (locked, metadata and `user_defined` loaded from it), which is also why `path`
+        /// is set below: sessions used to create the directory in Python and pass it as --path (#337).
 
-        path = default_path.string();
+        path = default_path;
 
-        LOG_DEBUG(log, "Working directory will be created as needed: {}", path);
+        LOG_DEBUG(log, "Working directory will be created as needed: {}", pathToString(path));
 
-        getClientConfiguration().setString("path", path);
+        getClientConfiguration().setString("path", pathToGenericString(path));
     }
     fs::create_directories(path);
 
-    global_context->setPath(fs::path(path) / "");
-    DatabaseCatalog::instance().fixPath(global_context->getPath());
+    /// Lock a durable directory before anything touches its contents: the initialization of the temporary
+    /// storage below removes the leftover `tmp*` files, and the persistent storage for access entities
+    /// (`setupUsers`) may rebuild its lists and remove its temporary files. A second instance started
+    /// in the same directory must fail here without damaging the files of the running one.
+    if (!use_temporary_path)
+    {
+        try
+        {
+            status.emplace(pathToGenericString(path / "status"), StatusFile::write_full_info);
+        }
+        catch (Exception & e)
+        {
+            /// Typically the directory is locked by a concurrent instance ("Another server instance
+            /// in same directory is already running"), so suggest the ways out: the options that
+            /// give this instance its own directory, or turning the instance that holds the
+            /// directory into a server and connecting to it.
+            e.addMessage("Use the --tmp option to work with a unique temporary directory that is removed on exit,"
+                " or the --path option to specify a different location for the data."
+                " Alternatively, the already running instance can serve concurrent clients:"
+                " execute SYSTEM START LISTEN TCP in it and connect with clickhouse-client,"
+                " or execute SYSTEM START LISTEN HTTP and open http://localhost:8123/play in a web browser");
+            throw;
+        }
+    }
 
     /// clickhouse-local keeps a generous default limit on temporary data to guard against
     /// runaway queries filling up the disk. It can be raised, or lifted entirely with a value of 0,
     /// via the `max_temporary_data_on_disk_size` server setting.
     const auto & max_temporary_data_on_disk_size = server_settings[ServerSetting::max_temporary_data_on_disk_size];
-    global_context->setTemporaryStoragePath(
-        fs::path(path) / "tmp" / "", max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
-    global_context->setFlagsPath(fs::path(path) / "flags" / "");
-
-    global_context->setUserFilesPath(""); /// user's files are everywhere
-
-    std::string user_scripts_path = getClientConfiguration().getString("user_scripts_path", fs::path(path) / "user_scripts" / "");
-    global_context->setUserScriptsPath(user_scripts_path);
-
-    std::string dynamic_udf_path = getClientConfiguration().getString(
-        "dynamic_user_defined_executable_functions_path",
-        fs::path(path) / "dynamic_user_defined_executable_functions" / "");
-    global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-    fs::create_directories(dynamic_udf_path);
-
-    /// Set path for filesystem caches
-    String filesystem_caches_path(getClientConfiguration().getString("filesystem_caches_path", fs::path(path) / "cache" / ""));
-    if (!filesystem_caches_path.empty())
-        global_context->setFilesystemCachesPath(filesystem_caches_path);
-
-    /// top_level_domains_lists
-    const std::string & top_level_domains_path
-        = getClientConfiguration().getString("top_level_domains_path", fs::path(path) / "top_level_domains/");
-    if (!top_level_domains_path.empty())
-        TLDListsHolder::getInstance().parseConfig(fs::path(top_level_domains_path) / "", getClientConfiguration());
+    setupInstancePaths(
+        global_context,
+        getClientConfiguration(),
+        path,
+        max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
+    fs::create_directories(pathFromString(global_context->getDynamicUserDefinedExecutableFunctionsPath()));
 }
 
 
@@ -691,16 +937,9 @@ void LocalServer::startServers(const ServerType & server_type)
     }
 
     /// Size the connection pool from the same server settings as `Server::main` so that a
-    /// `SYSTEM START LISTEN` in `clickhouse-local` honors `max_connections` (and the global
-    /// profiler periods) instead of a hard-coded limit.
+    /// `SYSTEM START LISTEN` in `clickhouse-local` honors `max_connections` instead of a hard-coded limit.
     if (!server_pool)
-        server_pool = std::make_unique<Poco::ThreadPool>(
-            /* minCapacity */ 3,
-            /* maxCapacity */ server_settings[ServerSetting::max_connections],
-            /* idleTime */ 60,
-            /* stackSize */ DEFAULT_THREAD_STACK_SIZE ? static_cast<int>(DEFAULT_THREAD_STACK_SIZE) : POCO_THREAD_STACK_SIZE,
-            server_settings[ServerSetting::global_profiler_real_time_period_ns],
-            server_settings[ServerSetting::global_profiler_cpu_time_period_ns]);
+        server_pool = std::make_unique<TCPServerThreadPool>(server_settings[ServerSetting::max_connections]);
 
     if (!async_metrics)
     {
@@ -710,7 +949,7 @@ void LocalServer::startServers(const ServerType & server_type)
             std::lock_guard lock(servers_lock);
             result.reserve(servers.size());
             for (const auto & server : servers)
-                result.emplace_back(ProtocolServerMetrics{server.getPortName(), server.currentConnections(), 0});
+                result.emplace_back(ProtocolServerMetrics{server.getPortName(), server.getProtocolType(), server.currentConnections(), 0});
             return result;
         };
         /// Note: we intentionally don't call `start` on it, to avoid an extra background thread
@@ -788,6 +1027,7 @@ void LocalServer::startServers(const ServerType & server_type)
                     return ProtocolServerAdapter(
                         listen_host,
                         port_name,
+                        ServerType::Type::TCP,
                         "native protocol (tcp): " + address.toString(),
                         std::make_unique<TCPServer>(
                             new TCPHandlerFactory(*this, /* secure= */ false, /* parse_proxy_protocol_= */ false,
@@ -802,28 +1042,36 @@ void LocalServer::startServers(const ServerType & server_type)
             if (server_type.shouldStart(ServerType::Type::HTTP))
             {
                 const char * port_name = "http_port";
-                if (DB::createServer(config, listen_host, port_name, listen_try, /* start_server= */ false, servers, [&](UInt16 port) -> ProtocolServerAdapter
+                /// Anything the callback throws is reported as a listener bind failure, and only logged
+                /// when `listen_try` is set, so the handler configuration is parsed before it. The port
+                /// check matches the early return in `createServer`.
+                if (!config.getString(port_name, "").empty())
                 {
-                    Poco::Net::ServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, &logger());
-                    socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
-                    socket.setSendTimeout(settings[Setting::http_send_timeout]);
+                    auto handler_factory = createHandlerFactory(*this, config, *async_metrics, "HTTPHandler-factory");
+                    if (DB::createServer(config, listen_host, port_name, listen_try, /* start_server= */ false, servers, [&](UInt16 port) -> ProtocolServerAdapter
+                    {
+                        Poco::Net::ServerSocket socket;
+                        auto address = socketBindListen(server_settings, socket, listen_host, port, &logger());
+                        socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
+                        socket.setSendTimeout(settings[Setting::http_send_timeout]);
 
-                    return ProtocolServerAdapter(
-                        listen_host,
-                        port_name,
-                        "http://" + address.toString(),
-                        std::make_unique<HTTPServer>(
-                            std::make_shared<HTTPContext>(global_context),
-                            createHandlerFactory(*this, config, *async_metrics, "HTTPHandler-factory"),
-                            *server_pool,
-                            socket,
-                            http_params,
-                            /* connection_filter= */ nullptr,
-                            ProfileEvents::InterfaceHTTPReceiveBytes,
-                            ProfileEvents::InterfaceHTTPSendBytes));
-                }, &logger()))
-                    ports_to_register.emplace_back(port_name, servers.back().portNumber());
+                        return ProtocolServerAdapter(
+                            listen_host,
+                            port_name,
+                            ServerType::Type::HTTP,
+                            "http://" + address.toString(),
+                            std::make_unique<HTTPServer>(
+                                std::make_shared<HTTPContext>(global_context),
+                                handler_factory,
+                                *server_pool,
+                                socket,
+                                http_params,
+                                /* connection_filter= */ nullptr,
+                                ProfileEvents::InterfaceHTTPReceiveBytes,
+                                ProfileEvents::InterfaceHTTPSendBytes));
+                    }, &logger()))
+                        ports_to_register.emplace_back(port_name, servers.back().portNumber());
+                }
             }
         }
 
@@ -835,6 +1083,13 @@ void LocalServer::startServers(const ServerType & server_type)
         if (server_type.shouldStart(ServerType::Type::HTTP) && !has_active_listener("http_port"))
             throw Exception(ErrorCodes::NETWORK_ERROR,
                 "Failed to start HTTP listener — check listen_host and http_port configuration");
+
+        /// While serving connections this process must log and continue like `clickhouse-server`: a
+        /// handler throws on client behavior it does not control, and terminating would let one client
+        /// end the process. Set before any accept thread starts, and never restored, since a handler
+        /// can still be draining after `stop`.
+        static ServerErrorHandler listener_error_handler;
+        Poco::ErrorHandler::set(&listener_error_handler);
 
         /// Phase 2: the whole requested set is bound and verified. Only now start the accept threads,
         /// so no listener admits a connection until the entire set is known-good. `createServer` no
@@ -888,8 +1143,9 @@ void LocalServer::cleanup()
     {
         connection.reset();
 
-        /// Signal cancellation so that active handlers (e.g. TCPHandler)
-        /// exit their receive loops promptly instead of waiting for socket timeout.
+        /// Signal cancellation: together with stopping the servers below, this makes active
+        /// handlers (e.g. TCPHandler) exit their receive loops promptly instead of waiting
+        /// for socket timeout.
         is_cancelled = true;
 
         /// Stop protocol servers before shutting down context.
@@ -908,19 +1164,21 @@ void LocalServer::cleanup()
         if (current_connections)
         {
             /// There is no better way to force connections to close in Poco. If we tried
-            /// `server_pool->joinAll`, connection handlers would keep the threads busy and
+            /// `server_pool->wait`, connection handlers would keep the threads busy and
             /// shutdown would be unbounded. Mirror `Server::main`: log and force-exit.
             LOG_WARNING(&logger(), "Closed connections. But {} remain.", current_connections);
             LOG_WARNING(&logger(), "Will shutdown forcefully.");
             /// `cleanup` can run from `SCOPE_EXIT` in `main` while the stack is unwinding from a
             /// failed query. Force-exiting here bypasses the surrounding `catch`, so preserve a
             /// nonzero status in that case instead of always reporting success.
-            safeExit(std::uncaught_exceptions() ? 1 : 0);
+            /// No leak check: handlers below `server_pool->wait()` still own memory it would
+            /// report as leaked. Quiet, because here stderr is program output, not a log.
+            safeExit(std::uncaught_exceptions() ? 1 : 0, LeakCheck::SkipQuietly);
         }
 
         /// Join the server thread pool to avoid use-after-free of destroyed context in handlers.
         if (server_pool)
-            server_pool->joinAll();
+            server_pool->wait();
 
         {
             std::lock_guard lock(servers_lock);
@@ -932,6 +1190,11 @@ void LocalServer::cleanup()
             async_metrics->stop();
             async_metrics.reset();
         }
+
+        /// The columns cache goes away with the context; stop resizing it.
+        setMemoryReleasableCache(nullptr);
+        if (memory_worker)
+            memory_worker->setReleasableCache(nullptr);
 
         /// Stop the memory worker before shutting down context, as it references the page cache.
         memory_worker.reset();
@@ -945,6 +1208,9 @@ void LocalServer::cleanup()
 
         if (global_context)
         {
+            /// Wait for the running jobs of the asynchronous table load and cancel the pending ones,
+            /// so that they do not race with the shutdown of the databases, as in the server.
+            global_context->getAsyncLoader().shutdown();
             global_context->shutdown();
             global_context.reset();
         }
@@ -1067,35 +1333,41 @@ void LocalServer::setupUsers()
     access_control.setEnableReadWriteGrants(config.getBool("access_control_improvements.enable_read_write_grants", true));
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
+    access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
+    access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
-    /// Apply user-level configuration from a loaded config file (including those
-    /// auto-discovered via `getLocalConfigPath`, e.g. `~/.clickhouse-local/config.xml`).
-    if (!loaded_config_path.empty())
-    {
-        const auto config_dir = fs::path{loaded_config_path}.remove_filename().string();
-        bool has_user_directories = getClientConfiguration().has("user_directories");
-        String users_config_path = getClientConfiguration().getString("users_config", "");
+    /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
+    /// is attached (and thus safe to grant SELECT on implicitly) only when this is enabled.
+    access_control.setUserQueryLogEnabled(config.getBool("query_log.enable_user_query_log", true));
 
-        if (users_config_path.empty() && has_user_directories)
-            users_config_path = getClientConfiguration().getString("user_directories.users_xml.path");
+    /// Before the users config is loaded: its settings profiles may set custom settings.
+    if (config.has("custom_settings_prefixes"))
+        access_control.setCustomSettingsPrefixes(config.getString("custom_settings_prefixes"));
 
-        /// Anchor relative paths to the config's directory, not the cwd.
-        /// Otherwise a missing `users.xml` silently falls back to `./users.xml`,
-        /// which could grant `access_management` to the default user.
-        if (!users_config_path.empty() && fs::path(users_config_path).is_relative())
-            users_config_path = fs::path(config_dir) / users_config_path;
+    /// Apply user-level configuration from the config processed in `initialize`: a config file
+    /// auto-discovered via `getLocalConfigPath` (e.g. `~/.clickhouse-local/config.xml`), or the
+    /// merge directories of the current directory processed on top of the embedded config.
+    const auto config_dir = pathFromString(loaded_config_path).remove_filename();
+    bool has_user_directories = getClientConfiguration().has("user_directories");
+    String users_config_path = getClientConfiguration().getString("users_config", "");
 
-        if (users_config_path.empty())
-            users_config = getConfigurationFromXMLString(minimal_default_user_xml);
-        else
-        {
-            ConfigProcessor config_processor(users_config_path);
-            const auto loaded_config = config_processor.loadConfig();
-            users_config = loaded_config.configuration;
-        }
-    }
-    else
+    if (users_config_path.empty() && has_user_directories)
+        users_config_path = getClientConfiguration().getString("user_directories.users_xml.path");
+
+    /// Anchor relative paths to the config's directory, not the cwd.
+    /// Otherwise a missing `users.xml` silently falls back to `./users.xml`,
+    /// which could grant `access_management` to the default user.
+    if (!users_config_path.empty() && pathFromString(users_config_path).is_relative())
+        users_config_path = pathToGenericString(config_dir / pathFromString(users_config_path));
+
+    if (users_config_path.empty())
         users_config = getConfigurationFromXMLString(minimal_default_user_xml);
+    else
+    {
+        ConfigProcessor config_processor(users_config_path);
+        const auto loaded_config = config_processor.loadConfig();
+        users_config = loaded_config.configuration;
+    }
     if (users_config)
     {
         global_context->setUsersConfig(users_config);
@@ -1103,6 +1375,11 @@ void LocalServer::setupUsers()
     }
     else
         throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Can't load config for users");
+
+    /// The users config was loaded before the storages for the entities created by queries would be added,
+    /// so its entities are checked against them here, as the server does (chdb: no such storage is added
+    /// above, so there is nothing to collide with yet).
+    access_control.checkNoDottedNameCollisionsOfUsersConfig();
 }
 
 void LocalServer::connect()
@@ -1125,8 +1402,16 @@ void LocalServer::connect()
         input = std::make_unique<ReadBufferFromFile>(table_file);
         in = input.get();
     }
+    /// Profile events feed only the progress bar and table, the interactive statistics, `--print-profile-events`
+    /// and `--memory-usage`. Producing them is not free (the sample block loads the time zone), so skip them otherwise.
+    const auto & print_memory_mode = getClientConfiguration().getString("print-memory-to-stderr", "");
+    const bool send_profile_events = need_render_profile_events
+        && (is_interactive || delayed_interactive || need_render_progress || need_render_progress_table || profile_events.print
+            || getClientConfiguration().getBool("print-profile-events", false) || print_memory_mode == "default"
+            || print_memory_mode == "readable");
+
     connection = LocalConnection::createConnection(
-        connection_parameters, client_context, in, need_render_progress, need_render_profile_events, server_display_name);
+        connection_parameters, client_context, in, need_render_progress, send_profile_events, server_display_name);
 }
 
 
@@ -1137,11 +1422,19 @@ try
 
     /// Re-install ClickHouse signal handlers (SA_SIGINFO) after Poco::Application::initialize()
     /// which overwrites them with its own non-SA_SIGINFO handlers.
+    /// None on Windows, where faults are reported through SEH (see Common/SignalHandlers.h).
+#if !defined(OS_WINDOWS)
     HandledSignals::instance().setupCommonDeadlySignalHandlers();
+#endif
 
     std::cout << std::fixed << std::setprecision(3);
     std::cerr << std::fixed << std::setprecision(3);
 
+#if defined(OS_WINDOWS)
+    /// There is no equivalent limit to raise: Windows caps the number of *stdio streams*
+    /// (`_setmaxstdio`, and only for the CRT's own layer), not the number of open handles, which
+    /// is bounded by memory rather than by a per-process rlimit.
+#else
     /// Try to increase limit on number of open files.
     {
         rlimit rlim{};
@@ -1156,6 +1449,7 @@ try
                 std::cerr << fmt::format("Cannot set max number of file descriptors to {}. Try to specify max_open_files according to your system limits. error: {}", rlim.rlim_cur, errnoToString()) << '\n';
         }
     }
+#endif
 
     is_interactive = !is_background && stdin_is_a_tty
         && (getClientConfiguration().hasOption("interactive")
@@ -1176,9 +1470,11 @@ try
             chdb_embedded_server_initialized = true;
 
             registerInterpreters();
+            registerParsers();
             /// Don't initialize DateLUT
             registerFunctions();
             registerAggregateFunctions();
+            registerWindowFunctions();
 
             registerTableFunctions();
 
@@ -1192,13 +1488,35 @@ try
             CHDB::registerDataFrameOutputFormat();
 
             registerDictionaries();
+            setSecretArgumentsFinder(&SecretArgumentsRegistry::instance());
             registerDisks(/* global_skip_access_check= */ true);
             registerFormats();
+            QueryPlanStepRegistry::registerPlanSteps();
         });
+
+    /// `workerFunction()` returns only on `terminateThread()`, so it must not hold a slot of a
+    /// bounded pool. SCOPE_EXIT is LIFO, so registering this guard before the `cleanup()` one keeps
+    /// the checker running while `cleanup()` waits for listener connections to drain.
+    std::thread cancellation_thread;
+
+    SCOPE_EXIT({
+        if (cancellation_thread.joinable())
+        {
+            CancellationChecker::getInstance().terminateThread();
+            cancellation_thread.join();
+        }
+    });
+
+    /// Registered before `processConfig`, because it can throw after scheduling the asynchronous load
+    /// of the persisted tables (e.g. `--database` names a nonexistent database). Without the guard,
+    /// the members would be destroyed with the load jobs still running: `status` would release the
+    /// lock of the directory while the jobs still access it, and they would race with the shutdown
+    /// of the context. `cleanup` copes with a partially initialized state.
+    SCOPE_EXIT({ if (!is_background) cleanup(); });
 
     processConfig();
 
-    SCOPE_EXIT({ if (!is_background) cleanup(); });
+    cancellation_thread = std::thread([] { CancellationChecker::getInstance().workerFunction(); });
 
     initTTYBuffer(toProgressOption(getClientConfiguration().getString("progress", "default")),
         toProgressOption(config().getString("progress-table", "default")));
@@ -1225,6 +1543,8 @@ try
     /// After this point the global context must be stayed almost unchanged till shutdown,
     /// and all necessary changes must be made to the client context instead.
     initClientContext(Context::createCopy(global_context));
+    applyCmdSettings(client_context);
+    makeFormatOptionsPrivateToTheClient();
     if (!query_id.empty())
         client_context->setCurrentQueryId(query_id);
     /// Note, QueryScope will be initialized in the LocalConnection
@@ -1269,13 +1589,22 @@ try
 }
 catch (DB::Exception & e)
 {
+    if (stdout_is_broken)
+        return Application::EXIT_OK;
+
     bool need_print_stack_trace = getClientConfiguration().getBool("stacktrace", false);
     std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl;
+    /// chdb_spec: the one-shot query API (chdb_query_cmdline, query_stable*) reports a failure
+    /// through getErrorMsg(); without this, a failed query came back with no data and no error.
+    error_message_oss << getExceptionMessageForLogging(e, need_print_stack_trace, true) << '\n';
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
 }
 catch (...)
 {
+    if (stdout_is_broken)
+        return Application::EXIT_OK;
+
     error_message_oss << DB::getCurrentExceptionMessage(true) << '\n';
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
@@ -1289,10 +1618,12 @@ void LocalServer::updateLoggerLevel(const String & logs_level)
 
 void LocalServer::processConfig()
 {
+    auto component_guard = Coordination::setCurrentComponent("LocalServer::processConfig");
     if (!queries.empty() && !queries_files.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--query' and '--queries-file' cannot be specified at the same time");
 
     pager = getClientConfiguration().getString("pager", "");
+    checkPagerIsSupported(pager);
 
     delayed_interactive = getClientConfiguration().has("interactive") && (!queries.empty() || !queries_files.empty());
     if (!is_interactive || delayed_interactive)
@@ -1331,12 +1662,18 @@ void LocalServer::processConfig()
     {
         getClientConfiguration().setString("logger", "logger");
         getClientConfiguration().setString("logger.level", logging ? level : "fatal");
-        buildLoggers(getClientConfiguration(), logger(), "clickhouse-local");
+        /// Crash reports must reach stderr, which the configured channels may not write to.
+        buildLoggers(getClientConfiguration(), logger(), "clickhouse-local", {fatal_log_name});
     }
     shared_context = Context::createSharedHolder();
     global_context = Context::createGlobal(shared_context.get());
     global_context->makeGlobalContext();
     global_context->setApplicationType(Context::ApplicationType::LOCAL);
+
+    ThreadFuzzer::instance().setup();
+    addBuildWarnings(global_context);
+    addMergeTreeArenaPoolWarnings(global_context);
+
     tryInitPath();
 
     LoggerRawPtr log = &logger();
@@ -1400,6 +1737,10 @@ void LocalServer::processConfig()
 
     CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(
         server_settings[ServerSetting::min_allocation_size_to_throw_on_memory_limit]);
+
+    /// clickhouse-local never creates a trace collector, so the setter reports the refusal here.
+    MemoryTracker::setMinAllocationSizeToLogStackTrace(
+        server_settings[ServerSetting::min_allocation_size_to_log_stack_trace]);
 
     per_cpu_memory.setBudgetCapacity(server_settings[ServerSetting::max_per_cpu_untracked_memory]);
     per_cpu_memory.setThreadBuffer(server_settings[ServerSetting::per_cpu_untracked_memory_thread_buffer]);
@@ -1473,6 +1814,15 @@ void LocalServer::processConfig()
     }
     global_context->setUncompressedCache(uncompressed_cache_policy, uncompressed_cache_size, uncompressed_cache_size_ratio);
 
+    if (server_settings[ServerSetting::enable_gpu])
+    {
+#if USE_GPU
+        global_context->setGPU(server_settings);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server setting `enable_gpu` is set, but the server is built without GPU support");
+#endif
+    }
+
     String mark_cache_policy = server_settings[ServerSetting::mark_cache_policy];
     size_t mark_cache_size = server_settings[ServerSetting::mark_cache_size];
     double mark_cache_size_ratio = server_settings[ServerSetting::mark_cache_size_ratio];
@@ -1485,6 +1835,30 @@ void LocalServer::processConfig()
     }
     global_context->setMarkCache(mark_cache_policy, mark_cache_size, mark_cache_size_ratio);
 
+    String columns_cache_policy = server_settings[ServerSetting::columns_cache_policy];
+    /// Unless configured explicitly, the columns cache is sized relative to the memory of the server.
+    size_t columns_cache_size = config().getUInt64("columns_cache_size",
+        getDefaultColumnsCacheSize(physical_server_memory, server_settings[ServerSetting::columns_cache_size_to_ram_ratio]));
+    double columns_cache_size_ratio = server_settings[ServerSetting::columns_cache_size_ratio];
+    if (columns_cache_size > max_cache_size)
+    {
+        columns_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered columns cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(columns_cache_size));
+    }
+    global_context->setColumnsCache(columns_cache_policy, columns_cache_size, columns_cache_size_ratio);
+    /// The cache counts against `max_server_memory_usage` here just as it does in the server, so it
+    /// has to be able to give that memory back: without this registration a query that the server
+    /// would keep alive by shrinking the cache fails with `MEMORY_LIMIT_EXCEEDED` in `clickhouse-local`.
+    if (auto columns_cache = global_context->getColumnsCache())
+    {
+        columns_cache->setAutoResizeSettings(
+            server_settings[ServerSetting::columns_cache_free_memory_ratio],
+            server_settings[ServerSetting::columns_cache_history_window_ms]);
+        setMemoryReleasableCache(columns_cache.get());
+        if (memory_worker)
+            memory_worker->setReleasableCache(columns_cache);
+    }
+
     /// UNIQUE KEY delete-bitmap cache. Zero size disables.
     String unique_key_bitmap_cache_policy_name = server_settings[ServerSetting::unique_key_bitmap_cache_policy];
     size_t unique_key_bitmap_cache_size = server_settings[ServerSetting::unique_key_bitmap_cache_size_bytes];
@@ -1495,6 +1869,17 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered UNIQUE KEY delete-bitmap cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_bitmap_cache_size));
     }
     global_context->setDeleteBitmapCache(unique_key_bitmap_cache_policy_name, unique_key_bitmap_cache_size, unique_key_bitmap_cache_size_ratio);
+
+    /// UNIQUE KEY SST reader cache. Zero size disables.
+    String unique_key_sst_reader_cache_policy_name = server_settings[ServerSetting::unique_key_sst_reader_cache_policy];
+    size_t unique_key_sst_reader_cache_size = server_settings[ServerSetting::unique_key_sst_reader_cache_size_bytes];
+    double unique_key_sst_reader_cache_size_ratio = server_settings[ServerSetting::unique_key_sst_reader_cache_size_ratio];
+    if (unique_key_sst_reader_cache_size > max_cache_size)
+    {
+        unique_key_sst_reader_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered UNIQUE KEY SST reader cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_sst_reader_cache_size));
+    }
+    global_context->setUniqueKeySSTReaderCache(unique_key_sst_reader_cache_policy_name, unique_key_sst_reader_cache_size, unique_key_sst_reader_cache_size_ratio);
 
     String index_uncompressed_cache_policy = server_settings[ServerSetting::index_uncompressed_cache_policy];
     size_t index_uncompressed_cache_size = server_settings[ServerSetting::index_uncompressed_cache_size];
@@ -1525,6 +1910,16 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered primary index cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(primary_index_cache_size));
     }
     global_context->setPrimaryIndexCache(primary_index_cache_policy, primary_index_cache_size, primary_index_cache_size_ratio);
+
+    String statistics_cache_policy = server_settings[ServerSetting::statistics_cache_policy];
+    size_t statistics_cache_size = server_settings[ServerSetting::statistics_cache_size];
+    double statistics_cache_size_ratio = server_settings[ServerSetting::statistics_cache_size_ratio];
+    if (statistics_cache_size > max_cache_size)
+    {
+        statistics_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered statistics cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(statistics_cache_size));
+    }
+    global_context->setStatisticsCache(statistics_cache_policy, statistics_cache_size, statistics_cache_size_ratio);
 
     String vector_similarity_index_cache_policy = server_settings[ServerSetting::vector_similarity_index_cache_policy];
     size_t vector_similarity_index_cache_size = server_settings[ServerSetting::vector_similarity_index_cache_size];
@@ -1625,8 +2020,10 @@ void LocalServer::processConfig()
     /// system.server_settings can report its size).
     global_context->setEncryptionHeaderCache(DEFAULT_ENCRYPTION_HEADER_CACHE_POLICY, 0, 0);
 
-    /// Initialize a dummy query result cache.
-    global_context->setQueryResultCache(0, 0, 0, 0);
+    /// Initialize a query result cache which stores nothing in memory. The maximum entry sizes are configured as in the server: they
+    /// apply to the query result cache on disk as well, which is usable in `clickhouse-local`.
+    global_context->setQueryResultCache(
+        0, 0, server_settings[ServerSetting::query_cache_max_entry_size_in_bytes], server_settings[ServerSetting::query_cache_max_entry_size_in_rows]);
 
     /// Initialize allowed tiers
     global_context->getAccessControl().setAllowTierSettings(server_settings[ServerSetting::allow_feature_tier]);
@@ -1653,13 +2050,27 @@ void LocalServer::processConfig()
     /// there is separate context for Buffer tables).
     adjustSettings(global_context);
     applySettingsOverridesForLocal(global_context);
+    CHDB::applySettingsOverridesForChdb(global_context);
     applyCmdOptions(global_context);
 
     /// Load global settings from default_profile and system_profile.
     global_context->setDefaultProfiles(getClientConfiguration());
 
+    seedListenerDefaultFormat();
+
     /// Command-line parameters can override settings from the default profile.
+    ///
+    /// They must land on the *global* context, not only on `client_context`: `LocalConnection`
+    /// rebuilds the query context from the session (which inherits the global context) for every
+    /// query and deliberately ignores the settings the client passes to `sendQuery`, so a setting
+    /// applied only to `client_context` would never reach `executeQuery`. The format options are
+    /// taken back out below, once `client_context` exists.
     applyCmdSettings(global_context);
+
+    /// After the default profile and command-line settings: the first access to `MergeTreeSettings`
+    /// caches them, and it must see the final `compatibility` value.
+    std::string server_log_path = !server_logs_file.empty() ? server_logs_file : server_settings[ServerSetting::logger_log];
+    addEnvironmentWarnings(global_context, logger(), global_context->getPath(), server_log_path);
 
     /// We load temporary database first, because projections need it.
     DatabaseCatalog::instance().initializeAndLoadTemporaryDatabase();
@@ -1674,33 +2085,81 @@ void LocalServer::processConfig()
         global_context->setCurrentDatabase(server_default_database);
     }
 
-    if (getClientConfiguration().has("path"))
+    /// The `--no-system-tables` option is honored in both modes below. The default working directory
+    /// sets `path` as well, so without this the option would be silently ignored unless the user also
+    /// passes `--tmp`, while it used to work in the default mode when that mode had no `path` at all.
+    const bool attach_system_tables = !getClientConfiguration().has("no-system-tables");
+
+    if (!use_temporary_path)
     {
-        attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA));
-        attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE));
+        if (attach_system_tables)
+        {
+            createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA,
+                [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+            createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE,
+                [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+        }
 
         /// Attaching "automatic" tables in the system database is done after attaching the system database.
         /// Consequently, it depends on whether we load it from the path.
         /// If it is loaded from a user-specified path, we load it as usual. If not, we create it as a memory (ephemeral) database.
         bool attached_system_database = false;
 
-        String path = global_context->getPath();
+        /// `getPath` returns UTF-8; `pathFromString` (rather than the narrow `fs::path`
+        /// constructor) keeps it intact on Windows.
+        fs::path path = pathFromString(global_context->getPath());
 
-        /// Lock path directory before read
-        fs::create_directories(fs::path(path));
-        status.emplace(fs::path(path) / "status", StatusFile::write_full_info);
+        /// The directory is already locked by `tryInitPath`.
 
-        const bool metadata_exists = fs::exists(fs::path(path) / "metadata");
-        if (metadata_exists)
+        bool started_background_tasks = false;
+
+        /// With `--only-system-tables` the directory is only inspected, so the default database is not recorded in it.
+        if (!server_default_database.empty() && !getClientConfiguration().has("only-system-tables"))
+            writeMissingDatabaseMetadataFile(*DatabaseCatalog::instance().getDatabase(server_default_database), global_context);
+
+        if (fs::exists(path / "metadata"))
         {
-            LOG_DEBUG(log, "Loading metadata from {}", path);
+            LOG_DEBUG(log, "Loading metadata from {}", pathToString(path));
 
-            if (fs::exists(std::filesystem::path(path) / "metadata" / "system.sql"))
+            /// System log tables keep their data in this directory. In a `system` database with the `Memory` engine
+            /// their metadata would be lost at exit, and on the next run the data directories left behind would not let
+            /// them be created again. So, when system logs are enabled, make the `system` database persistent, like in
+            /// the server.
+            const bool has_system_database_metadata = fs::exists(path / "metadata" / "system.sql");
+            bool persistent_system_database = attach_system_tables
+                && !getClientConfiguration().has("only-system-tables")
+                && hasAnySystemLogConfigured(config());
+
+            /// A directory used before with a `system` database of the `Memory` engine may hold the data of system log
+            /// tables as real directories in `data/system`. The `Atomic` engine refuses to load such a directory (it
+            /// expects symbolic links there), so keep the `Memory` engine for it rather than fail to start.
+            if (persistent_system_database && !has_system_database_metadata)
             {
-                LoadTaskPtrs load_system_metadata_tasks = loadMetadataSystem(global_context);
+                const fs::path system_data_path = path / "data" / DatabaseCatalog::SYSTEM_DATABASE;
+                if (fs::is_directory(system_data_path))
+                {
+                    for (const auto & entry : fs::directory_iterator(system_data_path))
+                    {
+                        if (!entry.is_symlink())
+                        {
+                            LOG_WARNING(log,
+                                "The system log tables are not kept between runs, because {} was left by an older version "
+                                "with a non-persistent `system` database. Move it away to keep the system log tables",
+                                pathToString(entry.path()));
+                            persistent_system_database = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (attach_system_tables && (persistent_system_database || has_system_database_metadata))
+            {
+                LoadTaskPtrs load_system_metadata_tasks
+                    = loadMetadataSystem(global_context, /* async_load_system_database */ false, persistent_system_database);
                 waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
 
-                attachSystemTablesServer(global_context, *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE), false, false);
+                deferSystemDatabaseTables(global_context, *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE));
                 attached_system_database = true;
             }
 
@@ -1708,43 +2167,53 @@ void LocalServer::processConfig()
             {
                 DatabaseCatalog::instance().loadMarkedAsDroppedTables();
                 DatabaseCatalog::instance().createBackgroundTasks();
-                waitLoad(loadMetadata(global_context));
+
+                /// Load the persisted tables asynchronously, like the server does with `async_load_databases`:
+                /// a query waits only for the tables it uses, so a short invocation does not pay for loading
+                /// every table kept in the default directory, and a table that cannot be loaded any more
+                /// (a `File` table whose file is gone, a table of an engine this build does not have) fails
+                /// only the queries that use it. The databases keep the load tasks of their tables, so the
+                /// returned ones are not needed; the pending jobs are canceled in `cleanup`.
+                std::ignore = loadMetadata(global_context, /* default_database_name */ {}, /* async_load_databases */ true);
+
                 DatabaseCatalog::instance().startupBackgroundTasks();
+                started_background_tasks = true;
             }
 
             LOG_DEBUG(log, "Loaded metadata.");
         }
 
-        /// A fresh persistent path has no metadata directory yet. DDL executed by
-        /// the first session can create it, so start the cleanup tasks even when
-        /// there was no metadata to load. Otherwise DROP ... SYNC waits forever.
-        if (!metadata_exists && !getClientConfiguration().has("only-system-tables"))
+        /// `DROP ... SYNC` waits for the drop task, so it has to run also when no metadata was loaded,
+        /// which is the usual case on the first run in the default directory.
+        if (!started_background_tasks)
         {
             DatabaseCatalog::instance().createBackgroundTasks();
             DatabaseCatalog::instance().startupBackgroundTasks();
         }
 
-        if (!attached_system_database)
-            attachSystemTablesServer(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE), false, false);
+        if (attach_system_tables && !attached_system_database)
+            deferSystemDatabaseTables(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE));
 
-        if (fs::exists(fs::path(path) / "user_defined"))
+        if (fs::exists(path / "user_defined"))
             global_context->getUserDefinedSQLObjectsStorage().loadObjects();
     }
-    else if (!getClientConfiguration().has("no-system-tables"))
+    else if (attach_system_tables)
     {
-        attachSystemTablesServer(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE), false, false);
-        attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA));
-        attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE));
+        deferSystemDatabaseTables(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE));
+        createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA,
+            [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+        createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE,
+            [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
 
         /// Create background tasks necessary for DDL operations like DROP VIEW SYNC,
-        /// even in temporary mode (--path not set) without persistent storage
+        /// even in temporary mode (--tmp) without persistent storage
         DatabaseCatalog::instance().createBackgroundTasks();
         DatabaseCatalog::instance().startupBackgroundTasks();
     }
     else
     {
         /// Similarly, for other cases, create background tasks for DDL operations like
-        /// DROP VIEW SYNC in temporaty mode (--path not set) without persistent storage
+        /// DROP VIEW SYNC in temporary mode (--tmp) without persistent storage
         DatabaseCatalog::instance().createBackgroundTasks();
         DatabaseCatalog::instance().startupBackgroundTasks();
     }
@@ -1759,12 +2228,23 @@ void LocalServer::processConfig()
     if (!getClientConfiguration().has("no-system-tables")
         && !getClientConfiguration().has("only-system-tables")
         && hasAnySystemLogConfigured(config()))
+    {
+        removeOrphanedSystemLogData(global_context, config());
         global_context->initializeSystemLogs();
+    }
 
     std::string default_database = getClientConfiguration().getString("database", server_default_database);
     if (default_database.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_database cannot be empty");
     global_context->setCurrentDatabase(default_database);
+    /// An explicitly configured database (the `--database` option or a config-file `database` key)
+    /// must also win as the `database` setting; the global context is exempt from the automatic
+    /// mirroring in `setCurrentDatabase`, so without this a stale `database` value inherited from a
+    /// profile would win back in `executeQuery` and unqualified names would resolve in the wrong
+    /// database. When no database is configured explicitly, the setting is left untouched so a
+    /// profile-provided `database` keeps working as the default choice, like on the server.
+    if (getClientConfiguration().has("database"))
+        global_context->setSetting("database", default_database);
 
     server_display_name = getClientConfiguration().getString("display_name", "");
 
@@ -1773,14 +2253,40 @@ void LocalServer::processConfig()
     if (getClientConfiguration().has("prompt"))
         prompt = getClientConfiguration().getString("prompt");
     else if (getClientConfiguration().has("prompt_by_server_display_name.default"))
-        prompt = getClientConfiguration().getRawString("prompt_by_server_display_name.default");
-    prompt = appendSmileyIfNeeded(prompt);
+        prompt = getClientConfiguration().getString("prompt_by_server_display_name.default");
+    else
+        prompt = "{display_name}";
 
     /// Set default ports if not specified, so SYSTEM START LISTEN works out of the box.
     if (!getClientConfiguration().has("tcp_port"))
         getClientConfiguration().setInt("tcp_port", DBMS_DEFAULT_PORT);
     if (!getClientConfiguration().has("http_port"))
         getClientConfiguration().setInt("http_port", DBMS_DEFAULT_HTTP_PORT);
+
+    /// Answer CORS preflight requests the same way the default `clickhouse-server` configuration does,
+    /// so the HTTP interface started by `SYSTEM START LISTEN HTTP` is usable from a browser out of the
+    /// box. `clickhouse-local` normally runs without a config file, and without these headers every
+    /// cross-origin request is rejected by the browser - including the web UI opened from a `file://`
+    /// URL, whose origin is `null`. A configuration file with its own `http_options_response` section
+    /// replaces these defaults entirely.
+    if (!getClientConfiguration().has("http_options_response"))
+    {
+        static constexpr std::pair<const char *, const char *> default_http_options_response[]
+        {
+            {"Access-Control-Allow-Origin", "*"},
+            {"Access-Control-Allow-Headers", "origin, x-requested-with, x-clickhouse-format, x-clickhouse-user, x-clickhouse-key, Authorization"},
+            {"Access-Control-Allow-Methods", "POST, GET, OPTIONS"},
+            {"Access-Control-Max-Age", "86400"},
+        };
+
+        for (size_t index = 0; index < std::size(default_http_options_response); ++index)
+        {
+            const auto & [name, value] = default_http_options_response[index];
+            const String key = fmt::format("http_options_response.header[{}]", index);
+            getClientConfiguration().setString(key + ".name", name);
+            getClientConfiguration().setString(key + ".value", value);
+        }
+    }
 
     /// Register callbacks for SYSTEM START/STOP LISTEN queries.
     global_context->setStartServersCallback([this](const ServerType & server_type)
@@ -1854,9 +2360,12 @@ void LocalServer::addExtraOptions(OptionsDescription & options_description)
         ("logger.log", po::value<std::string>(), "Log file name")
         ("logger.level", po::value<std::string>(), "Log level")
 
-        ("no-system-tables", "do not attach system tables (better startup time)")
+        ("no-system-tables", "Do not attach system tables (better startup time)")
+        /// chdb: the temporary directory stays the default, see `tryInitPath`.
         ("path", po::value<std::string>(), "Storage path. If it was not specified, we will use a temporary directory, that is cleaned up on exit.")
-        ("only-system-tables", "attach only system tables from specified path")
+        ("tmp", "Use a unique temporary directory for the data, that is removed on exit (the default in chDB)."
+            " Has no effect if --path is specified.")
+        ("only-system-tables", "Attach only system tables from specified path")
         ("top_level_domains_path", po::value<std::string>(), "Path to lists with custom TLDs")
 
         ("listen_host", po::value<std::string>(), "Host to listen on for SYSTEM START LISTEN (default: ::1 and 127.0.0.1)")
@@ -1872,27 +2381,99 @@ void LocalServer::applyCmdSettings(ContextMutablePtr context)
 }
 
 
+void LocalServer::makeFormatOptionsPrivateToTheClient()
+{
+    /// `--format` / `--input-format` / `--output-format` (and their config-file equivalents) describe
+    /// how *this* client reads its input and prints its results. They are mirrored into the `format` /
+    /// `input_format` / `output_format` settings so they travel with every query, which is what the
+    /// local client needs - but `global_context` is also inherited by the sessions of the embedded
+    /// protocol listeners (`SYSTEM START LISTEN`), and there they would become strong per-request
+    /// overrides: a remote client asking for `?default_format=JSON` would still be answered in the
+    /// local CLI's format. So keep them on `client_context` only. The local display default is still
+    /// offered to those sessions, but only through the weaker `default_format` fallback that
+    /// `seedListenerDefaultFormat` sets.
+    ///
+    /// Only the values this client itself chose are cleared; a `format` inherited from a profile is
+    /// left alone, because there it is a deliberate server-side default.
+    for (std::string_view name : {"format", "input_format", "output_format"})
+        if (cmd_settings->isChanged(name))
+            global_context->setSetting(name, String{});
+
+    /// The inverse holds for the `default_format` setting: `seedListenerDefaultFormat` seeds it on
+    /// `global_context` as the fallback format of the sessions of the embedded protocol listeners,
+    /// where it must match a real `clickhouse-server` (`TabSeparated`). `client_context` inherited
+    /// the seed when it was copied from `global_context`, but this client renders results from its
+    /// own `ClientBase::default_output_format` (`PrettyCompact` on a terminal), and a non-empty
+    /// `default_format` setting overrides that display default in the per-query format resolution.
+    /// Reset the seed back to the default (an empty value with the `changed` flag clear - the
+    /// session must not look like the user chose this format, e.g. in `system.settings`), or
+    /// interactive `clickhouse-local` prints `TSV` instead of `PrettyCompact`. A later
+    /// `SET default_format = ...` (or an in-query `SETTINGS` clause) lands on `client_context`
+    /// and keeps working.
+    ///
+    /// Only the synthetic seed is reset, and whether it exists at all is decided by provenance, not
+    /// by the value: `seedListenerDefaultFormat` seeds nothing when the command line or the default
+    /// profile already provided a `default_format`. Such a value is a deliberate user default and
+    /// keeps its role in the per-query format resolution - even when it happens to be the same
+    /// format the seed would have used - mirroring how the `database` and `format` settings preserve
+    /// profile-provided values above.
+    if (listener_default_format_is_seeded)
+        client_context->resetSettingsToDefaultValue({"default_format"});
+}
+
+
+void LocalServer::seedListenerDefaultFormat()
+{
+    /// Set the local display default as the first-class `default_format` *setting*, not the legacy
+    /// `Context::default_format` field. `Context::getDefaultFormat` consults the legacy field before
+    /// the setting, and this `global_context` is inherited by the query contexts created for the
+    /// embedded protocol listeners (`SYSTEM START LISTEN HTTP`). Were it the legacy field, the local
+    /// client's display default would mask an explicit per-request `?default_format=...` on those
+    /// listeners (the same request behaves differently on `clickhouse-server`, where the field is
+    /// empty). As a setting it is still the fallback (the local CLI itself formats from its own
+    /// `default_output_format`), but a per-request override now wins. The legacy field stays reserved
+    /// for the wire protocols (`MySQLWire` / `PostgreSQLWire` / gRPC), which must keep winning.
+    ///
+    /// The fallback is `TabSeparated`, not the interactive terminal default (`PrettyCompact`): this
+    /// context default is also served to connections handled by the embedded listeners, so it must
+    /// match a real `clickhouse-server` (which defaults to `TabSeparated`). Otherwise a client
+    /// connecting over HTTP would receive a `PrettyCompact`-formatted response and fail to parse it
+    /// (for example, the version query used during the connection handshake). The interactive
+    /// terminal default is only for rendering query results and is applied separately via
+    /// `ClientBase::default_output_format`.
+    ///
+    /// The seed is only a fallback for the embedded listeners, so it must not shadow a real user
+    /// default: it is applied after `setDefaultProfiles` and only when neither the command line nor
+    /// the default profile has set `default_format` already. That way the provenance of the value is
+    /// known without comparing it to anything - see `makeFormatOptionsPrivateToTheClient`, which
+    /// takes the seed (and only the seed) back out of `client_context`.
+    if (global_context->getSettingsRef()[Setting::default_format].changed)
+        return;
+
+    global_context->setSetting("default_format", getClientConfiguration().getString("output-format", getClientConfiguration().getString("format", "TSV")));
+    listener_default_format_is_seeded = true;
+}
+
+
 void LocalServer::applyCmdOptions(ContextMutablePtr context)
 {
-    /// This sets the default output format for the (global) context, which is used by connections
-    /// served by `clickhouse-local` when it acts as a server (`SYSTEM START LISTEN TCP/HTTP`), as
-    /// well as by internal usages that consult the context's default format. It must match a real
-    /// `clickhouse-server`, which defaults to `TabSeparated`.
-    ///
-    /// Do not use the interactive default (`PrettyCompact`) here: that format is only for rendering
-    /// query results in the terminal and is applied separately via `ClientBase::default_output_format`.
-    /// Otherwise a client connecting over HTTP would receive a `PrettyCompact`-formatted response and
-    /// fail to parse it (for example, the version query used during connection handshake).
-    context->setDefaultFormat(getClientConfiguration().getString("output-format", getClientConfiguration().getString("format", "TSV")));
+    /// This runs before `setDefaultProfiles`, which snapshots the context for the separate Buffer-table
+    /// context, so the command-line settings have to be in place already. They are applied a second
+    /// time after the profiles are loaded, where they get to override them.
     applyCmdSettings(context);
 }
 
 
 void LocalServer::processOptions(const OptionsDescription &, const CommandLineOptions & options, const std::vector<Arguments> &, const std::vector<Arguments> &)
 {
-    if (options.count("path"))
+    if (options.contains("path"))
+    {
         getClientConfiguration().setString("path", options["path"].as<std::string>());
-    if (options.count("table"))
+        path_from_command_line = true;
+    }
+    if (options.contains("tmp"))
+        getClientConfiguration().setBool("tmp", true);
+    if (options.contains("table"))
         getClientConfiguration().setString("table-name", options["table"].as<std::string>());
     if (options.count("file"))
         getClientConfiguration().setString("table-file", options["file"].as<std::string>());
@@ -1903,10 +2484,20 @@ void LocalServer::processOptions(const OptionsDescription &, const CommandLineOp
     if (options.count("only-system-tables"))
         getClientConfiguration().setBool("only-system-tables", true);
 
-    if (options.count("input-format"))
-        getClientConfiguration().setString("table-data-format", options["input-format"].as<std::string>());
-    if (options.count("output-format"))
-        getClientConfiguration().setString("output-format", options["output-format"].as<std::string>());
+    if (options.contains("input-format"))
+    {
+        const auto & fmt = options["input-format"].as<std::string>();
+        getClientConfiguration().setString("table-data-format", fmt);
+        /// `--input-format` mirrors the `input_format` setting (sent per query).
+        cmd_settings->set("input_format", fmt);
+    }
+    if (options.contains("output-format"))
+    {
+        const auto & fmt = options["output-format"].as<std::string>();
+        getClientConfiguration().setString("output-format", fmt);
+        /// `--output-format` mirrors the `output_format` setting.
+        cmd_settings->set("output_format", fmt);
+    }
 
     if (options.contains("listen_host"))
         cli_listen_host = options["listen_host"].as<std::string>();

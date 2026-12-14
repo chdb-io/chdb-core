@@ -38,6 +38,9 @@ private:
     bool is_cluster_function;
     PreformattedMessage help_message;
     bool secure;
+    /// Names the invoked surface when the addresses expression exceeds the limit. It cannot be
+    /// derived from `name` at the point of use: `remoteSecure` shares `name == "remote"`.
+    RemoteDescriptionCaller glob_caller;
 
     ClusterPtr cluster;
     StorageID remote_table_id = StorageID::createEmpty();
@@ -48,6 +51,9 @@ private:
     /// When set, the table function sends this query directly instead of
     /// creating a StorageDistributed for SELECT/INSERT.
     String remote_query;
+    /// Changes from a SETTINGS clause among the arguments, applied to the `DistributedSettings`
+    /// of the created `StorageDistributed`, e.g. SETTINGS skip_unavailable_shards = 1.
+    SettingsChanges settings_changes;
 };
 
 }

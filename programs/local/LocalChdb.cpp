@@ -9,9 +9,11 @@
 #include "PythonImporter.h"
 #include "ChdbPyType.h"
 #include "ChdbGlobalFunctions.h"
+#include "PythonUDAFRegistry.h"
 #include "PythonUDFRegistry.h"
 #include "StoragePython.h"
 #include "ChdbClient.h"
+#include "EmbeddedServer.h"
 #include "PyDateTimeHelper.h"
 #include "chdb.h"
 
@@ -19,11 +21,27 @@
 #include <pybind11/detail/non_limited_api.h>
 #endif
 #include <pybind11/pybind11.h>
+#include <arrow/c/abi.h>
 #include <IO/Progress.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Common/CurrentThread.h>
+#include <Poco/Exception.h>
+#include <base/pathToString.h>
+#include "PythonMessage.h"
 #include <Poco/String.h>
 #include <Common/logger_useful.h>
 #include <sstream>
 #include <stdexcept>
+#include <algorithm>
+#include <cctype>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <exception>
+#include <cstring>
+#include <thread>
+#include <unistd.h>
+#include <vector>
 #if USE_JEMALLOC
 #    include <Common/memory.h>
 #endif
@@ -42,6 +60,63 @@ extern bool inside_main = true;
 
 namespace
 {
+
+/// chdb_spec: Python owns only connections constructed by this module. Keep
+/// their registry alive past C++ static teardown; the Python atexit callback
+/// drains it while Python and the engine's static dependencies are still live.
+struct PythonConnectionRegistry
+{
+    std::mutex mutex;
+    std::condition_variable state_changed;
+    bool exiting = false;
+    size_t active_stateless_queries = 0;
+    std::atomic<bool> exit_complete{false};
+    std::vector<std::weak_ptr<connection_wrapper>> connections;
+
+    static PythonConnectionRegistry & instance()
+    {
+        static auto * registry = new PythonConnectionRegistry;
+        return *registry;
+    }
+};
+
+/// Diagnostic deadline only: the monitor never releases an object that an
+/// operation still uses. The embedding process' watchdog owns the hard limit.
+class PythonExitWatchdog
+{
+public:
+    PythonExitWatchdog() : monitor([this]
+    {
+        std::unique_lock lock(mutex);
+        if (!finished_changed.wait_for(lock, std::chrono::minutes(5), [this] { return finished; }))
+        {
+            const char * current = phase.load(std::memory_order_acquire);
+            (void)::write(STDERR_FILENO, current, std::strlen(current));
+            finished_changed.wait(lock, [this] { return finished; });
+        }
+    }) {}
+
+    ~PythonExitWatchdog()
+    {
+        {
+            std::lock_guard lock(mutex);
+            finished = true;
+        }
+        finished_changed.notify_all();
+        monitor.join();
+    }
+
+    void setPhase(const char * value) { phase.store(value, std::memory_order_release); }
+
+private:
+    std::mutex mutex;
+    std::condition_variable finished_changed;
+    bool finished = false;
+    std::atomic<const char *> phase{"chDB Python exit: shutdown still pending after 300s\n"};
+    std::thread monitor;
+};
+thread_local connection_wrapper::Operation * current_python_operation = nullptr;
+/// chdb_spec: end Python connection exit ownership.
 
 std::string paramValueToString(const py::handle & value)
 {
@@ -84,26 +159,55 @@ DB::NameToNameMap parseParametersDict(const py::dict & params)
     return parsed;
 }
 
+chdb_arrow_options parseArrowOptions(const py::dict & options)
+{
+    chdb_arrow_options parsed{0, 0, 1};
+    for (const auto & item : options)
+    {
+        const auto key = py::cast<std::string>(item.first);
+        if (!py::isinstance<py::bool_>(item.second))
+            throw std::invalid_argument("Arrow option '" + key + "' must be a bool");
+        const int value = py::cast<bool>(item.second) ? 1 : 0;
+        if (key == "unsupported_as_binary")
+            parsed.unsupported_as_binary = value;
+        else if (key == "low_cardinality_as_dictionary")
+            parsed.low_cardinality_as_dictionary = value;
+        else if (key == "string_as_string")
+            parsed.string_as_string = value;
+        else
+            throw std::invalid_argument("Unknown Arrow option '" + key + "'");
+    }
+    return parsed;
+}
+
+/// PyArrow moves the C stream into its reader, clearing the source release
+/// callback. The caller retains responsibility if the import raises.
+py::object importArrowReader(ArrowArrayStream & stream)
+{
+    auto reader_type = py::module_::import("pyarrow").attr("RecordBatchReader");
+    return reader_type.attr("_import_from_c")(py::int_(reinterpret_cast<uintptr_t>(&stream)));
+}
+
 class QueryParameterGuard
 {
 public:
-    QueryParameterGuard(DB::ChdbClient * client_, const DB::NameToNameMap & params) : client(client_)
+    QueryParameterGuard(DB::ChdbClient * client, const DB::NameToNameMap & params)
     {
         if (client && !params.empty())
         {
-            client->setQueryParameters(params);
+            previous = DB::ChdbClient::setCallQueryParameters({client, &params});
             applied = true;
         }
     }
 
     ~QueryParameterGuard()
     {
-        if (client && applied)
-            client->clearQueryParameters();
+        if (applied)
+            DB::ChdbClient::setCallQueryParameters(previous);
     }
 
 private:
-    DB::ChdbClient * client;
+    DB::ChdbClient::CallQueryParameters previous{nullptr, nullptr};
     bool applied = false;
 };
 
@@ -116,6 +220,23 @@ DB::ChdbClient * getChdbClient(chdb_connection handle)
     return static_cast<DB::ChdbClient *>(connection->server);
 }
 
+}
+
+CHDB::PythonRuntimeOperationGuard::PythonRuntimeOperationGuard()
+{
+    auto & registry = PythonConnectionRegistry::instance();
+    std::lock_guard lock(registry.mutex);
+    if (registry.exiting)
+        throw std::runtime_error("chDB is shutting down");
+    ++registry.active_stateless_queries;
+}
+
+CHDB::PythonRuntimeOperationGuard::~PythonRuntimeOperationGuard()
+{
+    auto & registry = PythonConnectionRegistry::instance();
+    std::lock_guard lock(registry.mutex);
+    if (!--registry.active_stateless_queries)
+        registry.state_changed.notify_all();
 }
 
 namespace CHDB
@@ -193,6 +314,7 @@ query_result * query(
     const std::string & udfPath = {},
     const py::dict & params = py::dict())
 {
+    CHDB::PythonRuntimeOperationGuard operation;
     return new query_result(queryToBuffer(queryStr, output_format, path, udfPath, parseParametersDict(params)));
 }
 
@@ -226,6 +348,12 @@ std::pair<std::string, std::map<std::string, std::string>> connection_wrapper::p
         {
             working_str = working_str.substr(2); // Remove two slashes, keep one
         }
+#if defined(OS_WINDOWS)
+        /// file:///C:/data/db is the Windows form (what pathlib's as_uri() gives): no slash before the drive.
+        if (working_str.size() >= 3 && working_str[0] == '/' && std::isalpha(static_cast<unsigned char>(working_str[1]))
+            && working_str[2] == ':')
+            working_str.erase(0, 1);
+#endif
     }
 
     // Split path and parameters
@@ -274,14 +402,21 @@ std::pair<std::string, std::map<std::string, std::string>> connection_wrapper::p
         path = working_str;
     }
 
-    // Convert relative paths to absolute
-    if (!path.empty() && path[0] != '/' && path != ":memory:")
+    // Convert relative paths to absolute. The path is UTF-8: pathFromString/pathToString keep it so
+    // on Windows, where std::filesystem would go through the ANSI code page (on POSIX they are the
+    // identity), and is_absolute() knows drive letters and UNC paths.
+    if (!path.empty() && path != ":memory:")
     {
-        std::error_code ec;
-        path = std::filesystem::absolute(path, ec).string();
-        if (ec)
+        const auto fs_path = pathFromString(path);
+        if (!fs_path.is_absolute())
         {
-            throw std::runtime_error("Failed to resolve path: " + path);
+            std::error_code ec;
+            auto absolute_path = std::filesystem::absolute(fs_path, ec);
+            if (ec)
+            {
+                throw std::runtime_error("Failed to resolve path: " + path);
+            }
+            path = pathToString(absolute_path);
         }
     }
 
@@ -318,9 +453,10 @@ connection_wrapper::build_clickhouse_args(const std::string & path, const std::m
             // Handle special parameters "--"
             argv.push_back("--");
         }
-        else if (value.empty())
+        else if (value.empty() && key != "user" && key != "password")
         {
             // Handle parameters without values (like ?withoutarg)
+            // A bare --password would read as "1", not as an empty password.
             argv.push_back("--" + key);
         }
         else
@@ -354,26 +490,225 @@ connection_wrapper::connection_wrapper(const std::string & conn_str)
     is_memory_db = (path == ":memory:");
 }
 
+std::shared_ptr<connection_wrapper> connection_wrapper::createPython(const std::string & conn_str)
+{
+    std::shared_ptr<connection_wrapper> result;
+    std::string warning;
+    {
+        auto & registry = PythonConnectionRegistry::instance();
+        std::lock_guard lock(registry.mutex);
+        if (registry.exiting)
+            throw std::runtime_error("chDB is shutting down");
+
+        result = std::make_shared<connection_wrapper>(conn_str);
+        warning = DB::EmbeddedServer::takeConnectWarning();
+        if (registry.connections.size() >= 64)
+            std::erase_if(registry.connections, [](const auto & item) { return item.expired(); });
+        registry.connections.push_back(result);
+    }
+    /// Outside the registry lock: a warning filter may run Python code that connects again.
+    if (!warning.empty() && PyErr_WarnEx(PyExc_RuntimeWarning, warning.c_str(), 1) != 0)
+        throw py::error_already_set();
+    return result;
+}
+
+connection_wrapper::Operation connection_wrapper::startOperation()
+{
+    auto & registry = PythonConnectionRegistry::instance();
+    std::lock_guard registry_lock(registry.mutex);
+    if (registry.exiting)
+        throw std::runtime_error("chDB is shutting down");
+
+    std::lock_guard lock(lifecycle_mutex);
+    if (closing || !conn)
+        throw std::runtime_error("Connection is closed");
+    ++active_operations;
+    return Operation(shared_from_this(), conn);
+}
+
+connection_wrapper::Operation::Operation(std::shared_ptr<connection_wrapper> owner_, chdb_connection * cell)
+    : owner(std::move(owner_)), cell_(cell), previous(current_python_operation)
+{
+    current_python_operation = this;
+}
+
+connection_wrapper::Operation::~Operation()
+{
+    if (owner)
+    {
+        current_python_operation = previous;
+        owner->finishOperation();
+    }
+}
+
+void connection_wrapper::finishOperation()
+{
+    std::lock_guard lock(lifecycle_mutex);
+    --active_operations;
+    if (!active_operations)
+        lifecycle_changed.notify_all();
+}
+
+bool connection_wrapper::isOpen() const
+{
+    std::lock_guard lock(lifecycle_mutex);
+    return conn && !closing;
+}
+
+size_t connection_wrapper::activeOperationCount() const
+{
+    std::lock_guard lock(lifecycle_mutex);
+    return active_operations;
+}
+
+bool connection_wrapper::needsExitClose() const
+{
+    std::lock_guard lock(lifecycle_mutex);
+    return !closed;
+}
+
+bool connection_wrapper::closePythonConnectionsAtExit()
+{
+    auto & registry = PythonConnectionRegistry::instance();
+    std::vector<std::shared_ptr<connection_wrapper>> live;
+    {
+        std::lock_guard lock(registry.mutex);
+        registry.exiting = true;
+        for (auto & entry : registry.connections)
+            if (auto connection = entry.lock())
+                live.push_back(std::move(connection));
+        registry.connections.clear();
+    }
+
+    const bool had_live_connection = std::any_of(live.begin(), live.end(), [](const auto & connection)
+    {
+        return connection->needsExitClose();
+    });
+
+    {
+        std::unique_lock lock(registry.mutex);
+        py::gil_scoped_release release;
+        registry.state_changed.wait(lock, [&registry] { return !registry.active_stateless_queries; });
+        lock.unlock();
+    }
+
+    const size_t open_python_clients = static_cast<size_t>(std::count_if(live.begin(), live.end(), [](const auto & connection)
+    {
+        return connection->isOpen();
+    }));
+    {
+        py::gil_scoped_release release;
+        DB::EmbeddedServer::cancelPythonQueriesIfExclusive(open_python_clients);
+    }
+
+    std::exception_ptr first_error;
+    for (auto & connection : live)
+    {
+        try
+        {
+            connection->close();
+        }
+        catch (...)
+        {
+            if (!first_error)
+                first_error = std::current_exception();
+        }
+    }
+    if (first_error)
+        std::rethrow_exception(first_error);
+    return had_live_connection;
+}
+
 connection_wrapper::~connection_wrapper()
 {
-    py::gil_scoped_release release;
-    chdb_close_conn(conn);
+    try
+    {
+        close();
+    }
+    catch (...)
+    {
+        /// C++ destructors must not throw.
+    }
 }
 
 void connection_wrapper::close()
 {
-    if (conn && !progress_callback.is_none())
-        set_progress_callback(py::none());
+    for (auto * active = current_python_operation; active; active = active->previous)
+        if (active->owner.get() == this)
+            throw std::runtime_error("Cannot close a connection from its active operation");
+
+    /// Python UDFs and readers may call back on an engine pipeline thread, not
+    /// the thread that owns Operation's TLS marker. Waiting there for this
+    /// connection's active query would wait for the callback itself to return.
+    if (DB::CurrentThread::tryGetQueryContext())
+    {
+        std::lock_guard lock(lifecycle_mutex);
+        if (active_operations)
+            throw std::runtime_error("Cannot close a connection with active operations from a query callback");
+    }
+
+    chdb_connection * to_close = nullptr;
+    {
+        std::unique_lock lock(lifecycle_mutex);
+        if (closed)
+            return;
+        if (closing)
+        {
+            py::gil_scoped_release release;
+            lifecycle_changed.wait(lock, [this] { return closed; });
+            lock.unlock();
+            return;
+        }
+        closing = true;
+        if (active_operations)
+        {
+            {
+                py::gil_scoped_release release;
+                lifecycle_changed.wait(lock, [this] { return !active_operations; });
+                lock.unlock();
+            }
+            lock.lock();
+        }
+        to_close = std::exchange(conn, nullptr);
+    }
+
+    SCOPE_EXIT({
+        std::lock_guard lock(lifecycle_mutex);
+        closed = true;
+        closing = false;
+        lifecycle_changed.notify_all();
+    });
+
+    std::exception_ptr callback_error;
+    try
+    {
+        if (to_close && progress_callback && !progress_callback.is_none())
+        {
+            if (auto * client = getChdbClient(*to_close))
+                client->setProgressValuesCallback(nullptr);
+            progress_callback = py::object{};
+        }
+    }
+    catch (...)
+    {
+        callback_error = std::current_exception();
+    }
+#if USE_CLIENT_AI
+    ai_processor.reset();
+#endif
+    if (to_close)
     {
         py::gil_scoped_release release;
-        chdb_close_conn(conn);
+        chdb_close_conn(to_close);
     }
-    // Ensure that if a new connection is created before this object is destroyed that we don't try to close it.
-    conn = nullptr;
+    if (callback_error)
+        std::rethrow_exception(callback_error);
 }
 
 void connection_wrapper::set_progress_callback(const py::object & callback)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     auto * client = getChdbClient(*conn);
     if (!client)
         return;
@@ -427,7 +762,7 @@ void connection_wrapper::set_progress_callback(const py::object & callback)
 
 cursor_wrapper * connection_wrapper::cursor()
 {
-    return new cursor_wrapper(this);
+    return new cursor_wrapper(shared_from_this());
 }
 
 void connection_wrapper::commit()
@@ -437,6 +772,8 @@ void connection_wrapper::commit()
 
 query_result * connection_wrapper::query(const std::string & query_str, const std::string & format, const py::dict & params)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     if (Poco::toLower(format) == "dataframe")
         throw std::runtime_error("Unsupported output format dataframe, please use 'query_df' function");
 
@@ -462,6 +799,8 @@ query_result * connection_wrapper::query(const std::string & query_str, const st
 
 py::object connection_wrapper::query_df(const std::string & query_str, const py::dict & params)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     static const std::string format = "dataframe";
 
     chdb_result * result = nullptr;
@@ -505,8 +844,92 @@ py::object connection_wrapper::query_df(const std::string & query_str, const py:
     return df;
 }
 
+py::object connection_wrapper::query_arrow_reader(const std::string & query_str, const py::dict & params, const py::dict & options)
+{
+    auto operation = startOperation();
+    auto * conn = operation.cell();
+    const auto parsed_params = parseParametersDict(params);
+    const auto arrow_options = parseArrowOptions(options);
+    QueryParameterGuard guard(getChdbClient(*conn), parsed_params);
+    CHDB::cachePythonTablesFromQuery(reinterpret_cast<chdb_conn *>(*conn), query_str);
+
+    ArrowArrayStream stream{};
+    chdb_result * result = nullptr;
+    SCOPE_EXIT({
+        if (stream.release)
+            stream.release(&stream);
+        if (result)
+            chdb_destroy_query_result(result);
+        CHDB::drainPyBorrowGuardQueue();
+    });
+    {
+        py::gil_scoped_release release;
+        result = chdb_query_arrow_n(
+            *conn, query_str.data(), query_str.size(), reinterpret_cast<chdb_arrow_stream>(&stream), &arrow_options);
+        if (!result)
+            throw std::runtime_error("Arrow query returned no result handle");
+        const auto & error = CHDB::chdb_result_error_string(result);
+        if (!error.empty())
+            throw std::runtime_error(std::string(error));
+    }
+    return importArrowReader(stream);
+}
+
+streaming_query_result * connection_wrapper::send_query_arrow(const std::string & query_str, const py::dict & params, const py::dict & options)
+{
+    auto operation = startOperation();
+    auto * conn = operation.cell();
+    const auto parsed_params = parseParametersDict(params);
+    const auto arrow_options = parseArrowOptions(options);
+    QueryParameterGuard guard(getChdbClient(*conn), parsed_params);
+    CHDB::cachePythonTablesFromQuery(reinterpret_cast<chdb_conn *>(*conn), query_str);
+
+    py::gil_scoped_release release;
+    auto * result = chdb_stream_query_arrow_n(*conn, query_str.data(), query_str.size(), &arrow_options);
+    if (!result)
+        throw std::runtime_error("Arrow streaming query returned no result handle");
+    const auto & error = CHDB::chdb_result_error_string(result);
+    if (!error.empty())
+    {
+        std::string message(error);
+        chdb_destroy_query_result(result);
+        throw std::runtime_error(message);
+    }
+    return new streaming_query_result(result);
+}
+
+py::object connection_wrapper::streaming_fetch_arrow(streaming_query_result * streaming_result)
+{
+    auto operation = startOperation();
+    auto * conn = operation.cell();
+    if (!streaming_result || !streaming_result->get_result())
+        throw std::invalid_argument("Arrow streaming result is closed");
+
+    ArrowArrayStream batch{};
+    SCOPE_EXIT({
+        if (batch.release)
+            batch.release(&batch);
+    });
+    chdb_state status;
+    {
+        py::gil_scoped_release release;
+        status = chdb_stream_fetch_arrow(
+            *conn, streaming_result->get_result(), reinterpret_cast<chdb_arrow_stream>(&batch));
+    }
+    if (status != CHDBSuccess)
+    {
+        const char * error = chdb_result_error(streaming_result->get_result());
+        throw std::runtime_error(error ? error : "Arrow streaming fetch failed");
+    }
+    /// Even at EOF the one-batch stream carries the query's Arrow schema.
+    /// The Python iterator sees StopIteration when it reads that stream.
+    return importArrowReader(batch);
+}
+
 std::string connection_wrapper::generate_sql(const std::string & prompt)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
 #if USE_CLIENT_AI
     if (!ai_config.has_value())
         ai_config = DB::AIConfiguration{};
@@ -529,6 +952,8 @@ std::string connection_wrapper::generate_sql(const std::string & prompt)
 
 streaming_query_result * connection_wrapper::send_query(const std::string & query_str, const std::string & format, const py::dict & params)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     const auto parsed_params = parseParametersDict(params);
     auto * client = getChdbClient(*conn);
     QueryParameterGuard guard(client, parsed_params);
@@ -549,6 +974,8 @@ streaming_query_result * connection_wrapper::send_query(const std::string & quer
 
 query_result * connection_wrapper::streaming_fetch_result(streaming_query_result * streaming_result)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     py::gil_scoped_release release;
 
     if (!streaming_result || !streaming_result->get_result())
@@ -569,6 +996,8 @@ query_result * connection_wrapper::streaming_fetch_result(streaming_query_result
 
 py::object connection_wrapper::streaming_fetch_df(streaming_query_result * streaming_result)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     if (!streaming_result || !streaming_result->get_result())
         return py::none();
 
@@ -603,6 +1032,8 @@ py::object connection_wrapper::streaming_fetch_df(streaming_query_result * strea
 
 void connection_wrapper::streaming_cancel_query(streaming_query_result * streaming_result)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     py::gil_scoped_release release;
 
     if (!streaming_result || !streaming_result->get_result())
@@ -613,6 +1044,8 @@ void connection_wrapper::streaming_cancel_query(streaming_query_result * streami
 
 streaming_insert_result * connection_wrapper::send_insert(const std::string & query_str, const std::string & format)
 {
+    auto operation = startOperation();
+    auto * conn = operation.cell();
     py::gil_scoped_release release;
     auto * stream = chdb_stream_insert_n(*conn, query_str.data(), query_str.size(), format.data(), format.size());
     auto * err = chdb_stream_insert_error(stream);
@@ -627,6 +1060,7 @@ streaming_insert_result * connection_wrapper::send_insert(const std::string & qu
 
 void connection_wrapper::insert_append(streaming_insert_result * ins, const py::bytes & data)
 {
+    auto operation = startOperation();
     if (!ins || !ins->get_stream())
         throw std::runtime_error("Invalid insert stream");
 
@@ -652,6 +1086,7 @@ void connection_wrapper::insert_append(streaming_insert_result * ins, const py::
 
 query_result * connection_wrapper::insert_done(streaming_insert_result * ins)
 {
+    auto operation = startOperation();
     if (!ins || !ins->get_stream())
         throw std::runtime_error("Invalid insert stream");
 
@@ -674,12 +1109,98 @@ query_result * connection_wrapper::insert_done(streaming_insert_result * ins)
 
 void connection_wrapper::insert_cancel(streaming_insert_result * ins)
 {
+    auto operation = startOperation();
     py::gil_scoped_release release;
 
     if (!ins || !ins->get_stream())
         return;
 
     chdb_stream_cancel_insert(ins->get_stream());
+}
+
+namespace
+{
+
+/// backup_database and restore_database return nothing, so the result exists
+/// only to carry an error. Raise it if there is one, and drop the result
+/// either way.
+void raiseOnEngineError(chdb_result * result)
+{
+    const auto & error_msg = CHDB::chdb_result_error_string(result);
+    if (error_msg.empty())
+    {
+        chdb_destroy_query_result(result);
+        return;
+    }
+
+    std::string msg_copy(error_msg);
+    chdb_destroy_query_result(result);
+    throw std::runtime_error(msg_copy);
+}
+
+}
+
+/// close() sets conn to nullptr, so every entry point has to look before it
+/// dereferences -- otherwise using a closed connection segfaults the
+/// interpreter instead of raising.
+void connection_wrapper::requireOpen() const
+{
+    if (!isOpen())
+        throw std::runtime_error("Connection is closed");
+}
+
+void connection_wrapper::backup_database(
+    const std::string & database, const std::string & file_path, const std::string & base_file_path)
+{
+    auto operation = startOperation();
+    auto * conn = operation.cell();
+    py::gil_scoped_release release;
+    raiseOnEngineError(chdb_backup_database_n(
+        *conn,
+        database.data(),
+        database.size(),
+        file_path.data(),
+        file_path.size(),
+        base_file_path.empty() ? nullptr : base_file_path.data(),
+        base_file_path.size()));
+}
+
+void connection_wrapper::restore_database(const std::string & database, const std::string & file_path)
+{
+    auto operation = startOperation();
+    auto * conn = operation.cell();
+    py::gil_scoped_release release;
+    raiseOnEngineError(
+        chdb_restore_database_n(*conn, database.data(), database.size(), file_path.data(), file_path.size()));
+}
+
+py::dict connection_wrapper::classify_query(const std::string & sql, const std::string & target_database)
+{
+    auto operation = startOperation();
+    auto * conn = operation.cell();
+
+    chdb_query_analysis_v1 analysis{};
+    analysis.struct_size = sizeof(analysis);
+    {
+        py::gil_scoped_release release;
+        if (chdb_classify_query_n(
+                *conn,
+                sql.data(),
+                sql.size(),
+                target_database.empty() ? nullptr : target_database.data(),
+                target_database.size(),
+                &analysis)
+            != CHDBSuccess)
+            throw std::runtime_error("Invalid or closed connection");
+    }
+
+    py::dict out;
+    out["query_class"] = static_cast<chdb_query_class>(analysis.query_class);
+    out["statement_count"] = analysis.statement_count;
+    out["has_secrets"] = (analysis.flags & CHDB_QUERY_HAS_SECRETS) != 0;
+    out["writes_only_target_database"] = (analysis.flags & CHDB_QUERY_WRITES_ONLY_TARGET_DATABASE) != 0;
+    out["changes_database_lifecycle"] = (analysis.flags & CHDB_QUERY_CHANGES_DATABASE_LIFECYCLE) != 0;
+    return out;
 }
 
 #if USE_CLIENT_AI
@@ -786,7 +1307,9 @@ void connection_wrapper::applyAIParams(std::map<std::string, std::string> & para
     consume_string("ai_provider", &DB::AIConfiguration::provider);
     consume_double("ai_temperature", &DB::AIConfiguration::temperature);
     consume_size_t("ai_max_tokens", &DB::AIConfiguration::max_tokens);
-    consume_size_t("ai_timeout_seconds", &DB::AIConfiguration::timeout_seconds);
+    /// chdb: upstream's AI configuration has no request timeout any more (ClickHouse#114043). The key is still
+    /// taken out of the connection string, so that a string with it keeps working, but its value is unused.
+    std::erase_if(params, [](const auto & param) { return Poco::toLower(param.first) == "ai_timeout_seconds"; });
     consume_string("ai_system_prompt", &DB::AIConfiguration::system_prompt);
     consume_size_t("ai_max_steps", &DB::AIConfiguration::max_steps);
     consume_bool("ai_enable_schema_access", &DB::AIConfiguration::enable_schema_access);
@@ -797,18 +1320,50 @@ void connection_wrapper::applyAIParams(std::map<std::string, std::string> & para
 
 void cursor_wrapper::execute(const std::string & query_str)
 {
+    auto operation = conn->startOperation();
     release_result();
-    CHDB::cachePythonTablesFromQuery(reinterpret_cast<chdb_conn *>(conn->get_conn()), query_str);
+    CHDB::cachePythonTablesFromQuery(reinterpret_cast<chdb_conn *>(*operation.cell()), query_str);
     // Use JSONCompactEachRowWithNamesAndTypes format for better type support
     py::gil_scoped_release release;
-    current_result = chdb_query_n(conn->get_conn(), query_str.data(), query_str.size(), CURSOR_DEFAULT_FORMAT, CURSOR_DEFAULT_FORMAT_LEN);
+    current_result = chdb_query_n(*operation.cell(), query_str.data(), query_str.size(), CURSOR_DEFAULT_FORMAT, CURSOR_DEFAULT_FORMAT_LEN);
 }
 
 
-/// Cleanup function to be called before Python interpreter exits.
-/// This ensures JIT cache is cleared before static CHJIT instances are destroyed.
+/// chdb_spec: Python's atexit callbacks run before C++ static destructors.
+/// Close only this extension's live connections while their Python callbacks
+/// and the engine's static dependencies are still valid. C hosts retain
+/// ownership of their own connections and terminate the engine themselves.
 static void chdb_cleanup_at_exit()
 {
+    auto & registry = PythonConnectionRegistry::instance();
+    try
+    {
+        PythonExitWatchdog watchdog;
+        watchdog.setPhase("chDB Python exit: waiting for active operations or connection close after 300s\n");
+        const bool closed_live_connection = connection_wrapper::closePythonConnectionsAtExit();
+        watchdog.setPhase("chDB Python exit: waiting for engine pool shutdown after 300s\n");
+        if (closed_live_connection)
+        {
+            if (chdb_shutdown() != CHDBSuccess && !DB::EmbeddedServer::hasActiveClients())
+                throw std::runtime_error("chDB shutdown did not finish before Python exit");
+        }
+        else if (!DB::EmbeddedServer::hasActiveClients()
+            && (!DB::EmbeddedServer::lastCleanupSucceeded() || DB::DatabaseCatalog::isAvailable()))
+            throw std::runtime_error("Context/catalog cleanup did not finish before Python exit");
+        registry.exit_complete.store(true, std::memory_order_release);
+    }
+    catch (const std::exception & e)
+    {
+        std::fputs("chDB Python exit shutdown incomplete: ", stderr);
+        std::fputs(e.what(), stderr);
+        std::fputc('\n', stderr);
+    }
+    catch (...)
+    {
+        std::fputs("chDB Python exit shutdown incomplete: unknown error\n", stderr);
+    }
+
+    /// The JIT cache must be empty before its process-global owners die.
 #if USE_EMBEDDED_COMPILER
     try
     {
@@ -821,6 +1376,9 @@ static void chdb_cleanup_at_exit()
     }
 #endif
 }
+/// chdb_spec: end Python pre-static shutdown.
+
+static void initChdbModule(py::module_ & m);
 
 #ifdef CHDB_FREE_THREADING
 PYBIND11_MODULE(_chdb, m, py::mod_gil_not_used())
@@ -828,12 +1386,136 @@ PYBIND11_MODULE(_chdb, m, py::mod_gil_not_used())
 PYBIND11_MODULE(_chdb, m)
 #endif
 {
+    /// pybind11 reports a C++ exception escaping module initialization as ImportError(e.what()).
+    /// Poco::Exception::what() is only the class name ("Exception"), not what went wrong (DB::Exception
+    /// overrides it with its message), and the text must be valid UTF-8, see messageForPython.
+    try
+    {
+        initChdbModule(m);
+    }
+    catch (const py::error_already_set &)
+    {
+        throw;
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw std::runtime_error(
+            CHDB::messageForPython(dynamic_cast<const DB::Exception *>(&e) ? std::string(e.what()) : e.displayText()));
+    }
+    catch (const std::exception & e)
+    {
+        throw std::runtime_error(CHDB::messageForPython(e.what()));
+    }
+}
+
+static void initChdbModule(py::module_ & m)
+{
     m.doc() = "chDB module for query function";
 
-    /// Register atexit handler to clean up JIT cache before interpreter exits.
-    /// This prevents use-after-free when CompiledFunctionHolder destructors
-    /// try to access already-destroyed static CHJIT instances.
+#ifndef CHDB_FREE_THREADING
+    /// pybind11 translates its own exception types (py::error_already_set and the
+    /// py::*_error family) with catch clauses compiled into the nonlimitedapi shim,
+    /// against the shim's copy of their type_info. _chdb exports none of its own, so
+    /// where libc++ compares type_info by address (Linux, macOS x86_64) an exception
+    /// thrown here misses those clauses and reaches Python as RuntimeError. Catch
+    /// them on this side, where the type_info is the thrower's.
+    py::register_local_exception_translator([](std::exception_ptr p)
+    {
+        try
+        {
+            if (p)
+                std::rethrow_exception(p);
+        }
+        catch (py::error_already_set & e)
+        {
+            e.restore();
+        }
+        catch (const py::builtin_exception & e)
+        {
+            e.set_error();
+        }
+    });
+#endif
+
+    /// A C++ exception from a bound function becomes a Python exception with what() as its text,
+    /// decoded as strict UTF-8. Leave valid UTF-8 to pybind11's own translators, which pick the
+    /// Python type; otherwise report the same error with the text made valid (messageForPython),
+    /// instead of a UnicodeDecodeError that hides it. pybind11 tries the local translator above
+    /// first, so its own exception types never get here where it is registered.
+    py::register_exception_translator([](std::exception_ptr exception)
+    {
+        try
+        {
+            if (exception)
+                std::rethrow_exception(exception);
+        }
+        catch (const py::error_already_set &)
+        {
+            throw;
+        }
+        catch (const std::exception & e)
+        {
+            const std::string_view what = e.what();
+            const std::string message = CHDB::messageForPython(what);
+            if (message == what)
+                throw;
+            PyObject * type = PyExc_RuntimeError;
+            if (dynamic_cast<const std::invalid_argument *>(&e))
+                type = PyExc_ValueError;
+            else if (dynamic_cast<const std::out_of_range *>(&e))
+                type = PyExc_IndexError;
+            else if (dynamic_cast<const std::bad_alloc *>(&e))
+                type = PyExc_MemoryError;
+            PyErr_SetString(type, message.c_str());
+        }
+    });
+
+    /// Register before user code can create a connection. This callback also
+    /// clears the JIT cache before its static owners are destroyed.
     py::module_::import("atexit").attr("register")(py::cpp_function(&chdb_cleanup_at_exit));
+    m.def("_python_exit_cleanup_complete", []
+    {
+        return PythonConnectionRegistry::instance().exit_complete.load(std::memory_order_acquire);
+    });
+    m.def("_python_active_operations", []
+    {
+        auto & registry = PythonConnectionRegistry::instance();
+        std::lock_guard lock(registry.mutex);
+        size_t active = 0;
+        for (const auto & entry : registry.connections)
+            if (auto connection = entry.lock())
+                active += connection->activeOperationCount();
+        return active;
+    });
+
+    /// py::arithmetic() is what makes the documented ordering usable: without
+    /// it a pybind enum has no __lt__, and max() over a batch's classes fails.
+    py::enum_<chdb_query_class>(
+        m,
+        "query_class",
+        "What a statement does to state that outlives it, as decided by the ClickHouse parser. "
+        "The members compare in ascending order of restriction, so a batch of statements "
+        "classifies as max() over its members",
+        py::arithmetic())
+        .value("READ_ONLY", CHDB_QUERY_READ_ONLY, "Leaves no trace: SELECT, SHOW, DESCRIBE, EXPLAIN, EXISTS, CHECK")
+        .value(
+            "MUTATING",
+            CHDB_QUERY_MUTATING,
+            "Changes a database, and BACKUP DATABASE captures the change: INSERT, CREATE, ALTER, "
+            "DROP, TRUNCATE, RENAME, UPDATE, DELETE, OPTIMIZE")
+        .value(
+            "MUTATING_GLOBAL",
+            CHDB_QUERY_MUTATING_GLOBAL,
+            "Persistent and worth replaying, but outside every database a checkpoint could "
+            "capture: global UDFs, named collections, workloads, resources, access management, "
+            "writes into the system database")
+        .value(
+            "CONTROL",
+            CHDB_QUERY_CONTROL,
+            "Session-scoped, so replaying is meaningless, or not something to issue through a "
+            "managed connection: USE, SET, ATTACH, DETACH, SYSTEM, BACKUP, RESTORE, KILL, "
+            "transactions, and writes outside the engine such as INTO OUTFILE")
+        .value("UNKNOWN", CHDB_QUERY_UNKNOWN, "Did not parse, or parsed into a statement this version does not classify");
 
     py::class_<memoryview_wrapper>(m, "memoryview_wrapper")
         .def(py::init<std::shared_ptr<local_result_wrapper>>(), py::return_value_policy::take_ownership)
@@ -845,7 +1527,12 @@ PYBIND11_MODULE(_chdb, m)
 
     py::class_<query_result>(m, "query_result")
         .def(py::init<chdb_result *>(), py::return_value_policy::take_ownership)
-        .def("data", &query_result::data)
+        /// Bound to the length-aware accessor on purpose. Binding query_result::data
+        /// (a char *) makes pybind11's type_caster<char> call strlen() on a buffer that
+        /// is exactly chdb_result_length() bytes and carries no terminator, which reads
+        /// out of bounds (AddressSanitizer: container-overflow). Same Python type as
+        /// before -- str -- just built from the length the engine reports.
+        .def("data", &query_result::str)
         .def("bytes", &query_result::bytes)
         .def("__str__", &query_result::str)
         .def("__len__", &query_result::size)
@@ -918,7 +1605,7 @@ PYBIND11_MODULE(_chdb, m)
             "    List[str, str]: List of column name and type pairs.");
 
     py::class_<cursor_wrapper>(m, "cursor")
-        .def(py::init<connection_wrapper *>())
+        .def(py::init<std::shared_ptr<connection_wrapper>>())
         .def("execute", &cursor_wrapper::execute)
         .def("commit", &cursor_wrapper::commit)
         .def("close", &cursor_wrapper::close)
@@ -932,8 +1619,8 @@ PYBIND11_MODULE(_chdb, m)
         .def("has_error", &cursor_wrapper::has_error)
         .def("error_message", &cursor_wrapper::error_message);
 
-    py::class_<connection_wrapper>(m, "connect")
-        .def(py::init([](const std::string & path) { return new connection_wrapper(path); }), py::arg("path") = ":memory:")
+    py::class_<connection_wrapper, std::shared_ptr<connection_wrapper>>(m, "connect")
+        .def(py::init(&connection_wrapper::createPython), py::arg("path") = ":memory:")
         .def("cursor", &connection_wrapper::cursor)
         .def("execute", &connection_wrapper::query)
         .def("commit", &connection_wrapper::commit)
@@ -958,6 +1645,27 @@ PYBIND11_MODULE(_chdb, m)
             py::kw_only(),
             py::arg("params") = py::dict(),
             "Execute a query and return a DataFrame")
+        .def(
+            "query_arrow_reader",
+            &connection_wrapper::query_arrow_reader,
+            py::arg("query_str"),
+            py::kw_only(),
+            py::arg("params") = py::dict(),
+            py::arg("options") = py::dict(),
+            "Execute a query as a materialized Arrow C stream and return a PyArrow RecordBatchReader (no IPC)")
+        .def(
+            "send_query_arrow",
+            &connection_wrapper::send_query_arrow,
+            py::arg("query_str"),
+            py::kw_only(),
+            py::arg("params") = py::dict(),
+            py::arg("options") = py::dict(),
+            "Begin an incremental Arrow C Data query (no IPC)")
+        .def(
+            "streaming_fetch_arrow",
+            &connection_wrapper::streaming_fetch_arrow,
+            py::arg("streaming_result"),
+            "Fetch one Arrow batch as a PyArrow RecordBatchReader; an empty reader signals EOF")
 #if USE_CLIENT_AI
         .def(
             "generate_sql",
@@ -1009,10 +1717,40 @@ PYBIND11_MODULE(_chdb, m)
             "insert_cancel",
             &connection_wrapper::insert_cancel,
             py::arg("insert_result"),
-            "Abort a streaming INSERT without committing");
+            "Abort a streaming INSERT without committing")
+        .def(
+            "backup_database",
+            &connection_wrapper::backup_database,
+            py::arg("database"),
+            py::arg("file_path"),
+            py::arg("base_file_path") = "",
+            "Back a database up into file_path. The engine quotes both arguments, so neither can "
+            "alter the statement. file_path must be absolute, its directory must exist and be "
+            "covered by backups.allowed_path, and an existing file is never overwritten. Pass "
+            "base_file_path to write only what changed since that archive")
+        .def(
+            "restore_database",
+            &connection_wrapper::restore_database,
+            py::arg("database"),
+            py::arg("file_path"),
+            "Restore a database from an archive written by backup_database. Leaves the current "
+            "database of the session unchanged")
+        .def(
+            "classify_query",
+            &connection_wrapper::classify_query,
+            py::arg("sql"),
+            py::arg("target_database") = "",
+            "Report what the SQL would do, without running it, as a dict of query_class, "
+            "statement_count, has_secrets, writes_only_target_database and "
+            "changes_database_lifecycle. A batch takes the most restricted class among its "
+            "members; SQL that does not parse reports UNKNOWN with a count of zero and no flags. "
+            "target_database is the database the caller owns, and is what "
+            "writes_only_target_database is judged against; unqualified names resolve through the "
+            "connection's current database first");
 
     CHDB::ChdbPyType::initialize(m);
     CHDB::PythonUDFRegistry::instance();
+    CHDB::PythonUDAFRegistry::instance();
     CHDB::PyDateTimeHelper::initialize();
     CHDB::registerGlobalFunctions(m);
 
@@ -1042,6 +1780,7 @@ PYBIND11_MODULE(_chdb, m)
     auto destroy_import_cache = []()
     {
         CHDB::PythonUDFRegistry::instance().clear();
+        CHDB::PythonUDAFRegistry::instance().clear();
         CHDB::PythonImporter::destroy();
     };
     m.add_object("_destroy_import_cache", py::capsule(destroy_import_cache));

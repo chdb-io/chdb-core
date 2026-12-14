@@ -22,13 +22,15 @@ void registerStorageDictionary(StorageFactory & factory);
 void registerStorageSet(StorageFactory & factory);
 void registerStorageJoin(StorageFactory & factory);
 void registerStorageView(StorageFactory & factory);
+void registerStorageObfuscate(StorageFactory & factory);
 void registerStorageMaterializedView(StorageFactory & factory);
 void registerStorageGenerateRandom(StorageFactory & factory);
 void registerStorageExecutable(StorageFactory & factory);
-void registerStorageWindowView(StorageFactory & factory);
 void registerStorageLoop(StorageFactory & factory);
 void registerStorageFuzzQuery(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory);
+void registerStorageElasticsearch(StorageFactory & factory);
+void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
@@ -81,17 +83,22 @@ void registerStorageYTsaurus(StorageFactory & factory);
 #endif
 
 void registerStorageRedis(StorageFactory & factory);
+void registerStorageBigQuery(StorageFactory & factory);
 
 
 #if USE_RDKAFKA
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
-#if USE_AMQPCPP
+#if USE_PULSAR
+void registerStoragePulsar(StorageFactory & factory);
+#endif
+
+#if USE_RABBITMQ
 void registerStorageRabbitMQ(StorageFactory & factory);
 #endif
 
-#if USE_NATSIO
+#if USE_NATS
 void registerStorageNATS(StorageFactory & factory);
 #endif
 
@@ -136,17 +143,19 @@ void registerStorages()
     registerStorageSet(factory);
     registerStorageJoin(factory);
     registerStorageView(factory);
+    registerStorageObfuscate(factory);
     registerStorageMaterializedView(factory);
     registerStorageGenerateRandom(factory);
 #if !defined(CHDB_LITE) || !CHDB_LITE
     registerStorageExecutable(factory);
-    registerStorageWindowView(factory);
 #endif
     registerStorageLoop(factory);
 #if !defined(CHDB_LITE) || !CHDB_LITE
     registerStorageFuzzQuery(factory);
 #endif
     registerStorageTimeSeries(factory);
+    registerStorageElasticsearch(factory);
+    registerStorageMSSQL(factory);
     registerStorageAlias(factory);
 
 #if USE_ARROWFLIGHT
@@ -197,21 +206,26 @@ void registerStorages()
 #if !defined(CHDB_LITE) || !CHDB_LITE
     registerStorageYTsaurus(factory);
     registerStorageRedis(factory);
+    registerStorageBigQuery(factory);
 #endif
 
 #if USE_RDKAFKA
     registerStorageKafka(factory);
 #endif
 
+#if USE_PULSAR
+    registerStoragePulsar(factory);
+#endif
+
 #if USE_FILELOG
     registerStorageFileLog(factory);
 #endif
 
-#if USE_AMQPCPP
+#if USE_RABBITMQ
     registerStorageRabbitMQ(factory);
 #endif
 
-#if USE_NATSIO
+#if USE_NATS
     registerStorageNATS(factory);
 #endif
 

@@ -2,6 +2,10 @@ set(USEARCH_PROJECT_DIR "${ClickHouse_SOURCE_DIR}/contrib/usearch")
 
 add_library(_usearch INTERFACE)
 target_include_directories(_usearch SYSTEM INTERFACE ${USEARCH_PROJECT_DIR}/include)
+if (OS_WINDOWS)
+    # usearch spells the header <Windows.h>; see windows/Windows.h.
+    target_include_directories(_usearch SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/windows)
+endif ()
 
 target_link_libraries(_usearch INTERFACE _fp16)
 target_compile_definitions(_usearch INTERFACE USEARCH_USE_FP16LIB)
@@ -12,7 +16,8 @@ if (ARCH_AMD64 OR (ARCH_AARCH64 AND NOT NO_ARMV81_OR_HIGHER AND CMAKE_CXX_COMPIL
     target_compile_definitions(_usearch INTERFACE USEARCH_USE_SIMSIMD)
 
     target_compile_definitions(_usearch INTERFACE USEARCH_CAN_COMPILE_FLOAT16)
-    target_compile_definitions(_usearch INTERFACE USEARCH_CAN_COMPILE_BF16)
+    # usearch only uses this to pick `SIMSIMD_NATIVE_BF16`, see contrib/SimSIMD-cmake/CMakeLists.txt for why it is off.
+    target_compile_definitions(_usearch INTERFACE USEARCH_CAN_COMPILE_BF16=0)
 endif ()
 
 add_library(ch_contrib::usearch ALIAS _usearch)

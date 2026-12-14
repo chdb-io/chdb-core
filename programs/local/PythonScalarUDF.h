@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PybindWrapper.h"
+#include "PythonUDFCommon.h"
 
 #include <Functions/IFunction.h>
 #include <DataTypes/IDataType.h>
@@ -10,18 +11,6 @@
 
 namespace CHDB
 {
-
-enum class NullHandling : uint8_t
-{
-    SKIP,
-    PASS,
-};
-
-enum class ExceptionHandling : uint8_t
-{
-    PROPAGATE,
-    IGNORE,
-};
 
 class PythonScalarUDF : public DB::IFunction
 {
@@ -35,7 +24,7 @@ public:
 
     ~PythonScalarUDF() override;
 
-    void initSignature(const py::list & arg_types_hint);
+    virtual void initSignature(const py::list & arg_types_hint);
 
     String getName() const override { return name; }
     bool isVariadic() const override { return is_variadic; }
@@ -47,6 +36,10 @@ public:
     /// (discarding the results), which is observable for Python UDFs through side
     /// effects and exceptions (with on_error=propagate).
     bool useDefaultImplementationForNulls() const override { return false; }
+    /// A LowCardinality dictionary holds values no row has - its default value at least, and
+    /// values of rows a filter already dropped - but the function must only ever see the values
+    /// of real rows: it can raise on others, or have side effects.
+    bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
 
     DB::DataTypePtr getReturnTypeImpl(const DB::DataTypes & arguments) const override;
 
@@ -55,7 +48,7 @@ public:
         const DB::DataTypePtr & result_type,
         size_t input_rows_count) const override;
 
-private:
+protected:
     String name;
     py::function func;
     DB::DataTypePtr return_type;
@@ -69,7 +62,5 @@ private:
     NullHandling null_handling;
     ExceptionHandling exception_handling;
 };
-
-DB::DataTypePtr annotationToDataType(const py::object & annotation);
 
 } // namespace CHDB

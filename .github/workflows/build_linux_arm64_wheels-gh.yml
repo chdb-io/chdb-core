@@ -18,18 +18,46 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+      # A three-hour wheel build cannot be affected by the rules deciding which
+      # releases reach PyPI: that step runs on tags only, so a pull request
+      # never executes it. Listing them here is what stops a one-line edit from
+      # occupying the self-hosted pool, and Pull-CI runs their table test on
+      # every pull request instead.
+      - '.github/scripts/pypi-upload-wanted.sh'
+      - '.github/scripts/pypi-upload-wanted-test.sh'
+      # The daily-sync and nightly tooling cannot change what this builds.
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
     paths-ignore:
       - '**/*.md'
+      # A three-hour wheel build cannot be affected by the rules deciding which
+      # releases reach PyPI: that step runs on tags only, so a pull request
+      # never executes it. Listing them here is what stops a one-line edit from
+      # occupying the self-hosted pool, and Pull-CI runs their table test on
+      # every pull request instead.
+      - '.github/scripts/pypi-upload-wanted.sh'
+      - '.github/scripts/pypi-upload-wanted-test.sh'
+      # The daily-sync and nightly tooling cannot change what this builds.
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
 
 
 concurrency:
-  # Superseded PR pushes stack multi-hour builds onto a small self-hosted pool,
-  # starving later runs. Never cancel main or release runs.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Replace stale pull request runs. On main a newer push replaces a pending run, but
+  # a merged ClickHouse sync gets a group of its own: its build is the nightly. The
+  # merge commit's message names the sync branch (a squash or rebase merge's does
+  # not, and that build shares main's group).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ contains(github.event.head_commit.message, format(' from {0}/sync/clickhouse-master', github.repository_owner)) && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -37,11 +65,37 @@ env:
   EFFECTIVE_DEBUG_MODE: 'false'
 
 jobs:
+  # Main's build of a merged ClickHouse sync pull request is the nightly: its wheel
+  # gets a nightly version and goes to the nightly release.
+  nightly_gate:
+    name: Nightly gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read   # which pull request the push merged
+    uses: ./.github/workflows/nightly_gate.yml
+
   build_universal_wheel:
     name: Build & Test Universal Wheel (Linux arm64)
     runs-on: [self-hosted, linux, arm64, ubuntu-latest]
-    if: ${{ !github.event.pull_request.draft }}
+    needs: nightly_gate
+    # Skip draft pull requests, and releases that are not version tags: the
+    # rolling `nightly` pre-release is created once and must not start a build.
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
+    # The build, the static library and the full and lite test suites take about six hours
+    # on this runner, GitHub's default job limit; its steps already allow 600 minutes.
+    timeout-minutes: 600
+    # The nightly, main's build of a merged sync, builds and tests the Python wheel
+    # only: it skips the static library, chdb-core-lite, debug symbols, the
+    # libchdb/ADBC/Go checks and the checks of other packages, and tests each Python
+    # version against one pandas line (3.14 against both). The sync pull request's own
+    # CI ran all of it on every platform. Everything else builds as before.
+    env:
+      WHEEL_ONLY: ${{ needs.nightly_gate.outputs.nightly == 'true' }}
     steps:
+      - name: Record the crash-diagnostics cutoff
+        if: always()
+        run: echo "CRASH_SINCE=$(date +%s)" >> "$GITHUB_ENV"
       - name: Check CPU capabilities and requirements
         run: |
           echo "=== CPU Information ==="
@@ -59,10 +113,11 @@ jobs:
       - name: Install Python build dependencies
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=600 update
+          # libjemalloc2: tests/test_issue252.py preloads it as the process allocator.
           sudo apt-get -o DPkg::Lock::Timeout=600 install -y make build-essential libssl-dev zlib1g-dev \
             libbz2-dev libreadline-dev wget curl llvm \
             libncursesw5-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev \
-            libffi-dev liblzma-dev libsqlite3-dev golang-go liblz4-dev
+            libffi-dev liblzma-dev libsqlite3-dev golang-go liblz4-dev libjemalloc2
       - name: Install GitHub CLI
         run: |
           wget https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_arm64.tar.gz -O gh.tar.gz
@@ -75,6 +130,7 @@ jobs:
           fi
           echo "GitHub CLI installed successfully"
       - name: Scan SQLite vulnerabilities with grype
+        if: env.WHEEL_ONLY != 'true'
         run: |
           # Install grype and required tools
           mkdir -p $HOME/.local/bin
@@ -175,12 +231,14 @@ jobs:
             python -m pip install --upgrade pip
             # pyarrow<25: see the pin comment in "Test wheel on all Python versions"
             python -m pip install setuptools tox pandas "pyarrow<25" twine psutil deltalake wheel jupyter nbconvert "fastjsonschema<2.22"
+            if [ "$version" = "3.9" ]; then polars_spec="polars==1.10.0"; else polars_spec="polars"; fi
+            python -m pip install "$polars_spec"
             pyenv shell --unset
           done
       - name: Upgrade Rust toolchain
         run: |
-          rustup toolchain install nightly-2026-03-22
-          rustup default nightly-2026-03-22
+          rustup toolchain install nightly-2026-11-02
+          rustup default nightly-2026-11-02
           rustup component add rust-src
           rustc --version
           cargo --version
@@ -202,16 +260,12 @@ jobs:
           fi
           which wasm-ld || echo "wasm-ld not found in PATH"
           ccache -s
-      - name: Update git
-        run: |
-          sudo add-apt-repository ppa:git-core/ppa -y
-          sudo apt-get -o DPkg::Lock::Timeout=600 update
-          sudo apt-get -o DPkg::Lock::Timeout=600 install -y git
-          git --version
       - uses: actions/checkout@v7
         id: checkout
         with:
           fetch-depth: 0
+      - name: Verify Git version (install only if needed)
+        run: bash .github/scripts/ensure-ci-git.sh
       - name: Update submodules
         # Authenticated clones; see the script header.
         env:
@@ -230,6 +284,9 @@ jobs:
           bump-my-version replace --new-version $TAG_NAME
           echo "Version files updated to $TAG_NAME"
           pyenv shell --unset
+      - name: Set version for main wheel
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: python3 .github/scripts/set-main-wheel-version.py ${{ needs.nightly_gate.outputs.nightly == 'true' && '--nightly' || '' }}
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2.23
         with:
@@ -268,9 +325,26 @@ jobs:
           V=${GITHUB_REF#refs/tags/v}
           echo "CHDB_VERSION=$V" >> "$GITHUB_ENV"
 
+      - name: Setup core dump collection
+        run: |
+          # core_pattern must be absolute: the kernel resolves a relative
+          # pattern against the crashing process's cwd, so cores from test
+          # subprocesses (different cwd) were silently dropped.
+          sudo mkdir -p /tmp/core && sudo chmod 1777 /tmp/core
+          # Runners are persistent and /tmp/core is shared: drop stale cores
+          # so the collection step only ever reports this run's crashes.
+          sudo rm -f /tmp/core/core.*
+          # core_pattern is global and outlives the job. Remember what the
+          # runner had so the cleanup step can put it back, rather than leaving
+          # every later process on this machine dumping into /tmp/core.
+          echo "CORE_PATTERN_PREV=$(cat /proc/sys/kernel/core_pattern)" >> "$GITHUB_ENV"
+          echo "/tmp/core/core.%p" | sudo tee /proc/sys/kernel/core_pattern
+          ulimit -c unlimited
       - name: Run chdb/build.sh
         timeout-minutes: 600
         run: |
+          # This step ends with chdb/test_smoke.sh, so it is a test step too.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           source ~/.cargo/env
@@ -287,7 +361,7 @@ jobs:
           bash -x ./chdb/test_smoke.sh
         continue-on-error: false
       - name: Run chdb/build/build_static_lib.sh
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         timeout-minutes: 600
         run: |
           export CC=/usr/bin/clang
@@ -300,6 +374,7 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Scan chdb libraries with grype
+        if: env.WHEEL_ONLY != 'true'
         run: |
           echo "Scanning chdb libraries for vulnerabilities..."
 
@@ -332,29 +407,61 @@ jobs:
           fi
         continue-on-error: false
       - name: Run libchdb stub in examples dir
+        if: env.WHEEL_ONLY != 'true'
         run: |
+          # ulimit does not survive a step boundary.
+          ulimit -c unlimited
           bash -x ./examples/runStub.sh
           bash -x ./examples/runArrowTest.sh
           bash -x ./examples/runArrowStreamParse.sh
           bash -x ./examples/runArrowQueryTest.sh
           bash -x ./examples/runInsertProgressTest.sh
           bash -x ./examples/runStreamInsertTest.sh
+          bash -x ./examples/runAsanRegressionTest.sh
           bash -x ./examples/runVersionHeaderTest.sh
           bash -x ./examples/runVersionTest.sh
           bash -x ./examples/runConnSettingsTest.sh
+          bash -x ./examples/runConnSetGetTest.sh
+          bash -x ./examples/runResultSchemaTest.sh
           bash -x ./examples/runStackTraceTest.sh
           bash -x ./examples/runStreamErrorTest.sh
           bash -x ./examples/runQueryParamsTest.sh
           bash -x ./examples/runStreamQueryEofTest.sh
           bash -x ./examples/runShutdownTest.sh
+          bash -x ./examples/runDurableAbiTest.sh
+          bash -x ./examples/runScalarUDFTest.sh
+          bash -x ./examples/runForeignStackTest.sh
+          bash -x ./examples/runHostColumnsTest.sh
       # Both ADBC validation suites, against the libchdb just built. Placed
       # here rather than after the wheel tests so an unrelated failure there
       # does not withhold the result.
       - name: ADBC validation suites
+        if: env.WHEEL_ONLY != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # ulimit does not survive a step boundary.
+          ulimit -c unlimited
           set -eo pipefail
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
+
+          # Three anonymous clones live under this step and none of them is ours
+          # to pass a token to directly: FetchContent clones apache/arrow-adbc,
+          # that clone updates its own apache/arrow-testing submodule, and pip
+          # installs a git+https requirement. Anonymous clones from the shared
+          # runner egress address get answered with HTTP 401
+          # ("could not read Username for 'https://github.com'"). Same header
+          # actions/checkout uses; GIT_CONFIG_* is inherited by every child
+          # process and never written to disk. Nothing here talks to the
+          # superproject, so the header cannot collide with the credential
+          # actions/checkout persists there.
+          if [ -n "${GITHUB_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+            export GIT_CONFIG_VALUE_0
+          fi
 
           BUILD_DIR="$RUNNER_TEMP/adbc-validation"
           VENV="$RUNNER_TEMP/adbc-validation-venv"
@@ -378,6 +485,7 @@ jobs:
           "$VENV/bin/python" -m tests.generate_documentation \
             --output "$RUNNER_TEMP/adbc-docs"
       - uses: actions/upload-artifact@v7
+        if: env.WHEEL_ONLY != 'true'
         with:
           name: adbc-capability-matrix
           path: ${{ runner.temp }}/adbc-docs/chdb.md
@@ -408,17 +516,6 @@ jobs:
           sudo rm -f dist/*linux_aarch64.whl
           ls -lh dist
         shell: bash
-      - name: Setup core dump collection
-        run: |
-          # core_pattern must be absolute: the kernel resolves a relative
-          # pattern against the crashing process's cwd, so cores from test
-          # subprocesses (different cwd) were silently dropped.
-          sudo mkdir -p /tmp/core && sudo chmod 1777 /tmp/core
-          # Runners are persistent and /tmp/core is shared: drop stale cores
-          # so the collection step only ever reports this run's crashes.
-          sudo rm -f /tmp/core/core.*
-          echo "/tmp/core/core.%p" | sudo tee /proc/sys/kernel/core_pattern
-          ulimit -c unlimited
       - name: Start MinIO for S3 streaming-insert tests
         continue-on-error: true
         run: |
@@ -482,6 +579,10 @@ jobs:
             # pandas 3.x requires Python >=3.11
             if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$WHEEL_ONLY" == "true" && "$version" != "3.14" ]]; then
+              # Nightly: every Python still runs, since each loads its own
+              # pybind11 shim from the wheel; pandas 2.x is covered on 3.14.
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             else
               PANDAS_CONSTRAINTS=("pandas<3.0" "pandas>=3.0")
             fi
@@ -529,6 +630,9 @@ jobs:
                   exit $EXIT_CODE
                 fi
               else
+                if [ "$WHEEL_ONLY" = true ]; then  # the nightly: per-test results for its dashboard
+                  export CHDB_JUNIT_DIR="$GITHUB_WORKSPACE/junit/py${version}-${PANDAS_CONSTRAINT//[!0-9A-Za-z.]/_}"
+                fi
                 make test
               fi
 
@@ -540,8 +644,11 @@ jobs:
           done
         continue-on-error: false
       - name: Run benchmarks on Python 3.14 (pandas 2.x and 3.x)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.14
@@ -558,6 +665,9 @@ jobs:
         continue-on-error: true
       - name: Test torch compatibility on Python 3.11
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.11
@@ -568,7 +678,7 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Test chdb DataStore tests against upstream chdb (latest tag)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -583,8 +693,11 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Run notebook tests
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         run: |
+          # ulimit does not survive a step boundary, so the core limit set
+          # beside kern.corefile / core_pattern never reaches here.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9
@@ -594,6 +707,7 @@ jobs:
         continue-on-error: false
       # Verify+package debug must run before the lite build (overwrites _chdb.abi3.so).
       - name: Verify debug symbols are usable
+        if: env.WHEEL_ONLY != 'true'
         run: |
           ADDR2LINE=$(command -v llvm-addr2line-19 || command -v llvm-addr2line || command -v addr2line)
           verify() {
@@ -621,6 +735,7 @@ jobs:
           verify libchdb.so chdb_adbc_init libchdb.so.debug
           verify libchdb.so AdbcDriverInit libchdb.so.debug
       - name: Package debug symbols
+        if: env.WHEEL_ONLY != 'true'
         run: |
           ls *.debug
           XZ_OPT='-T0 -4' tar -cJvf linux-aarch64-debuginfo.tar.xz *.debug
@@ -631,7 +746,7 @@ jobs:
       # only _chdb.abi3.so is produced (lite is Python-only).
       # -----------------------------------------------------------------------
       - name: Build chdb-core-lite (_chdb.abi3.so only, skips libchdb.so)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         timeout-minutes: 600
         run: |
           export PATH="$HOME/.pyenv/bin:$PATH"
@@ -644,7 +759,7 @@ jobs:
           CHDB_LITE=1 bash ./chdb/build.sh
         continue-on-error: false
       - name: Build chdb-core-lite wheel
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         run: |
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
@@ -654,7 +769,7 @@ jobs:
           CHDB_LITE=1 make wheel
         continue-on-error: false
       - name: Audit chdb-core-lite wheel
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         run: |
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
@@ -679,7 +794,7 @@ jobs:
           # echo "OK: $(basename $WHEEL) is $SIZE bytes (${MIB} MiB), under 50 MiB"
         # continue-on-error: false
       - name: Test chdb-core-lite wheel on Python 3.9 and 3.14
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && env.WHEEL_ONLY != 'true' }}
         run: |
           ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
@@ -707,7 +822,7 @@ jobs:
           pyenv shell --unset
         continue-on-error: false
       - name: Test chdb-core-lite DataStore tests against upstream chdb (latest tag)
-        if: env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true' && !startsWith(github.ref, 'refs/tags/v')) && env.WHEEL_ONLY != 'true'
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -728,18 +843,68 @@ jobs:
         if: always() && steps.checkout.outcome == 'success'
         run: |
           git checkout -- pyproject.toml
-      - name: Check and upload core files if present
-        if: always()
+      # Only when something failed, so a green run pays nothing at all.
+      # The trade is real and one-sided: a subprocess can die on a signal
+      # while the step around it still exits 0, and such a crash now goes
+      # unreported. The dump it leaves is still removed below, so at least
+      # it does not sit on a shared disk that nobody is going to read.
+      - name: Collect crash diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 30
         run: |
-          if ls /tmp/core/core.* >/dev/null 2>&1; then
-            echo "CORE_FILES_FOUND=true" >> $GITHUB_ENV
-            tar -czvf core-files-linux-aarch64.tar.gz /tmp/core/core.*
-            echo "Core files tar created: core-files-linux-aarch64.tar.gz"
-            ls -lh core-files-linux-aarch64.tar.gz
-          else
+          .github/scripts/collect-crash-diagnostics.sh \
+            crash-diagnostics "${{ env.CRASH_SINCE || 0 }}"
+      - name: Upload crash diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-diagnostics-linux-arm64
+          path: crash-diagnostics/
+          if-no-files-found: ignore
+      - name: Check and upload core files if present
+        if: failure()
+        run: |
+          # The symbolicated backtrace is already in the job log, so the dump
+          # is a convenience for digging interactively rather than the evidence
+          # itself. Archiving one costs minutes and needs as much free disk
+          # again for the archive, and a crash loop leaves several, so the
+          # archive is skipped when the dumps are large or the disk is tight.
+          # Skipping loses the convenience; failing the upload or filling a
+          # shared runner's disk costs someone else's build.
+          CORE_DIR=/tmp/core
+          # 8 GiB: one dump of this engine has been measured at 4.7 GiB, so the
+          # cap admits a single crash comfortably and stops a repeat.
+          MAX_BYTES=${CORE_ARCHIVE_MAX_BYTES:-8589934592}
+          df -Pk "$CORE_DIR" 2>/dev/null || true
+          df -Pk . || true
+          if ! ls "$CORE_DIR"/core.* >/dev/null 2>&1; then
             echo "CORE_FILES_FOUND=false" >> $GITHUB_ENV
-            echo "No core files found in /tmp/core"
+            echo "No core files found in $CORE_DIR"
+            exit 0
           fi
+          raw=$(( $(du -ck "$CORE_DIR"/core.* 2>/dev/null | tail -1 | cut -f1) * 1024 ))
+          # The archive is written here, not into CORE_DIR, and on these
+          # runners that is a different filesystem: measuring the wrong one
+          # lets tar fail past the guard and leave a partial archive behind.
+          avail=$(( $(df -Pk . | tail -1 | awk '{print $4}') * 1024 ))
+          echo "core dumps: $raw bytes | free where the archive goes: $avail bytes | cap: $MAX_BYTES bytes"
+          if [ "$raw" -gt "$MAX_BYTES" ]; then
+            echo "CORE_FILES_FOUND=false" >> $GITHUB_ENV
+            echo "Not archiving: $raw bytes of dumps is over the $MAX_BYTES cap."
+            echo "The stack is in the Collect crash diagnostics step above."
+            exit 0
+          fi
+          if [ "$avail" -lt "$raw" ]; then
+            echo "CORE_FILES_FOUND=false" >> $GITHUB_ENV
+            echo "Not archiving: $avail bytes free is less than the $raw bytes to compress."
+            echo "The stack is in the Collect crash diagnostics step above."
+            exit 0
+          fi
+          echo "CORE_FILES_FOUND=true" >> $GITHUB_ENV
+          tar -czf core-files-linux-aarch64.tar.gz "$CORE_DIR"/core.*
+          ls -lh core-files-linux-aarch64.tar.gz
         continue-on-error: true
       - name: Keep killall ccache and wait for ccache to finish
         if: always()
@@ -750,11 +915,42 @@ jobs:
             sleep 10; \
           done
       - name:  Upload core files if present
-        if: always() && env.CORE_FILES_FOUND == 'true'
+        if: failure() && env.CORE_FILES_FOUND == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: core-files-linux-aarch64
           path: core-files-linux-aarch64.tar.gz
+      # First step in the job: a cutoff recorded later is skipped when an
+      # earlier step fails, and the collector then falls back to reporting
+      # everything it finds, which on a self-hosted runner means the previous
+      # job's cores and crash reports attributed to this one.
+      # Unconditional, unlike the collection above. A dump of this engine runs
+      # to gigabytes and /tmp/core is shared and outlives the job on a
+      # self-hosted runner, so leaving one behind fills the disk and fails some
+      # later job for a reason that has nothing to do with it. That is most
+      # likely on exactly the runs that collect nothing: a crash that did not
+      # fail its step leaves a dump no one will ever come looking for.
+          # A dump is only worth keeping while someone is still
+          # looking at the failure it came from.
+          retention-days: 7
+      - name: Remove core dumps
+        if: always()
+        continue-on-error: true
+        run: |
+          for d in /tmp/core tmp/core; do
+            [ -d "$d" ] || continue
+            echo "$d holds $(du -sh "$d" 2>/dev/null | cut -f1)"
+            rm -f "$d"/core.* 2>/dev/null || sudo rm -f "$d"/core.* 2>/dev/null || true
+          done
+          echo "core dumps removed"
+          # Put the runner's core_pattern back. Leaving ours in place would
+          # send every later process on this machine into a directory this job
+          # owns and clears.
+          if [ -n "${CORE_PATTERN_PREV:-}" ] && [ -w /proc/sys/kernel/core_pattern ]; then
+            printf '%s' "$CORE_PATTERN_PREV" | sudo tee /proc/sys/kernel/core_pattern >/dev/null || true
+          elif [ -n "${CORE_PATTERN_PREV:-}" ]; then
+            echo "$CORE_PATTERN_PREV" | sudo tee /proc/sys/kernel/core_pattern >/dev/null || true
+          fi
       - name: Upload wheels to release
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -776,12 +972,24 @@ jobs:
           chmod 0644 chdb.h chdb.hpp
           tar -czvf linux-aarch64-libchdb.tar.gz libchdb.so chdb.h chdb.hpp
       - name: Package libchdb.a
-        if: env.EFFECTIVE_DEBUG_MODE != 'true'
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
         run: |
           cp programs/local/chdb.h chdb.h
           cp programs/local/chdb.hpp chdb.hpp
           chmod 0644 chdb.h chdb.hpp
           tar -czvf linux-aarch64-libchdb-static.tar.gz libchdb.a chdb.h chdb.hpp
+      # The split static library for Go modules (chdb-io/chdb-core#342): the same C API and
+      # isolation as libchdb.a, in shards of at most ~200 MiB. Shipped as libchdb.a so that
+      # -lchdb keeps working; libchdb-split.json lists the shards and how to link them.
+      - name: Package split libchdb.a
+        if: (env.EFFECTIVE_DEBUG_MODE != 'true') && env.WHEEL_ONLY != 'true'
+        run: |
+          rm -rf split-static && mkdir split-static
+          cp libchdb_split.a split-static/libchdb.a
+          cp libchdb_split.json split-static/libchdb-split.json
+          cp programs/local/chdb.h programs/local/chdb.hpp LICENSE.txt split-static/
+          chmod 0644 split-static/*
+          tar -C split-static -czvf linux-aarch64-libchdb-static-split.tar.gz libchdb.a libchdb-split.json chdb.h chdb.hpp LICENSE.txt
       - name: Upload libchdb.so to release
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -794,6 +1002,12 @@ jobs:
           gh release upload ${{ github.ref_name }} linux-aarch64-libchdb-static.tar.gz --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Upload split libchdb.a to release
+        if: startsWith(github.ref, 'refs/tags/v') && env.EFFECTIVE_DEBUG_MODE != 'true'
+        run: |
+          gh release upload ${{ github.ref_name }} linux-aarch64-libchdb-static-split.tar.gz --clobber
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
       - name: Upload debug symbols to release
         if: startsWith(github.ref, 'refs/tags/v')
         continue-on-error: true
@@ -801,6 +1015,16 @@ jobs:
           gh release upload ${{ github.ref_name }} linux-aarch64-debuginfo.tar.xz --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      # The nightly's test results, for its dashboard, also when the tests failed; a
+      # failed upload must not keep the nightly wheel upload below from running.
+      - name: Upload test results
+        if: always() && needs.nightly_gate.outputs.nightly == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-linux-aarch64
+          path: junit/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: chdb-artifacts-linux-aarch64
@@ -808,16 +1032,32 @@ jobs:
             ./dist/*.whl
             ./linux-aarch64-libchdb.tar.gz
             ./linux-aarch64-libchdb-static.tar.gz
+            ./linux-aarch64-libchdb-static-split.tar.gz
             ./linux-aarch64-debuginfo.tar.xz
           overwrite: true
+      # The build of a merged sync feeds the nightly release directly;
+      # nightly_publish.yml finishes it once all four platforms are done.
+      - name: Upload the wheel to the nightly release
+        if: needs.nightly_gate.outputs.nightly == 'true' && vars.NIGHTLY_PUBLISH_ENABLED == 'true'
+        run: .github/nightly/upload_wheel.sh dist/chdb_core-*.whl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      # A release goes to PyPI, a candidate does not, and a release opts out by
+      # saying [no-pypi] in its notes. The script owns that policy and logs
+      # which way it went; see it for why the quota makes the opt-out worth
+      # having, and why the notes are where it lives. The GitHub release above
+      # is not gated by any of it.
       - name: Upload pypi
-        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'rc')
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
+          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || exit 0
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9
           python -m twine upload dist/chdb_core-*.whl
         env:
+          # Reads the release notes the decision is written in.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
       # NOTE: chdb-core-lite PyPI publishing temporarily disabled; uncomment to re-enable.

@@ -32,15 +32,17 @@
 
 ## Packages & Distributions
 
-**chdb-core** (this repo) is the engine; [**chDB**](https://github.com/chdb-io/chdb) is a higher-level pandas-compatible DataStore API built on top of it (see the diagram below). The engine itself ships as five distribution artifacts — three Python wheels (same `import chdb`, differing only by build flags) and two JavaScript/WASM packages:
+**chdb-core** (this repo) is the engine; [**chDB**](https://github.com/chdb-io/chdb) is a higher-level pandas-compatible DataStore API built on top of it (see the diagram below). The engine has five build variants — three Python wheels (same `import chdb`, differing only by build flags) and two JavaScript/WASM packages. Availability depends on the release:
 
 | Artifact | How to get it | Target / runtime | Best for |
 |---|---|---|---|
-| **chdb-core** | PyPI — `pip install chdb-core` | Python 3.9+ (Linux/macOS) | Default full build — everything included |
-| **chdb-core-lite** | PyPI — `pip install chdb-core-lite` | Python 3.9+ (Linux/macOS) | Slimmer build that trims less-common features (e.g. external connectors like MySQL/Kafka) |
-| **chdb-core (free-threaded)** | GitHub release assets | Free-threaded Python 3.14t (no GIL) | Running chDB without the GIL |
+| **chdb-core** | PyPI — `pip install chdb-core` | Python 3.9+ (Linux/macOS); CPython 3.9–3.14 (Windows x86_64) | Default full build — everything included (on Windows, see [its limitations](#windows)) |
+| **chdb-core-lite** | PyPI when published — `pip install chdb-core-lite` | Python 3.9+ (Linux/macOS) | Slimmer build that trims less-common features (e.g. external connectors like MySQL/Kafka, and the ICU and NLP functions such as `lowerUTF8` and `stem`) |
+| **chdb-core (free-threaded)** | CI artifact (release upload currently disabled) | Free-threaded Python 3.14t on Linux x86_64 (no GIL) | Running chDB without the GIL |
 | **chdb-wasm** | npm — `npm install chdb-wasm` | Browsers & Node (WebAssembly) | Running the full engine in the browser or Node |
 | **chdb-cloudflare** | npm — `npm install chdb-cloudflare` | Cloudflare Workers | A slimmer build for Cloudflare Workers |
+
+The chdb-core-lite PyPI upload is currently disabled in the release workflow; check the release assets before relying on this variant.
 
 <div align="center">
 <pre>
@@ -89,11 +91,84 @@
 
 ## Installation
 
-Currently, chdb-core supports Python 3.9+ on macOS and Linux (x86_64 and ARM64).
+chdb-core supports Python 3.9+ on macOS and Linux (x86_64 and ARM64), and CPython 3.9 to 3.14 on
+Windows x86_64.
 
 ```bash
 pip install chdb-core
 ```
+
+### Windows
+
+The Windows wheel (`win_amd64`) is one abi3 wheel for CPython 3.9 to 3.14, published to PyPI
+starting with the first chdb-core release that includes Windows support. It needs:
+
+- Windows 10 version 1607 / Windows Server 2016 or later.
+- An x86_64 CPU with AVX2 (x86-64-v3, the same baseline as the Linux x86_64 wheels). Without
+  AVX2 the process dies with an illegal instruction and no error message.
+- A 64-bit CPython that is not a free-threaded build (3.13t/3.14t). Windows on ARM64 is not
+  supported; there, and on 32-bit or free-threaded Pythons, pip installs the 0.0.1 placeholder
+  and `import chdb` fails.
+
+No Visual C++ runtime is needed: the module uses the Universal C Runtime built into Windows 10
+and later.
+
+`pip install chdb` (the DataStore package) is pure Python and requires chdb-core 26.11.1 or
+later, so it works on Windows once a Windows chdb-core wheel of that version or later is on PyPI.
+
+Not available on Windows: HDFS, Kafka, Pulsar, PostgreSQL and other network services (S3, GCS, Azure
+Blob Storage, MySQL and MongoDB are available); Delta Lake; WebAssembly UDFs; ICU collations
+(`COLLATE`); executable UDFs, including the legacy `@chdb_udf` (use `@chdb.udf.func`);
+and `libchdb.dll` with the language bindings built on it. Inside SQL string literals, write
+paths with forward slashes, `file('C:/data/x.parquet')`. See the
+[installation guide](docs/installation.rst#windows) for the full list and the
+[troubleshooting guide](docs/troubleshooting.rst#windows-issues) for common problems.
+
+### Verifying a release download
+
+Language bindings and packagers fetch the C library straight from a release, as
+`<platform>-libchdb.tar.gz` (shared) or `<platform>-libchdb-static.tar.gz` (static). Every
+release also carries a `SHA256SUMS` covering all of its assets, so a download can be checked
+rather than assumed:
+
+```bash
+TAG=v26.11.1
+BASE=https://github.com/chdb-io/chdb-core/releases/download/${TAG}
+
+curl -sSLO ${BASE}/linux-x86_64-libchdb.tar.gz
+curl -sSLO ${BASE}/SHA256SUMS
+
+# --ignore-missing so it checks the files you actually downloaded, not all of the release
+sha256sum -c --ignore-missing SHA256SUMS   # shasum -a 256 -c --ignore-missing on macOS
+```
+
+### Split static library (Linux)
+
+On Linux, `libchdb.a` holds a single prelinked object of over a gigabyte. That object keeps
+the bundled C++ runtime, zstd, OpenSSL and the rest out of the consumer's reach, but no
+Go module can hold it (Go caps a module at 500 MiB). So Linux releases also carry
+`<platform>-libchdb-static-split.tar.gz`, built by `chdb/build/split_static_lib.py`. It has
+the same C API and the same isolation, split into relocatable objects of at most ~200 MiB:
+
+| file | what it is |
+|---|---|
+| `libchdb.a` | an ordinary archive of the shards `libchdb_part_000.o`, `libchdb_part_001.o`, ... |
+| `libchdb-split.json` | version, source commit, link order, size and SHA-256 of every shard, system libraries |
+| `chdb.h`, `chdb.hpp`, `LICENSE.txt` | the same headers as the other tarballs, and the license |
+
+- Link the archive as usual with `-lchdb -lpthread -ldl -lm -lrt`. Every shard references the
+  next, so linking one shard pulls in all of them; `--whole-archive` is not needed.
+- Or link the shards as plain objects, for example as Go `.syso` files. Pass every shard,
+  in `link_order`. The shards do not depend on their order, but that order puts static
+  constructors in the same order as `libchdb.a`.
+- Use the shards as shipped. Symbols outside the C API are either local or hidden globals with
+  a `.chdb` suffix, which the shards use to reach each other. Do not strip, rename or localize
+  them, and do not link with `--allow-multiple-definition`. Nothing in the shards collides
+  with the system C++ runtime or with the host's own zlib, zstd or OpenSSL.
+
+`chdb/build/check_static_lib_hermetic.sh` runs the same gates on this archive as on
+`libchdb.a`. macOS needs no split archive: its `libchdb.a` is already made of ordinary
+members.
 
 ---
 
@@ -375,7 +450,124 @@ Key features:
 - **NULL handling**: `on_null=NullHandling.SKIP` (default) skips the function call and returns NULL; `NullHandling.PASS` passes `None` to the function.
 - **Exception handling**: `on_error=ExceptionHandling.PROPAGATE` (default) raises the error to the caller; `ExceptionHandling.IGNORE` returns NULL for that row and continues.
 
-See also: [test_func_udf.py](tests/test_func_udf.py), [test_func_udf_types.py](tests/test_func_udf_types.py).
+**Arrow (vectorized) UDFs**: with `type="arrow"`, the function is called once per block of rows
+instead of once per row. Every argument arrives as a `pyarrow.ChunkedArray`, and the function
+returns one value per input row: a pyarrow array, a one-column pyarrow table, or anything
+`pyarrow.array()` accepts (a list, a NumPy array, a pandas Series).
+
+```python
+import numpy as np
+import pyarrow.compute as pc
+from chdb.sqltypes import FLOAT64, INT64
+
+@chdb.func([INT64, INT64], INT64, type="arrow")
+def add_arrow(a, b):
+    return pc.add(a, b)
+
+@chdb.func([FLOAT64], FLOAT64, type="arrow")
+def log1p_arrow(x):
+    return np.log1p(x.to_numpy())
+
+print(sess.query("SELECT add_arrow(toInt64(number), 1), log1p_arrow(toFloat64(number)) FROM numbers(5)"))
+```
+
+- Types, annotations, `on_null` and `on_error` work as for a per-row UDF, at block granularity:
+  `on_null="skip"` leaves the rows with a NULL argument out of the arrays (they come back as
+  NULL); `on_null="pass"` hands them over as nulls; `on_error="ignore"` returns NULL for the
+  whole block.
+- The result is cast to `return_type`; a value that does not fit (an integer out of range, a
+  fraction for an integer type) is an error. As for a per-row UDF, a float NaN becomes NULL. A
+  naive `datetime` is read in the time zone of the return type, as ClickHouse parses
+  `'2024-01-02 03:04:05'` into it.
+- Strings arrive as `pyarrow.string()`, which must be valid UTF-8; declare a String argument as
+  `bytes` to receive arbitrary bytes as `pyarrow.binary()`.
+- Vectorized compute (`pyarrow.compute`, NumPy) is where the speedup comes from, typically
+  5-45x over the per-row UDF; see [bench_udf_arrow.py](tests/benchmarks/bench_udf_arrow.py).
+  A per-value Python loop inside an Arrow UDF gains little, and should iterate over
+  `x.to_numpy().tolist()` rather than the much slower `x.to_pylist()`.
+
+See also: [test_func_udf.py](tests/test_func_udf.py), [test_func_udf_types.py](tests/test_func_udf_types.py), [test_func_udf_arrow.py](tests/test_func_udf_arrow.py).
+
+</details>
+
+<details>
+<summary><b>User Defined Aggregate Functions (UDAF)</b></summary>
+
+An aggregate function is a Python accumulator class. chDB creates one accumulator per
+aggregation state, feeds it rows, merges partial states across threads, and asks it for the
+final value.
+
+```python
+import chdb
+from chdb import agg
+from chdb.session import Session
+from chdb.sqltypes import FLOAT64
+
+sess = Session()
+
+@agg([FLOAT64, FLOAT64], FLOAT64, name="wavg")
+class WeightedAvg:
+    def __init__(self):
+        self.num = 0.0
+        self.den = 0.0
+
+    def update(self, value, weight):   # one row
+        self.num += value * weight
+        self.den += weight
+
+    def merge(self, other):            # fold a partial state in
+        self.num += other.num
+        self.den += other.den
+
+    def evaluate(self):                # final value; None becomes NULL
+        return self.num / self.den if self.den else None
+
+print(sess.query("SELECT wavg(v, w) FROM values('v Float64, w Float64', (1.0, 1.0), (4.0, 3.0))"))
+
+# Types can be inferred from annotations, exactly like @chdb.func:
+@agg()
+class py_sum:
+    def __init__(self):
+        self.total = 0
+
+    def update(self, value: int) -> None:
+        self.total += value
+
+    def merge(self, other):
+        self.total += other.total
+
+    def evaluate(self) -> int:
+        return self.total
+
+print(sess.query("SELECT k, py_sum(v) FROM values('k Int64, v Int64', (1, 10), (1, 20), (2, 5)) GROUP BY k ORDER BY k"))
+
+# Or register without the decorator, and remove it again:
+chdb.create_aggregate_function("py_sum2", py_sum)
+chdb.drop_aggregate_function("py_sum2")
+```
+
+Key features:
+- **Combinators work**: `py_sumIf(x, cond)`, `py_sumArray(arr)`, `py_sum(DISTINCT x)`,
+  `py_sumState(x)` / `py_sumMerge(s)` and `arrayReduce('py_sum', arr)` all resolve.
+- **Same type system as UDFs**: `arg_types` / `return_type` accept `ChdbType`, a type string
+  or a Python type, and are inferred from `update()` / `evaluate()` annotations when omitted.
+- **NULL handling**: `on_null="skip"` (default) drops rows where any argument is NULL;
+  `on_null="pass"` delivers `None` to `update()`.
+- **Exception handling**: `on_error="propagate"` (default) raises; `on_error="ignore"` swallows
+  the exception and carries on with the next row. It cannot undo a partial update, though —
+  whatever `update()` changed before raising stays in the accumulator. Exceptions from
+  `merge()` and `evaluate()`, and failures to construct or pickle an accumulator, always
+  propagate.
+- **Optional batch fast path**: define `update_batch(self, *columns)`, receiving one Python
+  list per argument, and ungrouped aggregation calls it once per block instead of once per row.
+  It is only picked up on an accumulator class; a plain callable factory
+  (`lambda: WeightedAvg(bias)`, which is how an accumulator takes parameters) must declare
+  `arg_types` and `return_type` explicitly and always uses the per-row path.
+- **Persistence**: `-State` / `-Merge`, `AggregateFunction(py_sum, Int64)` columns and
+  spill-to-disk aggregation pickle the accumulator, so the class must be importable by name
+  (define it at module level).
+
+See also: [test_func_udaf.py](tests/test_func_udaf.py).
 
 </details>
 
@@ -391,6 +583,77 @@ conn.query("SELECT sum(number) FROM numbers_mt(1e10) GROUP BY number % 10 SETTIN
 ```
 
 Progress options: `progress=auto` | `progress=tty` | `progress=err` | `progress=off`
+
+</details>
+
+<details>
+<summary><b>KeeperMap with the Embedded Keeper</b></summary>
+
+`embedded_keeper=1` runs a single-node ClickHouse Keeper inside the engine, stored under the database path, so
+[KeeperMap](https://clickhouse.com/docs/en/engines/table-engines/special/keeper-map) tables work without a ZooKeeper
+or Keeper server. It is off by default and needs a persistent path.
+
+```python
+import chdb
+
+conn = chdb.connect("mydata.db?embedded_keeper=1")
+conn.query("CREATE TABLE IF NOT EXISTS leases (k String, owner String) ENGINE = KeeperMap('/leases') PRIMARY KEY k")
+conn.query("INSERT INTO leases SETTINGS keeper_map_strict_mode = 1 VALUES ('job-1', 'worker-a')")
+```
+
+See [docs/EMBEDDED_KEEPER.md](docs/EMBEDDED_KEEPER.md) for the data layout, durability, readiness and shutdown.
+
+</details>
+
+<details>
+<summary><b>System Logs (query_log and others)</b></summary>
+
+System logs are off by default. A config file passed in the connection string enables them; one chDB finds by itself
+(`./config.xml`, `~/.clickhouse-local/config.xml`) does not.
+
+```python
+import chdb
+
+# logs.xml: <clickhouse><query_log><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log></clickhouse>
+conn = chdb.connect("mydata.db?config-file=logs.xml")
+conn.query("SELECT 1 SETTINGS log_comment = 'job-42'")
+conn.query("SYSTEM FLUSH LOGS")
+print(conn.query("SELECT query_duration_ms, read_rows, memory_usage FROM system.query_log "
+                 "WHERE type = 'QueryFinish' AND log_comment = 'job-42'"))
+```
+
+- On a persistent path the `system` database is then kept in the directory, as in the server, so the flushed rows
+  survive closing the connection and restarting the process. Opened later without the config file, the path still
+  has the tables to query, and nothing new is logged. With `:memory:` the logs last as long as the engine.
+- Rows are written in the background every `flush_interval_milliseconds` (7.5 s by default), by `SYSTEM FLUSH LOGS`
+  and when the engine closes. Rows not flushed yet are lost if the process crashes, so this is not an audit log.
+- `query_log` keeps every row unless the log's section sets `<ttl>`, e.g. `<ttl>event_date + INTERVAL 30 DAY</ttl>`.
+  When the table definition changes, through the config file or a chDB upgrade, the old table is kept as
+  `query_log_0` (`_1`, ...) and a new one is created.
+- A path that an older chDB used with system logs has their data without the table definitions. The leftovers of
+  the logs in the config file are removed. If `data/system` holds anything else, such as the data of a log that had
+  another table name, chDB leaves it alone and keeps the `system` database in memory, with a warning in the log.
+  Move it away to have the logs kept.
+
+</details>
+
+<details>
+<summary><b>Running SQL as Another User</b></summary>
+
+Connections run as the `default` user, or log in as a user from the users file with the `user` and `password` options
+(an unknown user or a wrong password fails the connection). With `allow_impersonate_user` enabled in the config file,
+`EXECUTE AS` runs a statement under the grants, row policies and settings constraints of another user. It is off by
+default.
+
+```python
+import chdb
+
+conn = chdb.connect("mydata.db?config-file=/etc/myapp/config.xml")
+conn.query("EXECUTE AS analyst SELECT count() FROM events")
+```
+
+See [docs/EXECUTE_AS.md](docs/EXECUTE_AS.md) for the config, the grants it needs, how to check that it is on and its
+limits.
 
 </details>
 

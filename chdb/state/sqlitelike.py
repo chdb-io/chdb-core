@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from typing import Optional, Any
+import collections.abc
 import sys
 from decimal import Decimal
 from urllib.parse import parse_qsl
 from chdb import _chdb
+from chdb._exceptions import ChdbError
+from chdb.polars_io import to_polars, _require_polars
 from chdb.progress_display import (
     get_notebook_display as _get_notebook_display,
     is_notebook as _is_notebook,
@@ -29,10 +32,12 @@ def _require_pyarrow(feature):
 
 
 _arrow_format = set({"arrowtable"})
+_polars_format = set({"polars"})
 _df_format = set({"dataframe", "datastore"})
 _process_result_format_funs = {
     "arrowtable": lambda x: to_arrowTable(x),
     "datastore": lambda x: to_datastore(x),
+    "polars": lambda x: to_polars(x),
 }
 
 
@@ -140,7 +145,7 @@ class StreamingResult:
             or None if no more data is available
 
         Raises:
-            RuntimeError: If the streaming query encounters an error
+            ChdbError: If the streaming query encounters an error
 
         .. note::
             Once the stream is exhausted (returns None), subsequent calls will
@@ -178,7 +183,7 @@ class StreamingResult:
         except Exception as e:
             self._exhausted = True
             self._cleanup_progress_callback_once()
-            raise RuntimeError(f"Streaming query failed: {str(e)}") from e
+            raise ChdbError(f"Streaming query failed: {str(e)}") from e.with_traceback(None)
 
     def __iter__(self):
         return self
@@ -227,7 +232,7 @@ class StreamingResult:
         data can be fetched from this result.
 
         Raises:
-            RuntimeError: If cancellation fails on the server side
+            ChdbError: If cancellation fails on the server side
 
         .. note::
             This method is idempotent - calling it multiple times is safe
@@ -251,7 +256,7 @@ class StreamingResult:
             try:
                 self._conn.streaming_cancel_query(self._result)
             except Exception as e:
-                raise RuntimeError(f"Failed to cancel streaming query: {str(e)}") from e
+                raise ChdbError(f"Failed to cancel streaming query: {str(e)}") from e.with_traceback(None)
             finally:
                 self._cleanup_progress_callback_once()
         else:
@@ -312,6 +317,21 @@ class StreamingResult:
             )
         self._arrow_c_stream_exported = True
         return self.record_batch().__arrow_c_stream__(requested_schema)
+
+
+class ArrowStreamingResult(StreamingResult):
+    """StreamingResult of an "Arrow" format query, the format that exports __arrow_c_stream__."""
+
+
+# polars before 1.22 reads any iterable that is not Sized as a sequence of rows
+# and only then looks for __arrow_c_stream__, so pl.DataFrame(stream) turned an
+# Arrow stream into a single row. Registering ArrowStreamingResult as a virtual
+# Sized sends those releases to __arrow_c_stream__. It still has no __len__,
+# since a stream's length is unknown until it is drained: len() fails as before,
+# and code that tests hasattr(x, "__len__"), such as multiprocessing's Pool.map,
+# still lists the chunks first. Streams of the other formats are not Sized, so
+# pd.concat(stream) and the like keep listing their chunks.
+collections.abc.Sized.register(ArrowStreamingResult)
 
 
 class InsertResult:
@@ -701,6 +721,7 @@ class Connection:
                 - "Arrow" - Apache Arrow format (bytes)
                 - "Dataframe" - Pandas DataFrame (requires pandas)
                 - "Arrowtable" - PyArrow Table (requires pyarrow)
+                - "Polars" - Polars DataFrame (requires polars)
 
         Returns:
             Query results in the specified format. Type depends on format:
@@ -709,9 +730,10 @@ class Connection:
             - Arrow format returns bytes
             - dataframe format returns pandas.DataFrame
             - arrowtable format returns pyarrow.Table
+            - polars format returns polars.DataFrame
 
         Raises:
-            RuntimeError: If query execution fails
+            ChdbError: If query execution fails
             ImportError: If required packages for format are not installed
 
         .. warning::
@@ -745,6 +767,9 @@ class Connection:
         if lower_output_format in _arrow_format:
             _require_pyarrow(f'output format "{format}"')
             format = "Arrow"
+        elif lower_output_format in _polars_format:
+            _require_polars(f'output format "{format}"')
+            format = "Arrow"
 
         progress_callback = self._setup_auto_progress_callback()
 
@@ -753,6 +778,9 @@ class Connection:
                 result = self._conn.query_df(query, params=params or {})
             else:
                 result = self._conn.query(query, format, params=params or {})
+        except RuntimeError as e:
+            raise ChdbError(str(e)) from e.with_traceback(None)
+        else:
             return result_func(result)
         finally:
             self._cleanup_auto_progress_callback(progress_callback)
@@ -804,6 +832,7 @@ class Connection:
                 - "Arrow" - Apache Arrow format (enables record_batch() method)
                 - "dataframe" - Pandas DataFrame chunks
                 - "arrowtable" - PyArrow Table chunks
+                - "polars" - Polars DataFrame chunks
 
         Returns:
             StreamingResult: A streaming iterator for query results that supports:
@@ -814,7 +843,7 @@ class Connection:
             - PyArrow RecordBatch streaming (Arrow format only)
 
         Raises:
-            RuntimeError: If query execution fails
+            ChdbError: If query execution fails
             ImportError: If required packages for format are not installed
 
         .. note::
@@ -854,18 +883,25 @@ class Connection:
             # surface on the first fetch(), wrapped into a RuntimeError.
             _require_pyarrow(f'output format "{format}"')
             format = "Arrow"
+        elif lower_output_format in _polars_format:
+            _require_polars(f'output format "{format}"')
+            format = "Arrow"
         if lower_output_format == "datastore":
             format = "DataFrame"
 
         progress_callback = self._setup_auto_progress_callback()
         try:
             c_stream_result = self._conn.send_query(query, format, params=params or {})
+        except RuntimeError as e:
+            self._cleanup_auto_progress_callback(progress_callback)
+            raise ChdbError(str(e)) from e.with_traceback(None)
         except Exception:
             self._cleanup_auto_progress_callback(progress_callback)
             raise
 
         is_dataframe = lower_output_format in _df_format
-        stream_result = StreamingResult(
+        stream_class = ArrowStreamingResult if supports_record_batch else StreamingResult
+        stream_result = stream_class(
             c_stream_result,
             self._conn,
             result_func,
@@ -1044,7 +1080,7 @@ class Cursor:
             query (str): SQL query string to execute
 
         Raises:
-            Exception: If query execution fails or result parsing fails
+            ChdbError: If query execution fails
 
         .. note::
             This method follows DB-API 2.0 specifications for cursor.execute().
@@ -1085,7 +1121,7 @@ class Cursor:
         self._cursor.execute(query)
         result_mv = self._cursor.get_memview()
         if self._cursor.has_error():
-            raise Exception(self._cursor.error_message())
+            raise ChdbError(self._cursor.error_message())
         if self._cursor.data_size() == 0:
             self._current_table = None
             self._current_row = 0

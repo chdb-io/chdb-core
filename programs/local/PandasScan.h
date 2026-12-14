@@ -36,6 +36,7 @@ public:
         const size_t count,
         const DB::FormatSettings & format_settings,
         const void * buf,
+        ssize_t stride,
         DB::MutableColumnPtr & column);
 
     /// Direct PREWHERE predicate evaluation on an Arrow-backed string column,
@@ -67,15 +68,17 @@ private:
         PyObject ** objects,
         DB::MutableColumnPtr & column,
         DB::WhichDataType which,
-        size_t stride);
+        ssize_t stride);
 
     template <typename T>
     static void innerScanFloat(
         const size_t cursor,
         const size_t count,
         const T * ptr,
+        const bool * mask_ptr,
         DB::MutableColumnPtr & column,
-        size_t stride);
+        ssize_t stride,
+        ssize_t mask_stride);
 
     template <typename T>
     static void innerScanNumeric(
@@ -84,22 +87,22 @@ private:
         const T * data_ptr,
         const bool * mask_ptr,
         DB::MutableColumnPtr & column,
-        size_t stride,
-        size_t mask_stride);
+        ssize_t stride,
+        ssize_t mask_stride);
 
     static void innerScanDateTime64(
         const size_t cursor,
         const size_t count,
         const Int64 * ptr,
         DB::MutableColumnPtr & column,
-        size_t stride);
+        ssize_t stride);
 
     static void innerScanInterval(
         const size_t cursor,
         const size_t count,
         const Int64 * ptr,
         DB::MutableColumnPtr & column,
-        size_t stride);
+        ssize_t stride);
 
     template <typename T, typename IndexType>
     static void innerScanCategory(
@@ -108,7 +111,7 @@ private:
         const T * codes_ptr,
         const DB::ColumnUniquePtr & category_unique,
         DB::MutableColumnPtr & column,
-        size_t stride);
+        ssize_t stride);
 };
 
 } // namespace CHDB

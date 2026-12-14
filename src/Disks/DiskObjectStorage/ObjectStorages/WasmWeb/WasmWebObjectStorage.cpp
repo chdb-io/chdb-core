@@ -256,7 +256,7 @@ void WasmWebObjectStorage::removeObjectIfExists(const StoredObject &)
     throwReadOnly();
 }
 
-void WasmWebObjectStorage::removeObjectsIfExist(const StoredObjects &)
+void WasmWebObjectStorage::removeObjectsIfExist(const StoredObjects &, StoredObjects *)
 {
     throwReadOnly();
 }

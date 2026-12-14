@@ -4,6 +4,9 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/quoteString.h>
 #include <Common/scope_guard_safe.h>
+#if defined(OS_WINDOWS)
+#include <base/pathToString.h>
+#endif
 
 #include <mutex>
 
@@ -78,10 +81,10 @@ public:
         const String & filename_,
         const size_t & size_,
         const size_t buf_size_,
-        bool use_adaptive_buffer_size_,
+        bool use_adaptive_whole_file_buffer_,
         size_t adaptive_buffer_max_size_)
         : WriteBufferFromFileBase(buf_size_, nullptr, 0)
-        , use_adaptive_buffer_size(use_adaptive_buffer_size_)
+        , use_adaptive_whole_file_buffer(use_adaptive_whole_file_buffer_)
         , adaptive_max_buffer_size(adaptive_buffer_max_size_)
         , archive_writer(archive_writer_)
         , filename(filename_)
@@ -107,7 +110,7 @@ public:
 
     void finalizeImpl() override
     {
-        if (use_adaptive_buffer_size)
+        if (use_adaptive_whole_file_buffer)
         {
             if (offset())
                 writeDataChunk();
@@ -124,7 +127,7 @@ public:
 private:
     void nextImpl() override
     {
-        if (use_adaptive_buffer_size)
+        if (use_adaptive_whole_file_buffer)
         {
             if (!available())
             {
@@ -151,7 +154,13 @@ private:
     {
         expected_size = getSize();
         entry = archive_entry_new();
+#if defined(OS_WINDOWS)
+        /// chdb_spec: the name is UTF-8. On Windows `archive_entry_set_pathname` takes it in the code page of the CRT
+        /// locale, and the pax header would get it converted from that code page, i.e. encoded twice.
+        archive_entry_set_pathname_utf8(entry, filename.c_str());
+#else
         archive_entry_set_pathname(entry, filename.c_str());
+#endif
         archive_entry_set_size(entry, expected_size);
         archive_entry_set_filetype(entry, static_cast<__LA_MODE_T>(0100000));
         archive_entry_set_perm(entry, 0644);
@@ -195,7 +204,7 @@ private:
             entry = nullptr;
         }
         /// Bytes counter is incorrect for adaptive buffer because of adjusted nextimpl_working_buffer_offset.
-        if (throw_if_error and (!use_adaptive_buffer_size and bytes != expected_size))
+        if (throw_if_error and (!use_adaptive_whole_file_buffer and bytes != expected_size))
         {
             throw Exception(
                 ErrorCodes::CANNOT_PACK_ARCHIVE,
@@ -220,7 +229,7 @@ private:
 
     void checkResult(int code) { checkResultCodeImpl(code, filename); }
 
-    const bool use_adaptive_buffer_size;
+    const bool use_adaptive_whole_file_buffer;
     const size_t adaptive_max_buffer_size;
 
     std::weak_ptr<LibArchiveWriter> archive_writer;
@@ -256,7 +265,12 @@ void LibArchiveWriter::createArchive()
         archive_write_open2(archive, stream_info.get(), nullptr, &StreamInfo::memory_write, nullptr, nullptr);
     }
     else
+#if defined(OS_WINDOWS)
+        /// chdb_spec: as in LibArchiveReader, the narrow-char variant would take the UTF-8 path in the ANSI code page.
+        archive_write_open_filename_w(archive, pathFromString(path_to_archive).c_str());
+#else
         archive_write_open_filename(archive, path_to_archive.c_str());
+#endif
 }
 
 LibArchiveWriter::~LibArchiveWriter()
@@ -273,7 +287,7 @@ std::unique_ptr<WriteBufferFromFileBase> LibArchiveWriter::writeFile(const Strin
         filename,
         size,
         buf_size,
-        /*use_adaptive_buffer_size*/ false,
+        /*use_adaptive_whole_file_buffer*/ false,
         adaptive_buffer_max_size);
 }
 
@@ -286,7 +300,7 @@ std::unique_ptr<WriteBufferFromFileBase> LibArchiveWriter::writeFile(const Strin
         filename,
         /*size*/ 0,
         buf_size,
-        /*use_adaptive_buffer_size*/ true,
+        /*use_adaptive_whole_file_buffer*/ true,
         adaptive_buffer_max_size);
 }
 

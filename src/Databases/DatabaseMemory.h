@@ -3,6 +3,7 @@
 #include <Core/UUID.h>
 #include <Databases/DatabasesCommon.h>
 #include <Common/escapeForFileName.h>
+#include <Common/SecretString.h>
 #include <Parsers/ASTCreateQuery.h>
 
 
@@ -39,6 +40,9 @@ public:
 
     ASTPtr getCreateTableQueryImpl(const String & name, ContextPtr context, bool throw_on_error) const override;
 
+    void checkMetadataFilenameAvailability(const String & table_name) const override;
+    bool canReattachTableWithFullDefinition() const override { return false; }
+
     /// DatabaseMemory allows to create tables, which store data on disk.
     /// It's needed to create such tables in default database of clickhouse-local.
     /// TODO May be it's better to use DiskMemory for such tables.
@@ -59,11 +63,13 @@ protected:
 
 private:
     void removeDataPath(ContextPtr local_context);
+    void checkMetadataFilenameAvailabilityUnlocked(const String & table_name) const TSA_REQUIRES(mutex);
 
     const String data_path;
     const UUID db_uuid;
-    using NameToASTCreate = std::unordered_map<String, ASTPtr>;
-    NameToASTCreate create_queries TSA_GUARDED_BY(mutex);
+    /// SecretString instead of an AST, so that credentials in the create query do not rest in core-dumpable memory.
+    using NameToCreateQuery = std::unordered_map<String, SecretString>;
+    NameToCreateQuery create_queries TSA_GUARDED_BY(mutex);
 };
 
 }

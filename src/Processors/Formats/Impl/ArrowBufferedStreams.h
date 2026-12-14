@@ -3,7 +3,7 @@
 
 #include <Common/threadPoolCallbackRunner.h>
 
-#if USE_ARROW || USE_ORC || USE_PARQUET
+#if USE_ARROW_LIBRARY
 
 #include <Common/LoggingFormatStringHelpers.h>
 
@@ -14,7 +14,6 @@
 #include <arrow/memory_pool.h>
 #include <arrow/status.h>
 
-#define ORC_MAGIC_BYTES "ORC"
 #define PARQUET_MAGIC_BYTES "PAR1"
 #define ARROW_MAGIC_BYTES "ARROW1"
 
@@ -27,6 +26,8 @@ class WriteBuffer;
 class SeekableReadBuffer;
 struct FormatSettings;
 
+/// chdb keeps the Apache Arrow library writer that ClickHouse v26.9 removed, and this is the
+/// arrow::io::OutputStream it writes through. Removed upstream together with that writer.
 class ArrowBufferedOutputStream : public arrow::io::OutputStream
 {
 public:
@@ -49,6 +50,7 @@ private:
 
     ARROW_DISALLOW_COPY_AND_ASSIGN(ArrowBufferedOutputStream);
 };
+
 
 class RandomAccessFileFromSeekableReadBuffer : public arrow::io::RandomAccessFile
 {
@@ -153,8 +155,8 @@ class ExceptionStatusDetail : public arrow::StatusDetail
 public:
     explicit ExceptionStatusDetail(std::exception_ptr exception_) : exception(std::move(exception_)) {}
 
-    const char * type_id() const override { return "DB::Exception"; }
-    std::string ToString() const override;
+    [[nodiscard]] const char * type_id() const override { return "DB::Exception"; }
+    [[nodiscard]] std::string ToString() const override;
 
     std::exception_ptr exception;
 };

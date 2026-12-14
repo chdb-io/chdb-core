@@ -38,8 +38,8 @@ struct ColumnWrapper
 {
     void * buf; // we may modify the data when cast it to PyObject **, so we need a non-const pointer
     size_t row_count;
-    size_t stride = 0;
-    size_t mask_stride = 0;
+    ssize_t stride = 0;
+    ssize_t mask_stride = 0;
     py::handle data;
     py::handle tmp; // hold some tmp data like hits['Title'].astype("str")
     DataTypePtr dest_type;
@@ -113,27 +113,6 @@ inline bool isPandasDf(const py::object & obj)
                 if (!e.matches(PyExc_ImportError))
                     throw;
                 /// pandas is not installed: the object cannot be a DataFrame.
-                return false;
-            }
-        });
-}
-
-// Helper function to check if object is a PyArrow Table
-inline bool isPyarrowTable(const py::object & obj)
-{
-    return execWithGIL(
-        [&]()
-        {
-            try
-            {
-                auto table_type = py::module_::import("pyarrow").attr("Table");
-                return py::isinstance(obj, table_type);
-            }
-            catch (const py::error_already_set & e)
-            {
-                if (!e.matches(PyExc_ImportError))
-                    throw;
-                /// pyarrow is not installed: the object cannot be a Table.
                 return false;
             }
         });

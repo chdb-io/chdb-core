@@ -13,7 +13,6 @@
 
 
 #include "Poco/Util/Application.h"
-#include "Poco/Util/SystemConfiguration.h"
 #include "Poco/Util/MapConfiguration.h"
 #include "Poco/Util/PropertyFileConfiguration.h"
 #include "Poco/Util/IniFileConfiguration.h"
@@ -35,9 +34,6 @@
 #include "Poco/String.h"
 #include "Poco/ConsoleChannel.h"
 #include "Poco/AutoPtr.h"
-#if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
-#include "Poco/SignalHandler.h"
-#endif
 
 
 using Poco::Logger;
@@ -91,17 +87,22 @@ void Application::setup()
 {
 	poco_assert (_pInstance == 0);
 
-	_pConfig->add(new SystemConfiguration, PRIO_SYSTEM, false, false);
 	_pConfig->add(new MapConfiguration, PRIO_APPLICATION, true, false);
 
 	addSubsystem(new LoggingSubsystem);
 
 #if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
-	_workingDirAtLaunch = Path::current();
-
-	#if !defined(_DEBUG)
-	Poco::SignalHandler::install();
-	#endif
+	/// The working directory may have been removed (a long-running process, a test runner's
+	/// temporary directory). Nothing needs it to start, so leave _workingDirAtLaunch empty
+	/// rather than failing every Application -- including libchdb's engine -- with a bare
+	/// "System exception".
+	try
+	{
+		_workingDirAtLaunch = Path::current();
+	}
+	catch (const SystemException &)
+	{
+	}
 #else
 	setUnixOptions(false);
 #endif
@@ -415,7 +416,9 @@ void Application::getApplicationPath(Poco::Path& appPath) const
 	{
 		if (!Path::find(Environment::get("PATH"), _command, appPath))
 			appPath = Path(_workingDirAtLaunch, _command);
-		appPath.makeAbsolute();
+		/// Without a working directory there is nothing to resolve a relative path against.
+		if (!_workingDirAtLaunch.empty())
+			appPath.makeAbsolute();
 	}
 #else
 	appPath = _command;

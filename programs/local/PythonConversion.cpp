@@ -10,9 +10,6 @@
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
-#if USE_JEMALLOC
-#    include <Common/memory.h>
-#endif
 
 namespace DB
 {
@@ -205,6 +202,16 @@ bool isDecimal(const py::handle & obj)
 	return GetPythonObjectType(obj) == PythonObjectType::Decimal;
 }
 
+bool isMissingValue(const py::handle & obj)
+{
+	if (isNone(obj))
+		return true;
+	if (isFloat(obj))
+		return std::isnan(PyFloat_AsDouble(obj.ptr()));
+	/// str() spells a decimal NaN as NaN, -NaN, sNaN or NaN<payload>.
+	return isDecimal(obj) && py::str(obj).cast<std::string>().find("NaN") != std::string::npos;
+}
+
 static void writeDecimal(const py::handle & obj, rapidjson::Value & json_value, rapidjson::Document::AllocatorType & allocator)
 {
     String str = py::str(obj);
@@ -241,9 +248,6 @@ bool isMemoryView(const py::handle & obj)
 
 static void writeMemoryView(const py::handle & obj, rapidjson::Value & json_value, rapidjson::Document::AllocatorType & allocator)
 {
-#if USE_JEMALLOC
-    Memory::MemoryCheckScope memory_check_scope; 
-#endif
     try {
         /// Try to get buffer info using pybind11's buffer interface
         py::buffer_info buf_info = py::cast<py::buffer>(obj).request();

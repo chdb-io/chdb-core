@@ -1,9 +1,12 @@
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <ChdbClient.h>
 #include <EmbeddedServer.h>
+#include <LocalFilesystemRestriction.h>
 #include <Client/Connection.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Session.h>
 #include <base/getFQDNOrHostName.h>
 #include <base/scope_guard.h>
@@ -12,13 +15,21 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/quoteString.h>
 #include <Common/SettingsChanges.h>
 #include <Core/Settings.h>
 #include <Core/Block.h>
 #include <Formats/FormatFactory.h>
+#include <IO/EmptyReadBuffer.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
+#include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/TokenIterator.h>
 #include <Interpreters/InterpreterSetQuery.h>
+#include <QueryClassifier.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -38,6 +49,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int TABLE_ALREADY_EXISTS;
 }
 
 namespace Setting
@@ -46,12 +58,26 @@ namespace Setting
     extern const SettingsUInt64 max_insert_block_size_bytes;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
 }
 
 ChdbClient::ChdbClient(EmbeddedServer & server_ref, int argc, char ** argv)
     : ClientBase()
     , server(server_ref)
 {
+    /// Detach the client from the host process's stdin (#239).
+    /// ClientBase defaults `std_in` to fd 0, which is right for clickhouse-local as a
+    /// CLI -- a pipe into the process *is* the query input -- but wrong for a library,
+    /// where fd 0 belongs to the embedding application. Left bound, whatever the host
+    /// has on fd 0 becomes external data for an INSERT, so the same SQL succeeds or
+    /// fails depending on how the host was started, and can store rows the application
+    /// never wrote. An empty buffer makes isStdinNotEmptyAndValid() false by
+    /// construction, so INSERT data comes only from the query text; it also covers the
+    /// `input()` table function, which reads this buffer via the pointer connect()
+    /// hands to LocalConnection.
+    std_in = std::make_unique<EmptyReadBuffer>();
+
     query_kind = ClientInfo::QueryKind::INITIAL_QUERY;
     configuration = ConfigHelper::createEmpty();
     layered_configuration = new Poco::Util::LayeredConfiguration();
@@ -69,7 +95,7 @@ ChdbClient::ChdbClient(EmbeddedServer & server_ref, int argc, char ** argv)
     python_table_cache = std::make_shared<CHDB::PythonTableCache>();
     session->setPythonTableCache(python_table_cache);
 #endif
-    session->authenticate("default", "", Poco::Net::SocketAddress{});
+    authenticate(argc, argv);
     global_context = session->makeSessionContext();
     global_context->setCurrentDatabase("default");
     global_context->setApplicationType(Context::ApplicationType::LOCAL);
@@ -86,6 +112,62 @@ ChdbClient::ChdbClient(EmbeddedServer & server_ref, int argc, char ** argv)
     initTTYBuffer(toProgressOption(getClientConfiguration().getString("progress", "default")),
         toProgressOption(getClientConfiguration().getString("progress-table", "default")));
     initKeystrokeInterceptor();
+}
+
+/// A connection without the `user` and `password` options runs as `default`. With either one it logs in as `user`
+/// (`default` when only `password` is given) and fails if the user does not exist or the password is wrong, instead
+/// of falling back to `default`.
+///
+/// A connection that restricts local filesystem access runs as the restricted user for its whole lifetime: grants are
+/// not settings, so no SET, RESET or SETTINGS clause can lift them, and every query context of the session inherits
+/// them. A restriction that cannot be honored fails the connection instead of leaving it unrestricted.
+void ChdbClient::authenticate(int argc, char ** argv)
+{
+    restrict_local_filesystem_access = CHDB::parseRestrictLocalFilesystemAccess(argc, argv);
+
+    std::optional<String> user;
+    std::optional<String> password;
+    for (const auto & [key, value] : EmbeddedServer::parseOptions(argc, argv))
+    {
+        if (key == "user")
+            user = value;
+        else if (key == "password")
+            password = value;
+    }
+    has_credentials = user || password;
+
+    if (!restrict_local_filesystem_access)
+    {
+        /// Logging in as the restricted user would apply the restriction while the connection reports none.
+        if (user == CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "User {} is reserved for connections with {}=1",
+                CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER, CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION);
+        session->authenticate(user.value_or("default"), password.value_or(""), Poco::Net::SocketAddress{});
+        return;
+    }
+
+    /// The restricted user is made from `default`; another user's grants would not be restricted.
+    if (has_credentials)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot combine {} with the user and password options: a restricted connection always runs as user {}",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION, CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER);
+
+    const auto restricted_user_id = CHDB::getRestrictedLocalFilesystemUserID();
+    if (!restricted_user_id)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot honor {}: the engine has no user without local filesystem access, see the log for the reason",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION);
+
+    session->authenticate(String(CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER), "", Poco::Net::SocketAddress{});
+    if (session->getUserID() != restricted_user_id)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot honor {}: user {} is not the one the engine created",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION, CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER);
 }
 
 std::unique_ptr<ChdbClient> ChdbClient::create(EmbeddedServer & server_ref, int argc, char ** argv)
@@ -110,47 +192,13 @@ void ChdbClient::applyCmdSettings(int argc, char ** argv)
     if (argc <= 1 || !argv)
         return;
 
-    SettingsChanges changes;
-    for (int i = 1; i < argc; ++i)
-    {
-        if (!argv[i])
-            continue;
-        std::string_view arg = argv[i];
-        if (!arg.starts_with("--") || arg.size() <= 2)
-            continue;
-        arg.remove_prefix(2);
-
-        String key;
-        String value;
-        if (auto pos = arg.find('='); pos != std::string_view::npos)
-        {
-            key = String(arg.substr(0, pos));
-            value = String(arg.substr(pos + 1));
-        }
-        else
-        {
-            key = String(arg);
-            /// Space-separated value; do not advance i — the value token is
-            /// harmless to re-scan since it does not start with "--".
-            /// A dash-leading token counts as the value only when it is a
-            /// negative number (e.g. --max_partitions_to_read -1); any other
-            /// dash-leading token is the next option, making this key a bare
-            /// boolean flag.
-            if (i + 1 < argc && argv[i + 1]
-                && (argv[i + 1][0] != '-'
-                    || (argv[i + 1][1] >= '0' && argv[i + 1][1] <= '9')
-                    || argv[i + 1][1] == '.'))
-                value = argv[i + 1];
-            else
-                value = "1";
-        }
-
-        if (!key.empty() && Settings::hasBuiltin(key))
-            changes.emplace_back(key, value);
-    }
-
-    if (!changes.empty())
-        global_context->applySettingsChanges(changes);
+    auto changes = EmbeddedServer::parseQuerySettingChanges(argc, argv);
+    if (changes.empty())
+        return;
+    /// A user logged in with credentials keeps its settings constraints, as for SET.
+    if (has_credentials)
+        global_context->checkSettingsConstraints(changes, SettingSource::QUERY);
+    global_context->applySettingsChanges(changes);
 }
 
 ChdbClient::~ChdbClient()
@@ -277,20 +325,169 @@ size_t ChdbClient::getStorageBytesRead() const
     return 0;
 }
 
-void ChdbClient::setQueryParameters(const NameToNameMap & params)
+namespace
 {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    query_parameters = params;
-    if (client_context)
-        client_context->setQueryParameters(query_parameters);
+/// "param_<name>" -> "<name>", as in `SET param_<name> = ...`; empty for a setting.
+std::string_view connectionParameterName(std::string_view key)
+{
+    constexpr std::string_view prefix = "param_";
+    return key.starts_with(prefix) ? key.substr(prefix.size()) : std::string_view{};
+}
 }
 
-void ChdbClient::clearQueryParameters()
+void ChdbClient::addTemporaryTable(const String & name, const std::function<StoragePtr(const StorageID &)> & creator)
 {
     std::lock_guard<std::mutex> lock(client_mutex);
-    query_parameters.clear();
-    if (client_context)
+    if (global_context->findExternalTable(name))
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Temporary table {} already exists", backQuoteIfNeed(name));
+    global_context->addExternalTable(name, std::make_shared<TemporaryTableHolder>(global_context, creator));
+}
+
+std::shared_ptr<TemporaryTableHolder> ChdbClient::takeTemporaryTable(const String & name, const std::function<bool(const IStorage &)> & accept)
+{
+    std::lock_guard<std::mutex> lock(client_mutex);
+    auto holder = global_context->findExternalTable(name);
+    if (!holder || !accept(*holder->getTable()))
+        return nullptr;
+    auto removed = global_context->removeExternalTable(name);
+    /// The last query's context holds a copy of the session's temporary tables. Queries release
+    /// theirs as they finish, but a streaming query keeps its context until the next query, so
+    /// release it here unless a stream still runs.
+    if (connection && !streaming_query_context && !streaming_insert_context)
+        static_cast<LocalConnection *>(connection.get())->resetQueryContext();
+    return removed;
+}
+
+void ChdbClient::setConnectionSetting(const String & key, const String * value)
+{
+    auto name = connectionParameterName(key);
+    std::lock_guard<std::mutex> lock(client_mutex);
+
+    if (key == CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} is fixed when the connection is created", key);
+
+    /// The insert restores its settings snapshot when it ends, undoing this.
+    if (streaming_insert_context)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot change a setting while a streaming insert is active on this connection");
+
+    if (!name.empty())
+    {
+        if (value)
+            query_parameters.insert_or_assign(String(name), *value);
+        else
+            query_parameters.erase(String(name));
         client_context->setQueryParameters(query_parameters);
+        return;
+    }
+
+    if (value)
+    {
+        SettingChange change(key, Field(*value));
+        client_context->checkSettingsConstraints(change, SettingSource::QUERY);
+        client_context->applySettingChange(change);
+    }
+    else
+    {
+        if (!client_context->getSettingsRef().has(key))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown setting '{}'", key);
+        client_context->checkSettingsConstraintsForSettingsReset({key}, SettingSource::QUERY);
+        client_context->resetSettingsToDefaultValue({key});
+    }
+
+    /// Queries copy client_context; refresh the connection's cached format settings.
+    if (connection)
+        connection->setFormatSettings(getFormatSettings(client_context));
+}
+
+bool ChdbClient::getConnectionSetting(const String & key, String & value) const
+{
+    std::lock_guard<std::mutex> lock(client_mutex);
+
+    /// Lets a host confirm the restriction is in force: versions without the option know no such key.
+    if (key == CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION)
+    {
+        value = restrict_local_filesystem_access ? "1" : "0";
+        return true;
+    }
+
+    if (auto name = connectionParameterName(key); !name.empty())
+    {
+        auto it = query_parameters.find(String(name));
+        if (it == query_parameters.end())
+            return false;
+        value = it->second;
+        return true;
+    }
+
+    Field field;
+    if (!client_context->getSettingsRef().tryGet(key, field))
+        return false;
+    if (Settings::hasBuiltin(key))
+        value = Settings::valueToStringUtil(key, field);
+    else if (field.getType() == Field::Types::String)
+        value = field.safeGet<String>();
+    else
+        value = field.dump();
+    return true;
+}
+
+void ChdbClient::takeResultSchema(CHDB::QueryResult & res)
+{
+    if (!result_header)
+        return;
+    res.column_names.reserve(result_header->columns());
+    res.column_types.reserve(result_header->columns());
+    for (const auto & column : *result_header)
+    {
+        res.column_names.push_back(column.name);
+        res.column_types.push_back(column.type->getName());
+    }
+    result_header.reset();
+}
+
+namespace
+{
+/// Per-call parameters for the queries this thread runs; see setCallQueryParameters().
+thread_local ChdbClient::CallQueryParameters call_query_parameters{nullptr, nullptr};
+}
+
+ChdbClient::CallQueryParameters ChdbClient::setCallQueryParameters(CallQueryParameters call)
+{
+    return std::exchange(call_query_parameters, call);
+}
+
+ChdbClient::ReplacedQueryParameters ChdbClient::applyCallQueryParameters()
+{
+    ReplacedQueryParameters replaced;
+    const auto [client, params] = call_query_parameters;
+    if (client != this || !params)
+        return replaced;
+    query_parameters_set_by_query.clear();
+    for (const auto & [name, value] : *params)
+    {
+        auto it = query_parameters.find(name);
+        replaced.push_back({name, it == query_parameters.end() ? std::nullopt : std::optional<String>(it->second)});
+        query_parameters.insert_or_assign(name, value);
+    }
+    client_context->setQueryParameters(query_parameters);
+    return replaced;
+}
+
+void ChdbClient::restoreCallQueryParameters(const ReplacedQueryParameters & replaced)
+{
+    if (replaced.empty())
+        return;
+    for (const auto & r : replaced)
+    {
+        /// Keep what the query itself SET.
+        if (query_parameters_set_by_query.contains(r.name))
+            continue;
+        if (r.previous)
+            query_parameters.insert_or_assign(r.name, *r.previous);
+        else
+            query_parameters.erase(r.name);
+    }
+    client_context->setQueryParameters(query_parameters);
 }
 
 #if USE_PYTHON
@@ -358,6 +555,8 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
     const UInt64 py_tables_token = takePythonTablesBindToken();
 #endif
     std::lock_guard<std::mutex> lock(client_mutex);
+    const auto replaced_parameters = applyCallQueryParameters();
+    SCOPE_EXIT({ restoreCallQueryParameters(replaced_parameters); });
 
     String query_str(query, query_len);
     String format_str(format, format_len);
@@ -374,10 +573,31 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
     try
     {
         DB::ThreadStatus thread_status;
+
+        /// A materialized query rebuilds this connection's LocalQueryState. An
+        /// un-drained streaming read left active on the connection would then
+        /// keep a ClientBase-side streaming context that outlives the engine
+        /// state it points at, so cancelling it later (e.g. from cleanup() at
+        /// connection close) dereferences a disengaged LocalQueryState and
+        /// aborts. Retire the stream now, while its state is still valid; this
+        /// also clears the process-global output buffer the abandoned stream
+        /// would otherwise leave dirty. Mirrors executeStreamingInit abandoning
+        /// an unfinished stream before starting a new one.
+        if (streaming_query_context && streaming_query_context->streaming_result)
+            cancelStreamingQueryWithoutLock(streaming_query_context->streaming_result);
+
+        /// chdb_spec: a query that failed after its output buffer was created, e.g. on an
+        /// unknown output format, left the buffer behind, and the next statement without
+        /// output of its own (DDL, INSERT) handed it back as an empty result instead of
+        /// none. Every query starts without one; a successful query has already taken its
+        /// buffer by now (stealQueryOutputVector).
+        resetQueryOutputVector();
+        result_header.reset();
+
         if (!parseQueryTextWithOutputFormat(query_str, format_str))
         {
-#if USE_PYTHON
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
             python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
             return std::make_unique<CHDB::MaterializedQueryResult>(getErrorMsg());
@@ -400,8 +620,9 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
                 storage_bytes_read,
                 rows_written,
                 bytes_written);
-#if USE_PYTHON
+            takeResultSchema(*res);
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
             python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
             return res;
@@ -416,26 +637,27 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
             storage_bytes_read,
             rows_written,
             bytes_written);
-#if USE_PYTHON
+        takeResultSchema(*res);
         (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return res;
     }
     catch (const Exception & e)
     {
-#if USE_PYTHON
         if (connection)
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return std::make_unique<CHDB::MaterializedQueryResult>(getExceptionMessage(e, print_stack_trace));
     }
     catch (...)
     {
-#if USE_PYTHON
         if (connection)
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return std::make_unique<CHDB::MaterializedQueryResult>(getCurrentExceptionMessage(print_stack_trace));
@@ -450,6 +672,8 @@ CHDB::QueryResultPtr ChdbClient::executeStreamingInit(
     const UInt64 py_tables_token = takePythonTablesBindToken();
 #endif
     std::lock_guard<std::mutex> lock(client_mutex);
+    const auto replaced_parameters = applyCallQueryParameters();
+    SCOPE_EXIT({ restoreCallQueryParameters(replaced_parameters); });
 
     String query_str(query, query_len);
     String format_str(format, format_len);
@@ -474,6 +698,8 @@ CHDB::QueryResultPtr ChdbClient::executeStreamingInit(
             python_table_cache->releaseQueryableObjs(streaming_query_context->python_tables_bind_token);
 #endif
         streaming_query_context = std::make_shared<StreamingQueryContext>();
+        /// chdb_spec: start without a buffer a failed query left behind, as above.
+        resetQueryOutputVector();
         if (!parseQueryTextWithOutputFormat(query_str, format_str))
         {
             streaming_query_context.reset();
@@ -537,6 +763,7 @@ CHDB::QueryResultPtr ChdbClient::executeStreamingIterate(void * streaming_result
         size_t old_rows_written = local_connection->getCHDBProgress().written_rows;
         size_t old_bytes_written = local_connection->getCHDBProgress().written_bytes;
         const auto old_elapsed_time = getElapsedTime();
+        result_header.reset();
 
         CHDB::QueryResultPtr res;
         if (!processStreamingQuery(streaming_result, is_canceled))
@@ -607,6 +834,7 @@ CHDB::QueryResultPtr ChdbClient::executeStreamingIterate(void * streaming_result
                     res = std::make_unique<CHDB::MaterializedQueryResult>(nullptr, 0.0, 0, 0, 0, 0);
                 }
             }
+            takeResultSchema(*res);
         }
 
         /// Check if query should end based on result type
@@ -705,6 +933,8 @@ CHDB::QueryResultPtr ChdbClient::executeInsertStreamingInit(
     const char * query, size_t query_len, const char * format, size_t format_len)
 {
     std::lock_guard<std::mutex> lock(client_mutex);
+    const auto replaced_parameters = applyCallQueryParameters();
+    SCOPE_EXIT({ restoreCallQueryParameters(replaced_parameters); });
 
     String query_str(query, query_len);
     String format_str(format, format_len);
@@ -830,7 +1060,12 @@ void ChdbClient::runInsertStreamWorker(const CHDB::InsertStreamContextPtr & ctx)
 
     try
     {
-        DB::ThreadStatus thread_status;
+        /// No ThreadStatus here: the worker runs on a global-pool thread and
+        /// startThreadFromGlobalPool already constructed one for it. A second one trips
+        /// chassert(!current_thread) in its constructor, and where the assert is compiled
+        /// out it is worse -- the inner object's destructor clears current_thread while the
+        /// pool's own ThreadStatus is still alive, so the thread finishes its work with no
+        /// thread status at all and loses memory accounting and query attribution.
         if (ctx->thread_group)
             DB::CurrentThread::attachToGroupIfDetached(ctx->thread_group);
 
@@ -852,7 +1087,8 @@ void ChdbClient::runInsertStreamWorker(const CHDB::InsertStreamContextPtr & ctx)
 
         Block sample;
         ColumnsDescription columns;
-        if (!receiveSampleBlock(sample, columns, ctx->parsed_query))
+        /// false: return at the first Data packet, as before; upstream passes false for local connections too.
+        if (!receiveSampleBlock(sample, columns, ctx->parsed_query, /*wait_for_timezone_update=*/ false))
         {
             /// receiveSampleBlock stored the real cause in server_exception (via
             /// onReceiveExceptionFromServer) but, unlike the query paths, does not
@@ -933,7 +1169,8 @@ void ChdbClient::runInsertStreamWorker(const CHDB::InsertStreamContextPtr & ctx)
         if (!ctx->cancelled)
         {
             connection->sendData({}, "", false);
-            receiveEndOfQueryForInsert();
+            /// The parsed query lets upstream's loop route the result of `INSERT ... RETURNING`.
+            receiveEndOfQueryForInsert(ctx->parsed_query);
         }
     }
     catch (...)
@@ -1087,5 +1324,129 @@ void ChdbClient::cancelInsertStreamWithoutLock()
     }
 }
 
+namespace
+{
+
+/// Where a parsed statement stops and the next one may begin.
+///
+/// For everything but an INSERT carrying its rows in the query text, the
+/// parser has already left `parsed_end` in the right place. An INSERT stops
+/// the parser at the first byte of the data, and the data is in whatever
+/// format the statement named, so finding its end means reading it the way the
+/// engine would. This mirrors ClientBase's own multi-query split; classifying
+/// a batch differently from how the client would run it is the one thing this
+/// must not do.
+const char * findStatementEnd(const IAST & ast, const char * parsed_end, const char * all_queries_end)
+{
+    const auto * insert = ast.as<ASTInsertQuery>();
+    /// `EXPLAIN INSERT ... VALUES ...` carries its rows the same way.
+    if (!insert)
+    {
+        if (const auto * explain = ast.as<ASTExplainQuery>(); explain && explain->getExplainedQuery())
+            insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
+    }
+    if (!insert || !insert->data)
+        return parsed_end;
+
+    if (insert->format == "Values")
+    {
+        ReadBufferFromMemory data_in(insert->data, all_queries_end - insert->data);
+        skipBOMIfExists(data_in);
+        do
+        {
+            skipWhitespaceAndSQLComments(data_in);
+            if (data_in.eof() || *data_in.position() == ';')
+                break;
+        } while (ValuesBlockInputFormat::skipToNextRow(&data_in, 1, 0));
+        return insert->data + data_in.count();
+    }
+
+    /// Any other format is arbitrary bytes in which a `;` may well be data, so
+    /// the client's convention is that a blank line ends the statement.
+    const auto blank_line = std::string_view(insert->data, all_queries_end - insert->data).find("\n\n");
+    return blank_line == std::string_view::npos ? all_queries_end : insert->data + blank_line;
+}
+
+}
+
+void ChdbClient::analyzeQuery(
+    const char * sql, size_t sql_len, std::string_view target_database, chdb_query_analysis_v1 & out)
+{
+    out.statement_count = 0;
+    out.flags = 0;
+    out.query_class = CHDB_QUERY_UNKNOWN;
+
+    if (!sql || sql_len == 0)
+        return;
+
+    std::lock_guard<std::mutex> lock(client_mutex);
+
+    const String text(sql, sql_len);
+    const char * pos = text.data();
+    const char * const end = pos + text.size();
+
+    auto result = CHDB_QUERY_READ_ONLY;
+    size_t statements = 0;
+    bool has_secrets = false;
+    bool writes_only_target = true;
+    bool changes_lifecycle = false;
+
+    try
+    {
+        const Settings & settings = client_context->getSettingsRef();
+        const auto max_parser_depth = static_cast<uint32_t>(settings[Setting::max_parser_depth]);
+        const auto max_parser_backtracks = static_cast<uint32_t>(settings[Setting::max_parser_backtracks]);
+        /// Resolving an unqualified name is the difference between
+        /// `INSERT INTO wasm_modules` being a table write and being a write
+        /// into `system`; only the connection knows which.
+        const String current_database = client_context->getCurrentDatabase();
+        const String target(target_database);
+
+        while (pos < end)
+        {
+            /// Step over the separators and any comment between statements, so
+            /// that a trailing `;` or `-- note` is end of input rather than a
+            /// statement that fails to parse.
+            Tokens separators(pos, end);
+            IParser::Pos separator_iterator(separators, max_parser_depth, max_parser_backtracks);
+            while (separator_iterator.isValid() && separator_iterator->type == TokenType::Semicolon)
+                ++separator_iterator;
+
+            pos = separator_iterator->begin;
+            if (pos >= end)
+                break;
+
+            ASTPtr ast = parseQuery(pos, end, settings, /*allow_multi_statements=*/true);
+            if (!ast)
+                return;
+
+            statements += CHDB::countExecutableStatements(*ast);
+            result = CHDB::combineQueryClass(result, CHDB::classifyStatement(*ast, current_database));
+            has_secrets |= CHDB::statementHasSecrets(*ast);
+            changes_lifecycle |= CHDB::changesDatabaseLifecycle(*ast);
+            writes_only_target &= CHDB::writesOnlyToDatabase(*ast, target, current_database);
+
+            pos = findStatementEnd(*ast, pos, end);
+        }
+    }
+    catch (...)
+    {
+        /// SQL we cannot parse is SQL we cannot vouch for, and nothing was
+        /// proven about it -- leave the report at its refusing default.
+        return;
+    }
+
+    if (statements == 0)
+        return;
+
+    out.statement_count = static_cast<uint32_t>(statements);
+    out.query_class = static_cast<uint32_t>(result);
+    if (has_secrets)
+        out.flags |= CHDB_QUERY_HAS_SECRETS;
+    if (changes_lifecycle)
+        out.flags |= CHDB_QUERY_CHANGES_DATABASE_LIFECYCLE;
+    if (writes_only_target && !target_database.empty())
+        out.flags |= CHDB_QUERY_WRITES_ONLY_TARGET_DATABASE;
+}
 
 } // namespace DB

@@ -22,20 +22,44 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+      # The daily-sync and nightly tooling cannot change what this builds.
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
     paths-ignore:
       - '**/*.md'
+      # The daily-sync and nightly tooling cannot change what this builds.
+      - '.agents/**'
+      - '.github/nightly/**'
+      - '.github/workflows/daily_sync.yml'
+      - '.github/workflows/nightly_publish.yml'
+      - '.github/workflows/nightly_api.yml'
 
 concurrency:
   # Superseded PR pushes stack multi-hour builds onto a small self-hosted pool,
-  # starving later runs. Never cancel main or release runs.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # starving later runs. Never cancel main or release runs. A merged ClickHouse sync,
+  # which builds nothing here, gets a group of its own rather than replace main's
+  # pending run; its merge commit's message names the sync branch.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ contains(github.event.head_commit.message, format(' from {0}/sync/clickhouse-master', github.repository_owner)) && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Main's build of a merged ClickHouse sync pull request is the nightly, which makes
+  # the four platforms' Python wheels alone; the sync pull request's own CI already
+  # ran this workflow, so it sits the nightly out.
+  nightly_gate:
+    name: Nightly gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read   # which pull request the push merged
+    uses: ./.github/workflows/nightly_gate.yml
 
   # ───────────────────────────────────────────────────────────────────────────
   # Linux x86_64 — native build, audit, and test
@@ -43,9 +67,18 @@ jobs:
   ft_linux_x86_64:
     name: FT wheels (Linux x86_64)
     runs-on: [self-hosted, linux, x64, ubuntu-latest]
-    if: ${{ !github.event.pull_request.draft }}
+    needs: nightly_gate
+    # Not on draft pull requests, nor on the nightly (see nightly_gate).
+    if: ${{ !cancelled() && needs.nightly_gate.outputs.nightly != 'true' && !github.event.pull_request.draft }}
     timeout-minutes: 600
     steps:
+      # First step in the job: a cutoff recorded later is skipped when an
+      # earlier step fails, and the collector then falls back to reporting
+      # everything it finds, which on a self-hosted runner means the previous
+      # job's cores and crash reports attributed to this one.
+      - name: Record the crash-diagnostics cutoff
+        if: always()
+        run: echo "CRASH_SINCE=$(date +%s)" >> "$GITHUB_ENV"
       - name: Install Python build dependencies
         run: |
           # Fresh self-hosted runners often have unattended-upgrades holding the
@@ -88,8 +121,8 @@ jobs:
           pyenv global 3.9
       - name: Upgrade Rust toolchain
         run: |
-          rustup toolchain install nightly-2026-03-22
-          rustup default nightly-2026-03-22
+          rustup toolchain install nightly-2026-11-02
+          rustup default nightly-2026-11-02
           rustup component add rust-src
           rustc --version
           cargo --version
@@ -127,6 +160,9 @@ jobs:
           python -m pip install bump-my-version
           TAG_NAME=${GITHUB_REF#refs/tags/v}
           bump-my-version replace --new-version $TAG_NAME
+      - name: Set version for main wheel
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: python3 .github/scripts/set-main-wheel-version.py
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2.23
         with:
@@ -149,6 +185,23 @@ jobs:
           sudo cp /tmp/patchelf-install/bin/patchelf /usr/bin/
           sudo chmod +x /usr/bin/patchelf
           patchelf --version
+      # This job builds and tests in one step and had no core-dump setup at
+      # all, so a free-threading crash -- the build most likely to have one --
+      # left nothing behind.
+      - name: Setup core dump collection
+        run: |
+          # 1777, because the directory outlives the job and may have been
+          # created by a root-owned step: a runner-owned test process cannot
+          # write into it and the kernel drops the dump without saying so.
+          sudo mkdir -p /tmp/core && sudo chmod 1777 /tmp/core
+          # Shared too, so clear it before the tests rather than reporting
+          # whatever the last job left.
+          sudo rm -f /tmp/core/core.* || true
+          # core_pattern is global and outlives the job. Remember what the
+          # runner had so the cleanup step can put it back, rather than leaving
+          # every later process on this machine dumping into /tmp/core.
+          echo "CORE_PATTERN_PREV=$(cat /proc/sys/kernel/core_pattern)" >> "$GITHUB_ENV"
+          echo "/tmp/core/core.%p" | sudo tee /proc/sys/kernel/core_pattern
       - name: Build & test FT wheels
         timeout-minutes: 600
         env:
@@ -157,6 +210,8 @@ jobs:
           # Restrict FT publishing to Python 3.14t only (see workflow header).
           FT_VERSIONS: 3.14t
         run: |
+          # ulimit does not survive a step boundary.
+          ulimit -c unlimited
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           source ~/.cargo/env
@@ -173,6 +228,45 @@ jobs:
       #     done
       #   env:
       #     GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Collect crash diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          .github/scripts/collect-crash-diagnostics.sh \
+            crash-diagnostics "${{ env.CRASH_SINCE || 0 }}"
+      - name: Upload crash diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-diagnostics-ft-linux-x86_64
+          path: crash-diagnostics/
+          if-no-files-found: ignore
+      # Unconditional, unlike the collection above. A dump of this engine runs
+      # to gigabytes and /tmp/core is shared and outlives the job on a
+      # self-hosted runner, so leaving one behind fills the disk and fails some
+      # later job for a reason that has nothing to do with it. That is most
+      # likely on exactly the runs that collect nothing: a crash that did not
+      # fail its step leaves a dump no one will ever come looking for.
+      - name: Remove core dumps
+        if: always()
+        continue-on-error: true
+        run: |
+          for d in /tmp/core tmp/core; do
+            [ -d "$d" ] || continue
+            echo "$d holds $(du -sh "$d" 2>/dev/null | cut -f1)"
+            rm -f "$d"/core.* 2>/dev/null || sudo rm -f "$d"/core.* 2>/dev/null || true
+          done
+          echo "core dumps removed"
+          # Put the runner's core_pattern back. Leaving ours in place would
+          # send every later process on this machine into a directory this job
+          # owns and clears.
+          if [ -n "${CORE_PATTERN_PREV:-}" ] && [ -w /proc/sys/kernel/core_pattern ]; then
+            printf '%s' "$CORE_PATTERN_PREV" | sudo tee /proc/sys/kernel/core_pattern >/dev/null || true
+          elif [ -n "${CORE_PATTERN_PREV:-}" ]; then
+            echo "$CORE_PATTERN_PREV" | sudo tee /proc/sys/kernel/core_pattern >/dev/null || true
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: chdb-ft-linux-x86_64
@@ -195,4 +289,3 @@ jobs:
       #   env:
       #     TWINE_USERNAME: __token__
       #     TWINE_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
-

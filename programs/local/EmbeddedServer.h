@@ -1,5 +1,7 @@
 #pragma once
 
+#include "EmbeddedKeeper.h"
+
 #include <Client/ClientApplicationBase.h>
 #include <Client/LocalConnection.h>
 
@@ -7,11 +9,16 @@
 #include <Interpreters/Context_fwd.h>
 #include <Loggers/Loggers.h>
 #include <Common/MemoryWorker.h>
+#include <Common/SettingsChanges.h>
 #include <Common/StatusFile.h>
 
 #include <filesystem>
+#include <atomic>
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 
 namespace DB
@@ -42,6 +49,17 @@ public:
 
     static EmbeddedServer & getInstance(int argc = 0, char ** argv = nullptr);
 
+    /// The --key=value, --key value and bare --key (meaning "1") options of a connection, in order, as
+    /// clickhouse-local reads them. A dash-leading token is a value only when it is a negative number.
+    static std::vector<std::pair<std::string, std::string>> parseOptions(int argc, char ** argv);
+
+    /// The options of a connection that are query settings, applied to each of its sessions.
+    static SettingsChanges parseQuerySettingChanges(int argc, char ** argv);
+
+    /// The warning of the last getInstance() on this thread that joined a running instance whose startup options
+    /// differed from the connection's, and clears it. Empty when there was none.
+    static std::string takeConnectWarning();
+
     static void releaseInstance();
 
     /// Claims the engine for teardown: succeeds only when no client holds the
@@ -49,6 +67,9 @@ public:
     /// the process. Deciding and claiming under one lock is what keeps a
     /// concurrent connect from slipping in behind the check.
     static bool beginShutdown();
+    static bool hasActiveClients();
+    static bool lastCleanupSucceeded();
+    static void cancelPythonQueriesIfExclusive(size_t python_clients);
 
     std::string getPath() const { return db_path; }
 
@@ -56,14 +77,26 @@ private:
     void tryInitPath();
     void setupUsers();
     void cleanup();
+    void logMergeTreeStateAtShutdown() const;
     void processConfig();
+    void setupSystemLogs();
+    /// Whether the caller enabled system logs, which then are collected and kept in the path.
+    bool systemLogsRequested() const;
     void applyCmdOptions(ContextMutablePtr context);
     void initializeWithArgs(int argc, char ** argv);
+    /// Startup options of a connection that joins this running instance: refuses the ones that would make its queries
+    /// read other files, loads other executable UDF paths, and leaves a warning for the rest.
+    void reconcileStartupOptions(int argc, char ** argv);
+
     static std::unique_ptr<EmbeddedServer> global_instance;
     static std::mutex instance_mutex;
     static size_t client_ref_count;
     /// Set by beginShutdown(); guarded by instance_mutex.
     static bool engine_stopped;
+    static std::atomic<bool> last_cleanup_succeeded;
+    /// Whether --config-file was passed by the caller, as opposed to a config found next to the
+    /// process. Only an explicit one may arm system logs.
+    bool config_file_passed_explicitly = false;
     std::string db_path;
     ServerSettings server_settings;
     std::optional<StatusFile> status;
@@ -73,5 +106,7 @@ private:
     String home_path;
     std::stringstream error_message_oss;
     SharedPtrContextHolder shared_context;
+    /// After the context: it is stopped before the context is destroyed, and before the directory lock is released.
+    std::unique_ptr<EmbeddedKeeper> embedded_keeper;
 };
 } // namespace DB

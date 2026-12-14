@@ -115,8 +115,10 @@ void ArrowBlockOutputFormat::initializeOnFirstChunk(const Chunk & chunk)
             .use_64_bit_indexes_for_dictionary = format_settings.arrow.use_64_bit_indexes_for_dictionary,
             .output_date_as_uint16 = format_settings.arrow.output_date_as_uint16,
             .output_uuid_as_fixed_byte_array = format_settings.arrow.output_uuid_as_fixed_byte_array,
-            .output_variant_as_string = format_settings.arrow.output_variant_as_string,
-            .output_unsupported_types_as_binary = format_settings.arrow.output_unsupported_types_as_binary,
+            .output_variant_as_string = format_settings.arrow.output_variant_as_json_string,
+            .output_max_record_batch_bytes = format_settings.arrow.output_max_record_batch_bytes,
+            .output_unsupported_types = format_settings.arrow.output_unsupported_types,
+            .format_settings = format_settings,
         });
 
     /// Use the first chunk to materialize the Arrow schema so that the writer header
@@ -152,7 +154,7 @@ void ArrowBlockOutputFormat::consume(Chunk chunk)
 void ArrowBlockOutputFormat::consumeSerial(Chunk chunk)
 {
     const size_t columns_num = chunk.getNumColumns();
-    std::vector<Chunk> chunks;
+    Chunks chunks;
     chunks.push_back(std::move(chunk));
 
     std::shared_ptr<arrow::Table> arrow_table;
@@ -170,10 +172,20 @@ void ArrowBlockOutputFormat::scheduleParallel(Chunk chunk)
     {
         std::unique_lock lock(mutex);
 
-        /// Apply backpressure when too many tasks are in flight.
+        /// Apply backpressure when too many tasks are in flight. Drain finished front tasks
+        /// *inside* the wait loop: in_flight is only decremented by drainReady(), so a plain
+        /// `while (in_flight >= max) cv.wait()` deadlocks once the in-flight encoders all finish
+        /// while the consumer is parked here -- completing jobs only notify(), they never drain,
+        /// so in_flight would never drop below the limit. Draining before each wait guarantees
+        /// progress.
         const size_t max_in_flight = std::max<size_t>(2, format_settings.max_threads * 4);
-        while (!is_stopped && in_flight >= max_in_flight && !background_exception)
+        while (!is_stopped && !background_exception)
+        {
+            drainReady(lock);
+            if (in_flight < max_in_flight)
+                break;
             cv.wait(lock);
+        }
 
         if (is_stopped)
             return;
@@ -202,7 +214,7 @@ void ArrowBlockOutputFormat::scheduleParallel(Chunk chunk)
             }
 
             auto local_conv = ch_column_to_arrow_column->clone(/*copy_arrow_schema=*/true);
-            std::vector<Chunk> chunks;
+            Chunks chunks;
             chunks.push_back(std::move(task->chunk));
             const size_t columns_num = chunks.front().getNumColumns();
             local_conv->chChunkToArrowTable(table, chunks, columns_num);
@@ -362,55 +374,6 @@ void ArrowBlockOutputFormat::prepareWriter(const std::shared_ptr<arrow::Schema> 
         throwFromArrowStatus(writer_status.status(), ErrorCodes::UNKNOWN_EXCEPTION, "Error while opening a table writer");
 
     writer = *writer_status;
-}
-
-void registerOutputFormatArrow(FormatFactory & factory);
-void registerOutputFormatArrow(FormatFactory & factory)
-{
-    factory.registerOutputFormat(
-        "Arrow",
-        [](WriteBuffer & buf,
-           const Block & sample,
-           const FormatSettings & format_settings,
-           FormatFilterInfoPtr /*format_filter_info*/) -> OutputFormatPtr
-        {
-            auto header = std::make_shared<const Block>(sample);
-            if (format_settings.arrow.output_use_native_writer)
-                return std::make_shared<ArrowIPCBlockOutputFormat>(buf, header, false, format_settings);
-            return std::make_shared<ArrowBlockOutputFormat>(buf, header, false, format_settings);
-        });
-    factory.markFormatHasNoAppendSupport("Arrow");
-    factory.markOutputFormatNotTTYFriendly("Arrow");
-    factory.setContentType("Arrow", "application/octet-stream");
-
-    factory.registerOutputFormat(
-        "ArrowStream",
-        [](WriteBuffer & buf,
-           const Block & sample,
-           const FormatSettings & format_settings,
-          FormatFilterInfoPtr /*format_filter_info*/) -> OutputFormatPtr
-        {
-            auto header = std::make_shared<const Block>(sample);
-            if (format_settings.arrow.output_use_native_writer)
-                return std::make_shared<ArrowIPCBlockOutputFormat>(buf, header, true, format_settings);
-            return std::make_shared<ArrowBlockOutputFormat>(buf, header, true, format_settings);
-        });
-    factory.markFormatHasNoAppendSupport("ArrowStream");
-    factory.markOutputFormatPrefersLargeBlocks("ArrowStream");
-    factory.markOutputFormatNotTTYFriendly("ArrowStream");
-    factory.setContentType("ArrowStream", "application/octet-stream");
-}
-
-}
-
-#else
-
-namespace DB
-{
-class FormatFactory;
-void registerOutputFormatArrow(FormatFactory &);
-void registerOutputFormatArrow(FormatFactory &)
-{
 }
 }
 
