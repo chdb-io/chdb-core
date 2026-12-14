@@ -206,6 +206,8 @@ fi
 #     DataStore widens to int64: the *benchmark_scenario tests
 #   - files under /tmp, which on Windows is C:\tmp and usually missing: the
 #     test_pandas_compat classes
+#   - a connection to a closed local port, which Windows retries for about 2 s and
+#     so reports as a timeout: test_connection_refused_real
 # The list is an array because a parametrized id holds brackets, which an unquoted
 # string would glob.
 WINDOWS_KNOWN_FAILURES=(
@@ -231,6 +233,7 @@ WINDOWS_KNOWN_FAILURES=(
     test_pandas_compat.py::TestLazySeriesDataFrameCompat
     test_pandas_compat.py::TestGroupByAggMultiIndexColumns
     test_pandas_compat.py::TestSortStability
+    test_error_messages.py::TestRealErrorTranslationIntegration::test_connection_refused_real
 )
 DESELECT_WINDOWS=()
 if [ "${ON_WINDOWS}" = 1 ]; then
