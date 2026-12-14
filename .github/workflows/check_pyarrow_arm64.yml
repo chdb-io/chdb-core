@@ -1,0 +1,56 @@
+# Temporary, removed before merging: checks on the self-hosted arm64 runners
+# (Graviton3, 256-bit SVE) which pyarrow releases read dictionary-encoded Parquet
+# correctly, before the arm64 wheel workflow stops pinning pyarrow<25
+# (apache/arrow#50503: 25.0.0 decodes it wrongly there; 25.0.1 has the fix).
+name: Check pyarrow on the arm64 runners
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: [self-hosted, linux, arm64, ubuntu-latest]
+    timeout-minutes: 30
+    steps:
+      - name: Show the CPU
+        run: |
+          grep -m1 "CPU part" /proc/cpuinfo || true
+          python3 -c "import ctypes; v = ctypes.CDLL(None).prctl(51, 0, 0, 0, 0); print('SVE vector length:', '%d bits' % ((v & 0xffff) * 8) if v >= 0 else 'no SVE')"
+      - name: Read dictionary-encoded Parquet with each pyarrow release
+        run: |
+          cat > /tmp/roundtrip.py <<'PY'
+          import random
+          import sys
+
+          import pyarrow as pa
+          import pyarrow.parquet as pq
+
+          rows = 500_000
+          rng = random.Random(0)
+          columns = {}
+          for distinct in (3, 100, 3000, 70000):  # dictionary index widths of 2, 7, 12 and 17 bits
+              values = ["v%d" % i for i in range(distinct)]
+              columns["s%d" % distinct] = pa.array([values[rng.randrange(distinct)] for _ in range(rows)])
+          table = pa.table(columns)
+          pq.write_table(table, "/tmp/dictionary.parquet", compression="zstd")
+
+          use_threads = len(sys.argv) > 1 and sys.argv[1] == "threads"
+          parquet = pq.ParquetFile("/tmp/dictionary.parquet")
+          batches = list(parquet.iter_batches(batch_size=5000, use_threads=use_threads))
+          read = pa.Table.from_batches(batches, schema=parquet.schema_arrow)
+          if not read.equals(table):
+              sys.exit("pyarrow %s: the data read back differs" % pa.__version__)
+          print("pyarrow %s: OK (use_threads=%s)" % (pa.__version__, use_threads))
+          PY
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          for version in 24.0.0 25.0.0 25.0.1 26.0.0 26.0.1; do
+            uv venv -q -p 3.12 --clear "/tmp/pyarrow-$version"
+            VIRTUAL_ENV="/tmp/pyarrow-$version" uv pip install -q "pyarrow==$version"
+            for mode in single threads; do
+              "/tmp/pyarrow-$version/bin/python" /tmp/roundtrip.py "$mode" || echo "pyarrow $version ($mode): FAILED with exit code $?"
+            done
+          done
