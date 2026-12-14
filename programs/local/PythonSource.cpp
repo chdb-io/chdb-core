@@ -59,6 +59,7 @@ namespace ErrorCodes
     extern const int BAD_TYPE_OF_FIELD;
     extern const int PY_OBJECT_NOT_FOUND;
     extern const int PY_EXCEPTION_OCCURED;
+    extern const int TYPE_MISMATCH;
 }
 
 PythonSource::PythonSource(
@@ -101,6 +102,10 @@ void PythonSource::insert_from_list(const py::list & obj, const MutableColumnPtr
     py::gil_scoped_acquire acquire;
     for (auto && item : obj)
     {
+        /// The columns read from lists are not Nullable, so None has no value to be written as.
+        if (item.is_none())
+            throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot read None into a column of type {}, which is not Nullable", column->getName());
+
         if constexpr (std::is_same_v<T, UInt8>)
         {
             if (PyBool_Check(item.ptr()))
@@ -111,10 +116,6 @@ void PythonSource::insert_from_list(const py::list & obj, const MutableColumnPtr
             {
                 column->insert(py::cast<UInt8>(item));
             }
-        }
-        else if (item.is_none())
-        {
-            column->insertDefault();
         }
         else
         {
@@ -145,7 +146,7 @@ void PythonSource::insert_string_from_array(const py::handle obj, const MutableC
 }
 
 void PythonSource::convert_string_array_to_block(
-    PyObject ** buf, const MutableColumnPtr & column, const size_t offset, const size_t row_count, size_t stride)
+    PyObject ** buf, const MutableColumnPtr & column, const size_t offset, const size_t row_count, ssize_t stride)
 {
     ColumnString * string_column = typeid_cast<ColumnString *>(column.get());
     if (string_column == nullptr)
@@ -161,7 +162,7 @@ void PythonSource::convert_string_array_to_block(
 
     for (size_t i = offset; i < offset + row_count; ++i)
     {
-        auto * obj = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+        auto * obj = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
         if (!PyUnicode_Check(obj))
         {
             insertObjToStringColumn(obj, string_column);
@@ -188,14 +189,14 @@ void PythonSource::convert_string_array_to_block(
 
 template <typename T>
 void PythonSource::insert_from_ptr(
-    const void * ptr, const MutableColumnPtr & column, const size_t offset, const size_t row_count, size_t stride,
+    const void * ptr, const MutableColumnPtr & column, const size_t offset, const size_t row_count, ssize_t stride,
     const std::shared_ptr<void> & borrow_guard)
 {
     /// stride == 0 means a broadcast view backed by a single element; it must
     /// take the per-element loop below (which re-reads element 0), never the
     /// contiguous paths that would walk row_count * sizeof(T) bytes of memory
     /// that does not belong to the array.
-    if (stride == sizeof(T))
+    if (stride == static_cast<ssize_t>(sizeof(T)))
     {
         const char * start = static_cast<const char *>(ptr) + offset * sizeof(T);
 
@@ -225,7 +226,7 @@ void PythonSource::insert_from_ptr(
         const auto * base_ptr = static_cast<const char *>(ptr);
         for (size_t i = offset; i < offset + row_count; ++i)
         {
-            T value = *reinterpret_cast<const T *>(base_ptr + i * stride);
+            T value = *reinterpret_cast<const T *>(base_ptr + static_cast<ssize_t>(i) * stride);
             column->insert(value);
         }
     }
@@ -273,12 +274,14 @@ ColumnPtr PythonSource::convert_and_insert(const py::object & obj, UInt32 scale,
 
     if (!py_array.is_none() && data != nullptr)
     {
+        /// The array can be a view with any stride, such as arr[::-1].
+        const auto stride = py_array.cast<py::array>().strides(0);
         if (is_json)
-            CHDB::PandasScan::scanObject(0, row_count, format_settings, data, column);
+            CHDB::PandasScan::scanObject(0, row_count, format_settings, data, stride, column);
         else if constexpr (std::is_same_v<T, String>)
             insert_string_from_array(py_array, column);
         else
-            insert_from_ptr<T>(data, column, 0, row_count, sizeof(T));
+            insert_from_ptr<T>(data, column, 0, row_count, stride);
         return column;
     }
 
@@ -575,7 +578,7 @@ namespace
 
 template <typename ColumnType, typename ValueT>
 MutableColumnPtr gatherFromTypedBuffer(
-    const void * buf, size_t stride, size_t offset, size_t count, const IColumn::Filter & mask, size_t selected, MutableColumnPtr column)
+    const void * buf, ssize_t stride, size_t offset, size_t count, const IColumn::Filter & mask, size_t selected, MutableColumnPtr column)
 {
     auto & container = assert_cast<ColumnType &>(*column).getData();
     container.reserve(selected);
@@ -585,7 +588,7 @@ MutableColumnPtr gatherFromTypedBuffer(
     /// semantics require (and is also correct for the count <= 1 case).
     for (size_t i = 0; i < count; ++i)
         if (mask[i])
-            container.push_back(*reinterpret_cast<const ValueT *>(base + (offset + i) * stride));
+            container.push_back(*reinterpret_cast<const ValueT *>(base + static_cast<ssize_t>(offset + i) * stride));
     return column;
 }
 
@@ -626,7 +629,7 @@ ColumnPtr wrapGatheredNullable(
         const auto * mask_base = reinterpret_cast<const char *>(col.registered_array->numpy_array.data());
         for (size_t r = 0; r < count; ++r)
             if (mask[r])
-                null_map.push_back(*reinterpret_cast<const bool *>(mask_base + (offset + r) * col.mask_stride) ? 1 : 0);
+                null_map.push_back(*reinterpret_cast<const bool *>(mask_base + static_cast<ssize_t>(offset + r) * col.mask_stride) ? 1 : 0);
     }
     else
         fillGatheredNullMap<NullSourceColumn>(*nested, null_map);

@@ -752,7 +752,7 @@ void StoragePython::prepareColumnCache(
                     /// so a future consumer of this path cannot misread an
                     /// unset default as broadcast.
                     if (col.buf != nullptr && col.data.ptr() != nullptr && py::hasattr(col.data, "strides"))
-                        col.stride = col.data.attr("strides").attr("__getitem__")(0).cast<size_t>();
+                        col.stride = col.data.attr("strides").attr("__getitem__")(0).cast<ssize_t>();
                 }
                 if (col.buf == nullptr)
                     throw Exception(
