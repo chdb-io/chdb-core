@@ -3,6 +3,7 @@
 #include "PythonConversion.h"
 #include "PythonImporter.h"
 #include "ColumnVectorHelper.h"
+#include <algorithm>
 #include <string_view>
 #include <stringzilla/stringzilla.h>
 
@@ -21,6 +22,9 @@
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Processors/Chunk.h>
+#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
+#include <arrow/array.h>
 #include <base/TypeName.h>
 #include <base/defines.h>
 #include <Common/assert_cast.h>
@@ -237,6 +241,92 @@ ColumnPtr PandasScan::scanObject(
         WhichDataType(TypeIndex::Object), col_wrap.stride);
 
     return column;
+}
+
+/// `part` lies within one chunk: ArrowColumnToCHColumn merges the dictionaries of a
+/// column's chunks without remapping their indices, so a dictionary column spanning two
+/// chunks would be misread. ArrowTableReader likewise converts one record batch at a time,
+/// with these settings.
+static ColumnPtr convertArrowPart(const std::shared_ptr<arrow::Array> & part, const DataTypePtr & type, const FormatSettings & format_settings)
+{
+    static const String name = "values";
+    const auto rows = part->length();
+    auto table = arrow::Table::Make(
+        arrow::schema({arrow::field(name, part->type())}), {std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{part}, part->type())}, rows);
+
+    Block header{ColumnWithTypeAndName(type, name)};
+    ArrowColumnToCHColumn converter(
+        header,
+        "Arrow",
+        format_settings,
+        std::nullopt,
+        std::nullopt,
+        format_settings.arrow.allow_missing_columns,
+        format_settings.null_as_default,
+        format_settings.date_time_overflow_behavior,
+        format_settings.parquet.allow_geoparquet_parser,
+        format_settings.arrow.case_insensitive_column_matching,
+        false);
+    return converter.arrowTableToCHChunk(table, static_cast<size_t>(rows), nullptr).getColumns().front();
+}
+
+ColumnPtr PandasScan::scanArrowColumn(
+    const ColumnWrapper & col_wrap,
+    const size_t cursor,
+    const size_t count,
+    const DataTypePtr & type,
+    const FormatSettings & format_settings)
+{
+    const size_t end = cursor + count;
+    const auto & chunks = col_wrap.arrow_values->chunks();
+    const auto & chunk_ends = col_wrap.arrow_chunk_ends;
+    ColumnPtr first;
+    MutableColumnPtr merged;
+    for (auto it = std::upper_bound(chunk_ends.begin(), chunk_ends.end(), cursor); it != chunk_ends.end(); ++it)
+    {
+        const size_t chunk_index = it - chunk_ends.begin();
+        const size_t chunk_begin = chunk_index == 0 ? 0 : chunk_ends[chunk_index - 1];
+        const size_t from = std::max(cursor, chunk_begin);
+        const size_t to = std::min(end, *it);
+        if (from < to)
+        {
+            auto part = convertArrowPart(
+                chunks[chunk_index]->Slice(static_cast<int64_t>(from - chunk_begin), static_cast<int64_t>(to - from)),
+                type,
+                format_settings);
+            if (merged)
+                merged->insertRangeFrom(*part, 0, part->size());
+            else if (first)
+            {
+                merged = IColumn::mutate(std::move(first));
+                merged->reserve(count);
+                merged->insertRangeFrom(*part, 0, part->size());
+            }
+            else
+                first = std::move(part);
+        }
+        if (*it >= end)
+            break;
+    }
+
+    if (merged)
+        return merged;
+    return first ? first : type->createColumn();
+}
+
+static bool containsArrowDictionary(const arrow::DataType & type)
+{
+    if (type.id() == arrow::Type::DICTIONARY)
+        return true;
+    for (const auto & field : type.fields())
+        if (containsArrowDictionary(*field->type()))
+            return true;
+    return false;
+}
+
+bool PandasScan::hasArrowDictionary(const ColumnWrapper & col_wrap)
+{
+    return col_wrap.arrow_values && containsArrowDictionary(*col_wrap.arrow_values->type());
 }
 
 void PandasScan::scanObject(

@@ -44,9 +44,14 @@ jobs:
     if: >-
       vars.NIGHTLY_PUBLISH_ENABLED == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push')
-    runs-on: ubuntu-latest
+    # GitHub's image: this job needs gh, npm and the AWS CLI, and the self-hosted pool's
+    # machines, which also carry the ubuntu-latest label, have no gh or npm. ubuntu-24.04
+    # names only GitHub-hosted runners; the first step makes sure.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Check the runner is GitHub-hosted
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted || { echo "::error::ran on a $RUNNER_ENVIRONMENT runner, which lacks gh and npm"; exit 1; }
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

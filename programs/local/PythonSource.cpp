@@ -475,6 +475,9 @@ ColumnPtr PythonSource::convertOneColumn(size_t i, size_t offset, size_t count)
 
     try
     {
+        if (col.arrow_values)
+            return PandasScan::scanArrowColumn(col, offset, count, type, format_settings);
+
         if (isPandasDataFrame && (is_nullable || col.is_category || col.is_arrow_string))
             return PandasScan::scanColumn(col, offset, count, format_settings);
 
@@ -657,6 +660,9 @@ ColumnPtr PythonSource::gatherOneColumn(size_t i, size_t offset, size_t count, c
 
     if (isPandasDataFrame && col.is_arrow_string)
         return PandasScan::scanColumnFiltered(col, offset, count, mask, selected);
+
+    if (col.arrow_values)
+        return convertOneColumn(i, offset, count)->filter(mask, selected);
 
     const bool is_nullable = type->isNullable();
     auto inner_type = removeNullable(type);

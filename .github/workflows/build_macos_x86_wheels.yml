@@ -1004,7 +1004,11 @@ jobs:
       - name: Upload pypi
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || exit 0
+          # 0 uploads and 1 skips PyPI on purpose. 3 means the release notes could not be
+          # read: this step then fails and uploads nothing.
+          rc=0
+          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || rc=$?
+          if [ "$rc" = 1 ]; then exit 0; elif [ "$rc" != 0 ]; then exit "$rc"; fi
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9

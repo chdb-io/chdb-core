@@ -239,7 +239,25 @@ Int64 platformWrite(int fd, const char * from, size_t bytes)
 
 int platformFDataSync(int fd)
 {
-    return ::_commit(fd);
+    auto * handle = toHandle(fd);
+    if (handle == INVALID_HANDLE_VALUE)
+        return -1;
+    if (FlushFileBuffers(handle))
+        return 0;
+
+    const DWORD error = GetLastError();
+    /// A network share cannot flush a directory: FlushFileBuffers fails with ERROR_INVALID_FUNCTION there, and
+    /// throwing for it made the embedded Keeper's changelog terminate the process on a mapped drive. The server
+    /// owns the directory's durability, as with fsync of a directory where a POSIX file system has no such sync.
+    if (error == ERROR_INVALID_FUNCTION)
+    {
+        FILE_BASIC_INFO info{};
+        if (GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info)) && (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            return 0;
+    }
+    /// What _commit, which this was, sets.
+    errno = EBADF;
+    return -1;
 }
 
 namespace

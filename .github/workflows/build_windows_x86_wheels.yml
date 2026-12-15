@@ -302,6 +302,22 @@ jobs:
           export PATH="$py_dir:$py_dir/Scripts:$PATH"
           python -m pip install 'pyiceberg[sql-sqlite]'
           python tests/integration/native_iceberg_catalog_smoke.py
+      # A persistent session with the embedded Keeper on a network drive: a local SMB share mapped
+      # as X:. In one step, because a mapped drive belongs to the logon session that maps it.
+      - name: Test a network drive on Python 3.12
+        shell: pwsh
+        env:
+          PY: ${{ steps.py312.outputs.python-path }}
+        run: |
+          $share = "$env:RUNNER_TEMP\chdb-share"
+          New-Item -ItemType Directory -Force -Path $share | Out-Null
+          New-SmbShare -Name chdbshare -Path $share -FullAccess 'Everyone' | Out-Null
+          & icacls $share /grant 'Everyone:(OI)(CI)F' /Q | Out-Null
+          & net use X: \\localhost\chdbshare /persistent:no
+          if ($LASTEXITCODE -ne 0) { throw "net use failed with $LASTEXITCODE" }
+          $env:CHDB_NETWORK_DRIVE_ROOT = 'X:\'
+          & $env:PY tests/test_network_drive.py -v
+          if ($LASTEXITCODE -ne 0) { throw "test_network_drive failed with $LASTEXITCODE" }
       - name: Run the notebook test on Python 3.9
         if: env.NIGHTLY != 'true'
         shell: bash
@@ -322,6 +338,45 @@ jobs:
           path: junit/
           if-no-files-found: ignore
 
+  # chdb's DataStore suite, from chdb-io/chdb at its latest release, run against this
+  # wheel as the Linux workflow runs it: Python 3.11, pandas 3, polars. ClickHouse has
+  # no server for Windows, so chdb/test_chdb_datastore.sh deselects the tests that
+  # need one there, and the upstream tests that still assume POSIX. A job of its own,
+  # beside test_on_windows: the publish and nightly jobs do not wait for it, so it
+  # reports without holding back the wheel until it has a record on real Windows.
+  datastore_on_windows:
+    name: DataStore tests on Windows x86_64
+    needs: [build_on_linux]
+    # A status function, or a skipped gate would skip this job too.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-wheel
+          path: dist
+      - name: Test chdb DataStore tests against upstream chdb (latest tag)
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # pytest-timeout (the script installs it) turns a hung test into a dump of
+          # every thread's stack instead of a silent step timeout.
+          PYTEST_ARGS: -v --tb=short --timeout=600
+        run: |
+          # The installed package, not the checkout's chdb/ (which has no module).
+          mv chdb chdb.src
+          python -m pip install --upgrade pip
+          python -m pip install dist/*-win_amd64.whl "pandas>=3.0" polars
+          PYTHON=python bash ./chdb.src/test_chdb_datastore.sh
+
   # The nightly's wheel, once the tests above have passed it, as the other wheel
   # workflows upload theirs; nightly_publish.yml finishes the night when every
   # platform is done.
@@ -329,13 +384,25 @@ jobs:
     name: Upload the wheel to the nightly release
     needs: [nightly_gate, test_on_windows]
     if: ${{ !cancelled() && needs.nightly_gate.outputs.nightly == 'true' && needs.test_on_windows.result == 'success' && vars.NIGHTLY_PUBLISH_ENABLED == 'true' }}
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     timeout-minutes: 30
     permissions:
       contents: read
     env:
       GH_REPO: ${{ github.repository }}
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -359,13 +426,25 @@ jobs:
     # requests and pushes to main never get here. The status function keeps the
     # skipped nightly gate from skipping this job.
     if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.test_on_windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     timeout-minutes: 30
     permissions:
       contents: read
     env:
       GH_REPO: ${{ github.repository }}
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       # For .github/scripts/pypi-upload-wanted.sh.
       - uses: actions/checkout@v7
         with:
@@ -388,7 +467,11 @@ jobs:
       # way it went. The GitHub release above is not gated by any of it.
       - name: Upload pypi
         run: |
-          .github/scripts/pypi-upload-wanted.sh "$GITHUB_REF_NAME" || exit 0
+          # 0 uploads and 1 skips PyPI on purpose. 3 means the release notes could not be
+          # read: this step then fails and uploads nothing.
+          rc=0
+          .github/scripts/pypi-upload-wanted.sh "$GITHUB_REF_NAME" || rc=$?
+          if [ "$rc" = 1 ]; then exit 0; elif [ "$rc" != 0 ]; then exit "$rc"; fi
           python -m pip install --quiet twine
           python -m twine upload dist/chdb_core-*.whl
         env:

@@ -6,7 +6,9 @@
 #
 # Exit 0 to upload, 1 to skip, and say which and why either way -- the reason a
 # release is not on PyPI has to be readable in the log of the job that decided
-# it, months later, without anyone reconstructing what the settings were.
+# it, months later, without anyone reconstructing what the settings were. Exit 3
+# when it cannot tell, because the release notes cannot be read: the caller then
+# uploads nothing and fails its step, so the skip does not pass for a decision.
 #
 # Four rules, in this order:
 #
@@ -84,7 +86,18 @@ fi
 repo="${GITHUB_REPOSITORY:-chdb-io/chdb-core}"
 # Read by tag rather than from the event payload, so this behaves the same
 # however the build was triggered.
-if ! notes=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.body // ""' 2>&1); then
+# Three tries: a single failed API call used to skip PyPI behind a green step.
+notes_read=false
+for attempt in 1 2 3; do
+	if notes=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.body // ""' 2>&1); then
+		notes_read=true
+		break
+	fi
+	if [ "$attempt" -lt 3 ]; then
+		sleep $((attempt * ${PYPI_UPLOAD_WANTED_RETRY_SECONDS:-10}))
+	fi
+done
+if [ "$notes_read" != true ]; then
 	# Fail closed. The costs are not symmetric: a quota spent is permanent and
 	# takes the filename with it, while a skip is recoverable -- fix the notes
 	# and re-run the build, or upload by hand. A tag with no release cannot have
@@ -92,7 +105,7 @@ if ! notes=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.body // ""' 2>&1); t
 	echo "could not read the release notes for $TAG; PyPI upload skipped" >&2
 	echo "  $notes" >&2
 	echo "  re-run this build once the release exists, or upload by hand" >&2
-	exit 1
+	exit 3
 fi
 
 if [[ $notes == *"$MARKER"* ]]; then
