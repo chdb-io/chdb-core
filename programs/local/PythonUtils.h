@@ -10,6 +10,11 @@
 #include <pybind11/pytypes.h>
 #include <Common/Exception.h>
 
+namespace arrow
+{
+class ChunkedArray;
+}
+
 namespace DB
 {
 
@@ -58,6 +63,11 @@ struct ColumnWrapper
     bool arrow_large_offsets = false;
     std::vector<ArrowStringChunkView> arrow_string_chunks;
 
+    /// pandas ArrowDtype column: its values imported from pyarrow, read like a
+    /// pyarrow.Table column, and the row each of its chunks ends at. Set instead of `buf`.
+    std::shared_ptr<arrow::ChunkedArray> arrow_values;
+    std::vector<size_t> arrow_chunk_ends;
+
     /// Keeps the Python owner of `buf`/chunk buffers alive for columns that
     /// mount the memory zero-copy; copied into each borrowed column. Created
     /// under the GIL, releasable from any thread (deferred decref).
@@ -71,6 +81,7 @@ struct ColumnWrapper
             tmp.dec_ref();
         }
         registered_array.reset();
+        arrow_values.reset();
     }
 };
 

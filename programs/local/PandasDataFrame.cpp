@@ -1,4 +1,6 @@
 #include "PandasDataFrame.h"
+#include "ArrowSchema.h"
+#include "ArrowStreamWrapper.h"
 #include "NumpyType.h"
 #include "PyBorrowGuard.h"
 
@@ -16,6 +18,9 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
+#include <arrow/array.h>
+#include <arrow/c/bridge.h>
+#include <arrow/chunked_array.h>
 
 namespace DB
 {
@@ -23,6 +28,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -70,6 +76,57 @@ static bool isMaskedExtensionDtype(const py::handle & dtype)
     return masked_reprs.contains(String(py::str(dtype)));
 }
 
+/// A pandas ArrowDtype column (dtype_backend="pyarrow") keeps its values in Arrow buffers.
+static bool isArrowDtype(const py::handle & dtype)
+{
+    py::handle arrow_dtype = PythonImporter::ImportCache().pandas.ArrowDtype();
+    return arrow_dtype && !arrow_dtype.is_none() && py::isinstance(dtype, arrow_dtype);
+}
+
+/// The type an ArrowDtype column gets is the one its Arrow type gets in a pyarrow.Table,
+/// so Python(df) and Python(pyarrow.Table.from_pandas(df)) read a column the same way.
+static DataTypePtr inferArrowDtypeColumnType(const py::handle & col_type, const py::handle & col_name, ContextPtr & context)
+{
+    auto cannot_read = [&](const String & reason)
+    {
+        return Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Column '{}' has pandas ArrowDtype '{}', which the Python() table engine cannot read{}. "
+            "Convert or drop the column first",
+            String(py::str(col_name)),
+            String(py::str(col_type)),
+            reason);
+    };
+
+    ArrowSchemaWrapper schema;
+    try
+    {
+        py::handle pyarrow = PythonImporter::ImportCache().pyarrow();
+        py::list fields;
+        fields.append(pyarrow.attr("field")(py::str(col_name), col_type.attr("pyarrow_dtype")));
+        pyarrow.attr("schema")(fields).attr("_export_to_c")(reinterpret_cast<uintptr_t>(&schema.arrow_schema));
+    }
+    catch (py::error_already_set & e)
+    {
+        throw cannot_read(String(": ") + e.what());
+    }
+
+    NamesAndTypesList names_and_types;
+    try
+    {
+        ArrowSchemaWrapper::convertArrowSchema(schema, names_and_types, context);
+    }
+    catch (const Exception & e)
+    {
+        throw cannot_read(": " + e.message());
+    }
+    /// input_format_arrow_skip_columns_with_unsupported_types_in_schema_inference dropped the
+    /// column, as it does from a pyarrow.Table.
+    if (names_and_types.empty())
+        return nullptr;
+    return names_and_types.front().type;
+}
+
 /// `get_handle()` lazily extracts the column's Series (df.__getitem__), which is
 /// the dominant per-column cost of schema inference. It is only called for the
 /// column kinds whose type cannot be decided from the dtype alone (category,
@@ -82,20 +139,8 @@ static DataTypePtr inferDataTypeFromPandasColumn(
     ContextPtr & context,
     DataSourceWrapper & wrapper)
 {
-    /// ArrowDtype columns (pandas dtype_backend="pyarrow") keep their values in
-    /// Arrow buffers, not in the numpy layout the scan expects, and are not
-    /// supported yet. They must fail here, per column: treating the whole
-    /// DataFrame as "not a DataFrame" instead dropped it into the legacy
-    /// regex-based schema path, which substring-matched e.g. "int64[pyarrow]"
-    /// as Int64 and returned garbage values without any error.
-    py::handle arrow_dtype = PythonImporter::ImportCache().pandas.ArrowDtype();
-    if (arrow_dtype && !arrow_dtype.is_none() && py::isinstance(col_type, arrow_dtype))
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "Column '{}' has pandas ArrowDtype '{}', which is not supported by the Python() table engine. "
-            "Convert it to a NumPy-backed dtype first, e.g. with .astype(...), or pass the data as a pyarrow.Table.",
-            String(py::str(col_name)),
-            String(py::str(col_type)));
+    if (isArrowDtype(col_type))
+        return inferArrowDtypeColumnType(col_type, col_name, context);
 
     auto numpy_type = ConvertNumpyType(col_type);
 
@@ -193,6 +238,9 @@ ColumnsDescription PandasDataFrame::getActualTableStructure(DataSourceWrapper & 
         /// only for category/object/string columns, not plain numeric/datetime.
         auto get_handle = [&df, col_idx]() { return df.getColumn(col_idx); };
         auto data_type = inferDataTypeFromPandasColumn(col_type, col_name, get_handle, context, wrapper);
+        /// An ArrowDtype column whose Arrow type the settings say to skip.
+        if (!data_type)
+            continue;
 
         names_and_types.push_back({py::str(col_name), data_type});
     }
@@ -294,6 +342,41 @@ static bool tryFillArrowStringColumn(DB::ColumnWrapper & column, const py::objec
     return true;
 }
 
+/// Import the values of an ArrowDtype column, the pyarrow ChunkedArray behind its
+/// ArrowExtensionArray, so the scan threads convert slices of it without the GIL.
+/// The imported chunks share the pyarrow buffers and release them through pyarrow,
+/// which takes the GIL itself where a buffer belongs to a Python object.
+static void fillArrowDtypeColumn(DB::ColumnWrapper & column, const std::string & col_name, const py::object & series)
+{
+    py::object values = series.attr("array");
+    py::object chunked = py::hasattr(values, "_pa_array") ? values.attr("_pa_array") : values.attr("__arrow_array__")();
+
+    ArrowSchemaWrapper type_schema;
+    chunked.attr("type").attr("_export_to_c")(reinterpret_cast<uintptr_t>(&type_schema.arrow_schema));
+    auto imported_type = arrow::ImportType(&type_schema.arrow_schema);
+    if (!imported_type.ok())
+        throw Exception(
+            ErrorCodes::CANNOT_CONVERT_TYPE, "Cannot import the Arrow type of column '{}': {}", col_name, imported_type.status().ToString());
+    auto type = std::move(imported_type).ValueOrDie();
+
+    arrow::ArrayVector chunks;
+    for (const auto & chunk : chunked.attr("chunks"))
+    {
+        ArrowArrayWrapper c_array;
+        chunk.attr("_export_to_c")(reinterpret_cast<uintptr_t>(&c_array.arrow_array));
+        auto imported = arrow::ImportArray(&c_array.arrow_array, type);
+        if (!imported.ok())
+            throw Exception(
+                ErrorCodes::CANNOT_CONVERT_TYPE, "Cannot import the values of column '{}': {}", col_name, imported.status().ToString());
+        chunks.push_back(std::move(imported).ValueOrDie());
+    }
+
+    column.arrow_values = std::make_shared<arrow::ChunkedArray>(std::move(chunks), std::move(type));
+    column.row_count = 0;
+    for (const auto & chunk : column.arrow_values->chunks())
+        column.arrow_chunk_ends.push_back(column.row_count += static_cast<size_t>(chunk->length()));
+}
+
 void PandasDataFrame::fillColumn(
     const py::handle & data_source,
     const std::string & col_name,
@@ -304,6 +387,12 @@ void PandasDataFrame::fillColumn(
 
     py::object series = data_source[py::str(col_name)];
     py::object dtype = data_source.attr("dtypes")[py::str(col_name)];
+
+    if (isArrowDtype(dtype))
+    {
+        fillArrowDtypeColumn(column, col_name, series);
+        return;
+    }
 
     auto numpy_type = ConvertNumpyType(dtype);
     column.is_object_type = (numpy_type.type == NumpyNullableType::OBJECT || numpy_type.type == NumpyNullableType::STRING);
