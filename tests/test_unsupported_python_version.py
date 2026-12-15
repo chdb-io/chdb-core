@@ -21,22 +21,21 @@ VERSION = "%d.%d" % sys.version_info[:2]
 HELPER = chdb._HELPER_PREFIX + VERSION + chdb._HELPER_SUFFIX
 
 
-def _is_binary(directory, name):
-    return os.path.isfile(os.path.join(directory, name)) and not name.endswith((".py", ".pyi"))
-
-
 @unittest.skipUnless(os.path.exists(os.path.join(PACKAGE_DIR, HELPER)), "no per-version helper libraries in this build")
 class TestUnsupportedPythonVersion(unittest.TestCase):
     def test_import_raises_import_error(self):
         with tempfile.TemporaryDirectory() as root:
-            # The package's Python files, and empty stand-ins for its binaries other than this
-            # Python's helper library: the check runs before anything is loaded.
+            # The package's top-level Python files, and empty stand-ins for its binaries other
+            # than this Python's helper library: the check runs before anything is loaded.
             package = os.path.join(root, "chdb")
-            shutil.copytree(
-                PACKAGE_DIR, package, ignore=lambda directory, names: [n for n in names if _is_binary(directory, n)]
-            )
+            os.mkdir(package)
             for name in os.listdir(PACKAGE_DIR):
-                if _is_binary(PACKAGE_DIR, name) and name != HELPER:
+                source = os.path.join(PACKAGE_DIR, name)
+                if not os.path.isfile(source) or name == HELPER:
+                    continue
+                if name.endswith(".py"):
+                    shutil.copy2(source, package)
+                else:
                     open(os.path.join(package, name), "wb").close()
             proc = subprocess.run(
                 [sys.executable, "-c", "import chdb"],
