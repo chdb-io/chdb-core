@@ -90,7 +90,7 @@ set(PYBIND11_LIB_SUFFIX "chdb")
 #   Py_ssize_t is 32 bits.
 # - windows_new_delete.cpp gives the DLLs the operator new/delete of _chdb.pyd, see the file.
 if (OS_WINDOWS)
-    set(CHDB_PYBIND11_SHIM_VERSIONS "3.9;3.10;3.11;3.12;3.13;3.14" CACHE STRING
+    set(CHDB_PYBIND11_SHIM_VERSIONS "3.9;3.10;3.11;3.12;3.13;3.14;3.15" CACHE STRING
         "Python versions to build pybind11 non-limited-API shim DLLs for")
     if (NOT DEFINED CHDB_PYTHON_LIB_DIR_PREFIX)
         set(CHDB_PYTHON_LIB_DIR_PREFIX "${CHDB_PYTHON_INCLUDE_DIR_PREFIX}")

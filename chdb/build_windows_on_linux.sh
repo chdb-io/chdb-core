@@ -39,7 +39,7 @@ set -uo pipefail
 
 DEPS_DIR=${CHDB_WINDOWS_DEPS_DIR:-${HOME}/.cache/chdb-windows-deps}
 BUILD_DIR=${CHDB_WINDOWS_BUILD_DIR:-${PROJ_DIR}/build-windows-x86_64}
-PYTHON_VERSIONS="3.9 3.10 3.11 3.12 3.13 3.14"
+PYTHON_VERSIONS="3.9 3.10 3.11 3.12 3.13 3.14 3.15"
 
 # The compilers must be the plain host clang: the toolchain file selects the Windows target, and
 # the native host tools the build bootstraps (flatc for Arrow) reuse these compilers for Linux.

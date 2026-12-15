@@ -7,14 +7,14 @@ Installation Issues
 Platform Compatibility
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-chdb-core supports Python 3.9+ on **macOS and Linux** (x86_64 and ARM64), and CPython 3.9 to 3.14 on **Windows x86_64**.
+chdb-core supports Python 3.9+ on **macOS and Linux** (x86_64 and ARM64), and CPython 3.9 to 3.15 on **Windows x86_64**.
 
 **Supported Platforms:**
 
 - macOS (x86_64 and ARM64)
 - Linux (x86_64 and ARM64)
-- Windows x86_64: Windows 10 version 1607 / Windows Server 2016 or later, a CPU with AVX2, and CPython 3.9 to 3.14 (not free-threaded builds). Windows on ARM64 is not supported.
-- Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
+- Windows x86_64: Windows 10 version 1607 / Windows Server 2016 or later, a CPU with AVX2, and CPython 3.9 to 3.15 (not free-threaded builds). Windows on ARM64 is not supported.
+- Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.15
 
 For Windows requirements and limitations, see :ref:`windows-support`. For Windows-specific problems, see `Windows Issues`_.
 
@@ -636,7 +636,7 @@ Frequently Asked Questions
 
 **Q: What platforms does chDB support?**
 
-A: chDB supports Python 3.9+ on macOS and Linux (x86_64 and ARM64), and CPython 3.9 to 3.14 on Windows x86_64 (Windows 10 version 1607 / Windows Server 2016 or later, a CPU with AVX2, no free-threaded builds). Some features are not available on Windows; see :ref:`windows-support`.
+A: chDB supports Python 3.9+ on macOS and Linux (x86_64 and ARM64), and CPython 3.9 to 3.15 on Windows x86_64 (Windows 10 version 1607 / Windows Server 2016 or later, a CPU with AVX2, no free-threaded builds). Some features are not available on Windows; see :ref:`windows-support`.
 
 **Q: Can chDB work with large datasets?**
 
