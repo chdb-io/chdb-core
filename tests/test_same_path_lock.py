@@ -38,6 +38,11 @@ def _python(code, path, **kwargs):
         env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
 
 
+def _read(path):
+    with open(path) as f:
+        return f.read()
+
+
 class TestSamePathLock(unittest.TestCase):
     """A process that cannot lock a directory fails before it changes anything in it."""
 
@@ -56,7 +61,7 @@ class TestSamePathLock(unittest.TestCase):
             spill = os.path.join(self.path, "tmp", "tmp_spill_of_the_holder")
             with open(spill, "w") as f:
                 f.write("data")
-            status_before = open(os.path.join(self.path, "status")).read()
+            status_before = _read(os.path.join(self.path, "status"))
 
             opener = _python(_OPENER, self.path)
             out, err = opener.communicate(timeout=120)
@@ -64,8 +69,8 @@ class TestSamePathLock(unittest.TestCase):
             self.assertIn("FAILED:", out, out + err)
             self.assertIn("Cannot lock file", out, out + err)
             self.assertTrue(os.path.exists(spill), "the second process removed the temporary file of the holder")
-            self.assertEqual(open(spill).read(), "data")
-            self.assertEqual(open(os.path.join(self.path, "status")).read(), status_before)
+            self.assertEqual(_read(spill), "data")
+            self.assertEqual(_read(os.path.join(self.path, "status")), status_before)
             self.assertIn("inside one process", out, out + err)
         finally:
             holder.stdin.write("\n")
