@@ -29,8 +29,6 @@ const std::string & chdb_result_error_string(chdb_result * result);
 
 const std::string & chdb_streaming_result_error_string(chdb_streaming_result * result);
 
-void chdb_destroy_arrow_stream(ArrowArrayStream * arrow_stream);
-
 void chdb_stream_result_set_arrow_uuid_as_fixed(chdb_result * result, bool enabled);
 void chdb_stream_result_set_arrow_variant_as_string(chdb_result * result, bool enabled);
 chdb_result * chdb_query_arrow_with_settings_n(

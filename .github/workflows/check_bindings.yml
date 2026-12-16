@@ -41,13 +41,25 @@ jobs:
   wait_for_assets:
     # Only version tags name a release; the rolling `nightly` pre-release does not.
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     # The tarballs are uploaded by the four wheel workflows, which start from
     # this same release event and build ClickHouse from scratch. Dispatching
     # before they land sends every binding to a 404. Waiting on the assets
     # rather than on those workflows also means a manual re-upload counts.
     timeout-minutes: 330
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       # Checked here as well as in its own workflow, because this is the path by
       # which a wrong tag escapes the repository: both bindings derive their
       # published package version by parsing it, so a tag naming a ClickHouse line
@@ -94,12 +106,24 @@ jobs:
 
   dispatch:
     needs: wait_for_assets
-    runs-on: ubuntu-latest
+    # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
+    # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
+    # publish job does, and install gh when it is missing.
+    runs-on: [self-hosted, linux, x64, ubuntu-latest]
     strategy:
       fail-fast: false
       matrix:
         repo: [chdb-go, chdb-node, chdb-rust]
     steps:
+      # Only for this job: on PATH, not installed on the machine.
+      - name: Install GitHub CLI
+        run: |
+          if command -v gh >/dev/null; then gh --version | head -n 1; exit 0; fi
+          cd "$RUNNER_TEMP"
+          wget -q https://github.com/cli/cli/releases/download/v2.82.1/gh_2.82.1_linux_amd64.tar.gz -O gh.tar.gz
+          tar -xf gh.tar.gz
+          echo "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh_2.82.1_linux_amd64/bin/gh" --version | head -n 1
       - name: Ask ${{ matrix.repo }} to run its suite against this engine
         env:
           GH_TOKEN: ${{ secrets.BINDING_DISPATCH_TOKEN }}

@@ -10,6 +10,10 @@ name: Build & Test Free-Threading Wheels
 # tested, and published. The Linux arm64 and macOS (arm64 / x86_64) FT jobs,
 # along with Python 3.13t, are not produced. Re-enable by restoring the
 # deleted jobs and dropping the FT_VERSIONS env override below.
+#
+# TODO: Python 3.15t. The full 3.15 headers no longer declare
+# PyWeakref_GetObject, which programs/local/PythonTableCache.cpp calls, so a
+# 3.15t build needs PyWeakref_GetRef there first.
 
 on:
   workflow_dispatch:
@@ -121,8 +125,8 @@ jobs:
           pyenv global 3.9
       - name: Upgrade Rust toolchain
         run: |
-          rustup toolchain install nightly-2026-03-22
-          rustup default nightly-2026-03-22
+          rustup toolchain install nightly-2026-11-02
+          rustup default nightly-2026-11-02
           rustup component add rust-src
           rustc --version
           cargo --version

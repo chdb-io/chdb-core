@@ -40,6 +40,15 @@
 #    git process is running: stale locks are removed, submodule clones without a
 #    usable repository are deleted, and the update is retried once.
 #
+# 3. A submodule whose URL changed in .gitmodules (an upstream sync moved
+#    contrib/Jieba-CPP from amosbird/ to ClickHouse/) is still fetched from the
+#    old URL: `--init` keeps the URL a reused runner registered earlier, and the
+#    commit is not there:
+#
+#      fatal: remote error: upload-pack: not our ref 0fe7bc9964322ddd01f6f3e81fdd08bdece9121f
+#
+#    Every update syncs the URLs from .gitmodules first.
+#
 # SUBMODULE_DEPTH=N makes the clones shallow (the wasm job used actions/checkout's
 # default of 1 before it moved to this script).
 
@@ -79,6 +88,7 @@ remove_broken_clones() {
 depth_arg=${SUBMODULE_DEPTH:+--depth=$SUBMODULE_DEPTH}
 
 update() {
+    git submodule sync --quiet --recursive &&
     # shellcheck disable=SC2086  # depth_arg is a single token or empty
     git submodule update --init --recursive --force --jobs 4 $depth_arg
 }

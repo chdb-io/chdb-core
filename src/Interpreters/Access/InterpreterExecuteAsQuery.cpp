@@ -1,6 +1,7 @@
 #include <Interpreters/Access/InterpreterExecuteAsQuery.h>
 
 #include <Access/AccessControl.h>
+#include <Access/LocalFilesystemAccess.h>
 #include <Access/User.h>
 #include <Core/Settings.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
@@ -28,6 +29,13 @@ namespace
         new_context->setClientInfo(context->getClientInfo());
         new_context->makeQueryContext();
         new_context->setCurrentQueryId({});
+
+#if USE_PYTHON
+        /// chdb: the copy starts from the global context, which lacks the Python state that LocalConnection puts on
+        /// the caller's query context. Without the table cache, `Python(df)` in the wrapped statement crashes.
+        new_context->setJSONSupport(context->isJSONSupported());
+        new_context->setPythonTableCache(context->getPythonTableCachePtr());
+#endif
 
         /// The wrapped statement is part of the same query the caller sent, so its query parameters
         /// (`{name:Type}`) travel with it. Without this, any parameterized statement under `EXECUTE AS` -
@@ -118,6 +126,10 @@ BlockIO InterpreterExecuteAsQuery::execute()
             ErrorCodes::SUPPORT_IS_DISABLED,
             "IMPERSONATE feature is disabled, set access_control_improvements.allow_impersonate_user to 1 to enable");
     }
+
+    /// chdb: a connection that restricts local filesystem access must not leave its restricted user, whatever grants
+    /// that user has been given since.
+    checkLocalFilesystemAccess(getContext(), "EXECUTE AS");
 
     const auto & query = query_ptr->as<const ASTExecuteAsQuery &>();
     String target_user_name = query.target_user->as<const ASTUserNameWithHost &>().toString();

@@ -21,6 +21,7 @@
 #include <Common/formatReadable.h>
 #include <Common/saturatedWaitDuration.h>
 #include <base/getMemoryAmount.h>
+#include <base/pathToString.h>
 
 #include <boost/algorithm/string.hpp>
 
@@ -40,6 +41,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsBool use_lsmt_storage;
     extern const CoordinationSettingsBool storage_memory_only;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
+    extern const CoordinationSettingsUInt64 write_log_entry_version;
     extern const CoordinationSettingsMilliseconds ttl_gc_period_ms;
     extern const CoordinationSettingsMilliseconds container_gc_period_ms;
 }
@@ -89,10 +91,10 @@ KeeperContext::KeeperContext(bool standalone_keeper_, CoordinationSettingsPtr co
     for (const auto feature_flag : enabled_by_default_feature_flags)
         feature_flags.enableFeatureFlag(feature_flag);
 
-    system_nodes_with_data[keeper_api_feature_flags_path] = feature_flags.getFeatureFlags();
+    system_nodes_with_data[String(keeper_api_feature_flags_path)] = feature_flags.getFeatureFlags();
 
     /// for older clients, the default is equivalent to WITH_MULTI_READ version
-    system_nodes_with_data[keeper_api_version_path] = toString(static_cast<uint8_t>(KeeperApiVersion::WITH_MULTI_READ));
+    system_nodes_with_data[String(keeper_api_version_path)] = toString(static_cast<uint8_t>(KeeperApiVersion::WITH_MULTI_READ));
 }
 
 void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config, KeeperDispatcher * dispatcher_)
@@ -102,13 +104,14 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
     const auto keeper_az = PlacementInfo::PlacementInfo::instance().getAvailabilityZone();
     if (!keeper_az.empty())
     {
-        system_nodes_with_data[keeper_availability_zone_path] = keeper_az;
+        system_nodes_with_data[String(keeper_availability_zone_path)] = keeper_az;
         LOG_INFO(getLogger("KeeperContext"), "Initialize the KeeperContext with availability zone: '{}'", keeper_az);
     }
 
     updateKeeperMemorySoftLimit(config);
 
     digest_enabled = config.getBool("keeper_server.digest_enabled", false);
+    server_id = config.getInt("keeper_server.server_id", -1);
     digest_enabled_on_commit = config.getBool("keeper_server.digest_enabled_on_commit", false);
     remove_orphaned_nodes_on_startup = config.getBool("keeper_server.remove_orphaned_nodes_on_startup", false);
 
@@ -460,93 +463,93 @@ void KeeperContext::dumpConfiguration(WriteBufferFromOwnString & buf) const
 
 KeeperContext::Storage KeeperContext::getLogsPathFromConfig(const Poco::Util::AbstractConfiguration & config) const
 {
-    const auto create_local_disk = [](const auto & path)
+    const auto create_local_disk = [](const std::filesystem::path & path)
     {
         if (!fs::exists(path))
             fs::create_directories(path);
 
-        auto disk = std::make_shared<DiskLocal>("LocalLogDisk", path);
+        auto disk = std::make_shared<DiskLocal>("LocalLogDisk", pathToString(path));
         disk->startup(false);
         return disk;
     };
 
     /// the most specialized path
     if (config.has("keeper_server.log_storage_path"))
-        return create_local_disk(config.getString("keeper_server.log_storage_path"));
+        return create_local_disk(pathFromString(config.getString("keeper_server.log_storage_path")));
 
     if (config.has("keeper_server.log_storage_disk"))
         return config.getString("keeper_server.log_storage_disk");
 
     if (config.has("keeper_server.storage_path"))
-        return create_local_disk(std::filesystem::path{config.getString("keeper_server.storage_path")} / "logs");
+        return create_local_disk(pathFromString(config.getString("keeper_server.storage_path")) / "logs");
 
     if (standalone_keeper)
-        return create_local_disk(std::filesystem::path{config.getString("path", KEEPER_DEFAULT_PATH)} / "logs");
-    return create_local_disk(std::filesystem::path{config.getString("path", DBMS_DEFAULT_PATH)} / "coordination/logs");
+        return create_local_disk(pathFromString(config.getString("path", KEEPER_DEFAULT_PATH)) / "logs");
+    return create_local_disk(pathFromString(config.getString("path", DBMS_DEFAULT_PATH)) / "coordination/logs");
 }
 
 KeeperContext::Storage KeeperContext::getSnapshotsPathFromConfig(const Poco::Util::AbstractConfiguration & config) const
 {
-    const auto create_local_disk = [](const auto & path)
+    const auto create_local_disk = [](const std::filesystem::path & path)
     {
         if (!fs::exists(path))
             fs::create_directories(path);
 
-        auto disk = std::make_shared<DiskLocal>("LocalSnapshotDisk", path);
+        auto disk = std::make_shared<DiskLocal>("LocalSnapshotDisk", pathToString(path));
         disk->startup(false);
         return disk;
     };
 
     /// the most specialized path
     if (config.has("keeper_server.snapshot_storage_path"))
-        return create_local_disk(config.getString("keeper_server.snapshot_storage_path"));
+        return create_local_disk(pathFromString(config.getString("keeper_server.snapshot_storage_path")));
 
     if (config.has("keeper_server.snapshot_storage_disk"))
         return config.getString("keeper_server.snapshot_storage_disk");
 
     if (config.has("keeper_server.storage_path"))
-        return create_local_disk(std::filesystem::path{config.getString("keeper_server.storage_path")} / "snapshots");
+        return create_local_disk(pathFromString(config.getString("keeper_server.storage_path")) / "snapshots");
 
     if (standalone_keeper)
-        return create_local_disk(std::filesystem::path{config.getString("path", KEEPER_DEFAULT_PATH)} / "snapshots");
-    return create_local_disk(std::filesystem::path{config.getString("path", DBMS_DEFAULT_PATH)} / "coordination/snapshots");
+        return create_local_disk(pathFromString(config.getString("path", KEEPER_DEFAULT_PATH)) / "snapshots");
+    return create_local_disk(pathFromString(config.getString("path", DBMS_DEFAULT_PATH)) / "coordination/snapshots");
 }
 
 KeeperContext::Storage KeeperContext::getDataPathFromConfig(const String & config_elem, const Poco::Util::AbstractConfiguration & config) const
 {
-    const auto create_local_disk = [](const auto & path)
+    const auto create_local_disk = [](const std::filesystem::path & path)
     {
         if (!fs::exists(path))
             fs::create_directories(path);
 
-        auto disk = std::make_shared<DiskLocal>("LocalDataDisk", path);
+        auto disk = std::make_shared<DiskLocal>("LocalDataDisk", pathToString(path));
         disk->startup(false);
         return disk;
     };
 
     /// the most specialized path
     if (config.has(config_elem + ".data_storage_path"))
-        return create_local_disk(config.getString(config_elem + ".data_storage_path"));
+        return create_local_disk(pathFromString(config.getString(config_elem + ".data_storage_path")));
 
     if (config.has(config_elem + ".data_storage_disk"))
         return config.getString(config_elem + ".data_storage_disk");
 
     if (config.has(config_elem + ".storage_path"))
-        return create_local_disk(std::filesystem::path{config.getString(config_elem + ".storage_path")} / "data");
+        return create_local_disk(pathFromString(config.getString(config_elem + ".storage_path")) / "data");
 
     if (standalone_keeper)
-        return create_local_disk(std::filesystem::path{config.getString("path", KEEPER_DEFAULT_PATH)} / "data");
-    return create_local_disk(std::filesystem::path{config.getString("path", DBMS_DEFAULT_PATH)} / "coordination/data");
+        return create_local_disk(pathFromString(config.getString("path", KEEPER_DEFAULT_PATH)) / "data");
+    return create_local_disk(pathFromString(config.getString("path", DBMS_DEFAULT_PATH)) / "coordination/data");
 }
 
 KeeperContext::Storage KeeperContext::getStatePathFromConfig(const Poco::Util::AbstractConfiguration & config) const
 {
-    const auto create_local_disk = [](const auto & path)
+    const auto create_local_disk = [](const std::filesystem::path & path)
     {
         if (!fs::exists(path))
             fs::create_directories(path);
 
-        auto disk = std::make_shared<DiskLocal>("LocalStateFileDisk", path);
+        auto disk = std::make_shared<DiskLocal>("LocalStateFileDisk", pathToString(path));
         disk->startup(false);
         return disk;
     };
@@ -555,17 +558,17 @@ KeeperContext::Storage KeeperContext::getStatePathFromConfig(const Poco::Util::A
         return config.getString("keeper_server.state_storage_disk");
 
     if (config.has("keeper_server.storage_path"))
-        return create_local_disk(std::filesystem::path{config.getString("keeper_server.storage_path")});
+        return create_local_disk(pathFromString(config.getString("keeper_server.storage_path")));
 
     if (config.has("keeper_server.snapshot_storage_path"))
-        return create_local_disk(std::filesystem::path(config.getString("keeper_server.snapshot_storage_path")).parent_path());
+        return create_local_disk(pathFromString(config.getString("keeper_server.snapshot_storage_path")).parent_path());
 
     if (config.has("keeper_server.log_storage_path"))
-        return create_local_disk(std::filesystem::path(config.getString("keeper_server.log_storage_path")).parent_path());
+        return create_local_disk(pathFromString(config.getString("keeper_server.log_storage_path")).parent_path());
 
     if (standalone_keeper)
-        return create_local_disk(std::filesystem::path{config.getString("path", KEEPER_DEFAULT_PATH)});
-    return create_local_disk(std::filesystem::path{config.getString("path", DBMS_DEFAULT_PATH)} / "coordination");
+        return create_local_disk(pathFromString(config.getString("path", KEEPER_DEFAULT_PATH)));
+    return create_local_disk(pathFromString(config.getString("path", DBMS_DEFAULT_PATH)) / "coordination");
 }
 
 void KeeperContext::initializeFeatureFlags(const Poco::Util::AbstractConfiguration & config)
@@ -593,13 +596,14 @@ void KeeperContext::initializeFeatureFlags(const Poco::Util::AbstractConfigurati
         if (feature_flags.isEnabled(KeeperFeatureFlag::MULTI_READ))
             feature_flags.enableFeatureFlag(KeeperFeatureFlag::FILTERED_LIST);
         else
-            system_nodes_with_data[keeper_api_version_path] = toString(static_cast<uint8_t>(KeeperApiVersion::ZOOKEEPER_COMPATIBLE));
+            system_nodes_with_data[String(keeper_api_version_path)] = toString(static_cast<uint8_t>(KeeperApiVersion::ZOOKEEPER_COMPATIBLE));
 
-        system_nodes_with_data[keeper_api_feature_flags_path] = feature_flags.getFeatureFlags();
+        system_nodes_with_data[String(keeper_api_feature_flags_path)] = feature_flags.getFeatureFlags();
 
     }
 
     validateWriteSnapshotVersion(getCoordinationSettings());
+    validateWriteLogEntryVersion(getCoordinationSettings());
 
     if (feature_flags.isEnabled(KeeperFeatureFlag::CREATE_TTL))
     {
@@ -646,6 +650,16 @@ void KeeperContext::validateWriteSnapshotVersion(const CoordinationSettings & se
             static_cast<int>(SnapshotVersion::V9), write_version);
 }
 
+void KeeperContext::validateWriteLogEntryVersion(const CoordinationSettings & settings) const
+{
+    const uint64_t write_version = settings[CoordinationSetting::write_log_entry_version];
+
+    if (write_version > MAX_SUPPORTED_LOG_ENTRY_VERSION)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Unsupported write log entry version {} (must be between 0 and {})",
+            write_version, MAX_SUPPORTED_LOG_ENTRY_VERSION);
+}
+
 static UInt64 calculateMemorySoftLimit(const Poco::Util::AbstractConfiguration & config)
 {
     if (config.hasProperty("keeper_server.max_memory_usage_soft_limit"))
@@ -681,6 +695,7 @@ void KeeperContext::updateSettings(CoordinationSettingsPtr new_settings)
     /// The exception propagates to the config reloader, which logs it and keeps the
     /// previously applied settings.
     validateWriteSnapshotVersion(*merged);
+    validateWriteLogEntryVersion(*merged);
 
     std::lock_guard lock(settings_mutex);
     merged->version = next_coordination_settings_version++;

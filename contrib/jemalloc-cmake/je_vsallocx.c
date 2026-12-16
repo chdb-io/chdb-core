@@ -15,8 +15,13 @@
  * and route them to the real glibc free().
  */
 
+/* jemalloc no longer has the jemalloc_internal_includes.h umbrella header:
+ * include what is used, as its own sources now do. */
 #include "jemalloc/internal/jemalloc_preamble.h"
-#include "jemalloc/internal/jemalloc_internal_includes.h"
+#include "jemalloc/internal/util.h"
+#include "jemalloc/internal/jemalloc_init.h"
+#include "jemalloc/internal/jemalloc_internal_inlines_c.h"
+#include "jemalloc/internal/tsd.h"
 
 JEMALLOC_EXPORT size_t JEMALLOC_NOTHROW
 JEMALLOC_ATTR(pure)

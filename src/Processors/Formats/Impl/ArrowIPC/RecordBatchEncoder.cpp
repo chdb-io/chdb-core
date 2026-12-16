@@ -134,7 +134,7 @@ Int64 RecordBatchEncoder::appendValidityMap(const UInt8 * null_map, size_t num_r
     return countBytesInFilter(null_map, 0, num_rows);
 }
 
-void RecordBatchEncoder::appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end)
+void RecordBatchEncoder::appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end)
 {
     const size_t num_rows = end - begin;
     const UInt64 base = ch_offsets[static_cast<ssize_t>(begin) - 1];
@@ -232,7 +232,21 @@ void RecordBatchEncoder::encodeValues(
         case TypeIndex::Float32: appendFixedWidth<ColumnFloat32>(*this, column, begin, end); return;
         case TypeIndex::Float64: appendFixedWidth<ColumnFloat64>(*this, column, begin, end); return;
         case TypeIndex::Date32: appendFixedWidth<ColumnInt32>(*this, column, begin, end); return;
-        case TypeIndex::DateTime: appendFixedWidth<ColumnUInt32>(*this, column, begin, end); return;
+        case TypeIndex::DateTime:
+        {
+            if (!settings.arrow.output_datetime_as_timestamp)
+            {
+                appendFixedWidth<ColumnUInt32>(*this, column, begin, end);
+                return;
+            }
+            /// A timestamp in seconds is 64-bit.
+            const auto & data = assert_cast<const ColumnUInt32 &>(column).getData();
+            PODArray<Int64> timestamps(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                timestamps[i - begin] = data[i];
+            appendBuffer(timestamps.data(), timestamps.size() * sizeof(Int64));
+            return;
+        }
         case TypeIndex::Date:
         {
             if (settings.arrow.output_date_as_uint16)
@@ -532,7 +546,7 @@ void RecordBatchEncoder::encodeValues(
             appendOffsets(array_offsets, begin, end);
             const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
             encodeField(
-                ca.getData(), element_type, array_offsets[static_cast<ssize_t>(begin) - 1], array_offsets[end - 1]);
+                ca.getData(), element_type, array_offsets[static_cast<ssize_t>(begin) - 1], array_offsets[static_cast<ssize_t>(end) - 1]);
             return;
         }
         case TypeIndex::Tuple:
@@ -552,12 +566,16 @@ void RecordBatchEncoder::encodeValues(
 
             const auto & entries = assert_cast<const ColumnTuple &>(arr.getData());
             const size_t entries_begin = array_offsets[static_cast<ssize_t>(begin) - 1];
-            const size_t entries_end = array_offsets[end - 1];
+            const size_t entries_end = array_offsets[static_cast<ssize_t>(end) - 1];
             /// The entries struct node (non-nullable), then its key and value children.
             nodes.emplace_back(static_cast<Int64>(entries_end - entries_begin), 0);
             appendEmptyBuffer();
             const auto & map_type = assert_cast<const DataTypeMap &>(*type);
-            encodeField(entries.getColumn(0), map_type.getKeyType(), entries_begin, entries_end);
+            /// An Arrow map key must not be nullable, so a `Variant` key written as text writes NULL as JSON `null`.
+            if (isVariant(map_type.getKeyType()) && settings.arrow.output_variant_as_json_string)
+                encodeVariantAsJSONText(entries.getColumn(0), map_type.getKeyType(), entries_begin, entries_end, /*nullable=*/ false);
+            else
+                encodeField(entries.getColumn(0), map_type.getKeyType(), entries_begin, entries_end);
             encodeField(entries.getColumn(1), map_type.getValueType(), entries_begin, entries_end);
             return;
         }
@@ -694,9 +712,16 @@ void RecordBatchEncoder::encodeField(const IColumn & column, const DataTypePtr &
         return;
     }
 
-    if (settings.arrow.output_variant_as_string && isVariant(removeNullable(type)))
+    /// The Arrow `Null` type has no buffers at all: all its values are null.
+    if (settings.arrow.output_nothing_as_null && isNothing(removeNullable(type)))
     {
-        encodeVariantAsJSONText(column, type, begin, end);
+        nodes.emplace_back(static_cast<Int64>(end - begin), static_cast<Int64>(end - begin));
+        return;
+    }
+
+    if (isVariant(type) && settings.arrow.output_variant_as_json_string)
+    {
+        encodeVariantAsJSONText(column, type, begin, end, /*nullable=*/ true);
         return;
     }
 
@@ -730,35 +755,52 @@ void RecordBatchEncoder::encodeField(const IColumn & column, const DataTypePtr &
     encodeValues(*nested, nested_type, begin, end, null_map_column);
 }
 
-void RecordBatchEncoder::encodeVariantAsJSONText(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end)
+void RecordBatchEncoder::encodeVariantAsJSONText(
+    const IColumn & column, const DataTypePtr & type, size_t begin, size_t end, bool nullable)
 {
-    const IColumn * nested = &column;
-    DataTypePtr nested_type = type;
-    const NullMap * outer_null_map = nullptr;
-    if (type->isNullable())
-    {
-        const auto & nullable = assert_cast<const ColumnNullable &>(column);
-        outer_null_map = &nullable.getNullMapData();
-        nested = &nullable.getNestedColumn();
-        nested_type = removeNullable(type);
-    }
-
-    const auto & variant = assert_cast<const ColumnVariant &>(*nested);
+    const auto & variant_column = assert_cast<const ColumnVariant &>(column);
     const size_t num_rows = end - begin;
-    /// One flag per row of the range: `null_map[i]` is row `begin + i`.
-    PaddedPODArray<UInt8> null_map(num_rows);
-    bool has_nulls = false;
-    for (size_t i = 0; i < num_rows; ++i)
+
+    /// In a non-nullable field, a NULL value is written as its JSON text `null`.
+    auto null_map_column = ColumnUInt8::create(num_rows, static_cast<UInt8>(0));
+    auto & null_map = null_map_column->getData();
+    if (nullable)
     {
-        const size_t row = begin + i;
-        const UInt8 is_null = static_cast<UInt8>((outer_null_map && (*outer_null_map)[row]) || variant.isNullAt(row));
-        null_map[i] = is_null;
-        has_nulls |= is_null != 0;
+        for (size_t i = 0; i < num_rows; ++i)
+            null_map[i] = variant_column.isNullAt(begin + i);
     }
 
-    const UInt8 * null_map_ptr = has_nulls ? null_map.data() : nullptr;
-    nodes.emplace_back(static_cast<Int64>(num_rows), appendValidityMap(null_map_ptr, num_rows));
-    encodeAsJSONText(variant, nested_type, begin, end, null_map_ptr);
+    const Int64 null_count = appendValidity(nullable ? null_map_column.get() : nullptr, 0, num_rows);
+    nodes.emplace_back(static_cast<Int64>(num_rows), null_count);
+
+    const auto serialization = type->getDefaultSerialization();
+    PODArray<Int32> arrow_offsets(num_rows + 1);
+    arrow_offsets[0] = 0;
+    PODArray<char> data;
+    {
+        WriteBufferFromVector<PODArray<char>> buffer(data);
+        WriteBufferFromOwnString value;
+        String valid_utf8_scratch;
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            /// A NULL row is a zero-length slot.
+            if (!null_map[i])
+            {
+                value.restart();
+                serialization->serializeTextJSON(column, begin + i, value, settings);
+                /// An Arrow `Utf8` column must hold valid UTF-8, while a `String` alternative can hold arbitrary bytes.
+                const std::string_view valid = makeValidUTF8View(value.stringView(), valid_utf8_scratch);
+                buffer.write(valid.data(), valid.size());
+            }
+            const size_t total = buffer.count();
+            if (total > MAX_ARROW_BUFFER_SIZE)
+                throwValueDoesNotFitArrowBuffer(static_cast<Int64>(total));
+            arrow_offsets[i + 1] = static_cast<Int32>(total);
+        }
+        buffer.finalize();
+    }
+    appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
+    appendBuffer(data.data(), data.size());
 }
 
 void RecordBatchEncoder::encodeVariant(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end)
@@ -780,8 +822,8 @@ void RecordBatchEncoder::encodeVariant(const IColumn & column, const DataTypePtr
     /// `ColumnVariant::updateHashWithValueRange`), so the range maps to one contiguous child range per
     /// alternative, and the union offsets are rebased against that child's start.
     const size_t num_local = variant_column.getNumVariants();
-    std::vector<size_t> nested_begin(num_local, 0);
-    std::vector<size_t> nested_rows(num_local, 0);
+    VectorWithMemoryTracking<size_t> nested_begin(num_local, 0);
+    VectorWithMemoryTracking<size_t> nested_rows(num_local, 0);
     for (size_t row = begin; row != end; ++row)
     {
         const auto local = local_discriminators[row];

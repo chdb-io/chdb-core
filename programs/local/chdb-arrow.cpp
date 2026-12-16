@@ -3,99 +3,56 @@
 #include "ArrowStreamRegistry.h"
 
 #include <arrow/c/abi.h>
-#include <base/defines.h>
 
 #include <memory>
+#include <vector>
 
-namespace CHDB
+static bool canRegister(chdb_connection conn, const char * table_name)
 {
-
-struct PrivateData
-{
-    ArrowSchema * schema;
-    ArrowArray * array;
-    bool done = false;
-};
-
-static void EmptySchemaRelease(ArrowSchema * schema)
-{
-    schema->release = nullptr;
+    return table_name && checkConnectionValidity(reinterpret_cast<chdb_conn *>(conn));
 }
 
-static void EmptyArrayRelease(ArrowArray * array)
+/// Registers batches the caller keeps in memory. A failed registration never calls destroy.
+static chdb_state chdb_register_arrow_batches(
+    chdb_connection conn,
+    const char * table_name,
+    ArrowSchema * schema,
+    std::vector<ArrowArray *> batches,
+    void * user_data,
+    void (*destroy)(void *))
 {
-    array->release = nullptr;
-}
-
-static int GetSchema(struct ArrowArrayStream * stream, struct ArrowSchema * out)
-{
-	auto * private_data = static_cast<PrivateData *>((stream->private_data));
-	if (private_data->schema == nullptr)
-		return CHDBError;
-
-	*out = *private_data->schema;
-	out->release = EmptySchemaRelease;
-	return CHDBSuccess;
-}
-
-static int GetNext(struct ArrowArrayStream * stream, struct ArrowArray * out)
-{
-	auto * private_data = static_cast<PrivateData *>((stream->private_data));
-	*out = *private_data->array;
-	if (private_data->done)
-    {
-		out->release = nullptr;
-    }
-	else
-    {
-		out->release = EmptyArrayRelease;
-    }
-
-	private_data->done = true;
-	return CHDBSuccess;
-}
-
-static const char * GetLastError(struct ArrowArrayStream * /*stream*/)
-{
-	return nullptr;
-}
-
-static void Release(struct ArrowArrayStream * stream)
-{
-	if (stream->private_data != nullptr)
-		delete reinterpret_cast<PrivateData *>(stream->private_data);
-
-	stream->private_data = nullptr;
-	stream->release = nullptr;
-}
-
-void chdb_destroy_arrow_stream(ArrowArrayStream * arrow_stream)
-{
-    if (!arrow_stream)
-        return;
-
-    if (arrow_stream->release)
-        arrow_stream->release(arrow_stream);
-    chassert(!arrow_stream->release);
-
-    delete arrow_stream;
-}
-
-} // namespace CHDB
-
-static chdb_state chdb_inner_arrow_scan(
-    chdb_connection conn, const char * table_name,
-    chdb_arrow_stream arrow_stream, bool is_owner)
-{
-    if (!table_name || !arrow_stream)
+    if (!canRegister(conn, table_name) || !schema || !schema->release)
         return CHDBError;
+    for (const auto * batch : batches)
+        if (!batch || !batch->release || batch->n_children != schema->n_children)
+            return CHDBError;
 
-    auto * connection = reinterpret_cast<chdb_conn *>(conn);
-    if (!checkConnectionValidity(connection))
+    std::shared_ptr<CHDB::ArrowBatchesRegistration> registration;
+    try
+    {
+        registration = std::make_shared<CHDB::ArrowBatchesRegistration>(schema, std::move(batches), user_data, destroy);
+        if (CHDB::ArrowStreamRegistry::instance().add(String(table_name), registration))
+            return CHDBSuccess;
+    }
+    catch (...)
+    {
+    }
+
+    /// Not registered: the inputs, and user_data, stay with the caller.
+    if (registration)
+        registration->cancelDestroy();
+    return CHDBError;
+}
+
+chdb_state chdb_arrow_scan(
+    chdb_connection conn, const char * table_name,
+    chdb_arrow_stream arrow_stream)
+{
+    if (!canRegister(conn, table_name) || !arrow_stream)
         return CHDBError;
 
     auto * stream = reinterpret_cast<ArrowArrayStream *>(arrow_stream);
-    if (!stream->release || !stream->get_schema)
+    if (!stream->release || !stream->get_schema || !stream->get_next)
         return CHDBError;
 
     /// Only validates the stream; the schema is fetched again when the table is read.
@@ -108,7 +65,7 @@ static chdb_state chdb_inner_arrow_scan(
 
     try
     {
-        return CHDB::ArrowStreamRegistry::instance().registerArrowStream(String(table_name), stream, is_owner)
+        return CHDB::ArrowStreamRegistry::instance().add(String(table_name), std::make_shared<CHDB::ArrowStreamRegistration>(stream))
             ? CHDBSuccess : CHDBError;
     }
     catch (...)
@@ -117,58 +74,59 @@ static chdb_state chdb_inner_arrow_scan(
     }
 }
 
-chdb_state chdb_arrow_scan(
-    chdb_connection conn, const char * table_name,
-    chdb_arrow_stream arrow_stream)
-{
-    return chdb_inner_arrow_scan(conn, table_name, arrow_stream, false);
-}
-
 chdb_state chdb_arrow_array_scan(
     chdb_connection conn, const char * table_name,
     chdb_arrow_schema arrow_schema, chdb_arrow_array arrow_array)
 {
-    if (!arrow_schema || !arrow_array)
+    if (!arrow_array)
         return CHDBError;
 
-    ArrowArrayStream * stream = nullptr;
     try
     {
-        auto private_data = std::make_unique<CHDB::PrivateData>();
-        private_data->schema = reinterpret_cast<ArrowSchema *>(arrow_schema);
-        private_data->array = reinterpret_cast<ArrowArray *>(arrow_array);
-
-        stream = new ArrowArrayStream();
-        stream->get_schema = CHDB::GetSchema;
-        stream->get_next = CHDB::GetNext;
-        stream->get_last_error = CHDB::GetLastError;
-        stream->release = CHDB::Release;
-        stream->private_data = private_data.release();
+        return chdb_register_arrow_batches(
+            conn,
+            table_name,
+            reinterpret_cast<ArrowSchema *>(arrow_schema),
+            {reinterpret_cast<ArrowArray *>(arrow_array)},
+            nullptr,
+            nullptr);
     }
     catch (...)
     {
         return CHDBError;
     }
-
-    /// The registry takes the wrapper only on success; otherwise it is ours to free.
-    chdb_state state = chdb_inner_arrow_scan(conn, table_name, reinterpret_cast<chdb_arrow_stream>(stream), true);
-    if (state != CHDBSuccess)
-        CHDB::chdb_destroy_arrow_stream(stream);
-    return state;
 }
 
-chdb_state chdb_arrow_unregister_table(chdb_connection conn, const char * table_name)
+chdb_state chdb_arrow_register_table(
+    chdb_connection conn, const char * table_name,
+    chdb_arrow_schema arrow_schema, const chdb_arrow_array * batches, size_t n_batches,
+    void * user_data, void (*destroy)(void * user_data))
 {
-    if (!table_name)
-        return CHDBError;
-
-    auto * connection = reinterpret_cast<chdb_conn *>(conn);
-    if (!checkConnectionValidity(connection))
+    if (n_batches && !batches)
         return CHDBError;
 
     try
     {
-        CHDB::ArrowStreamRegistry::instance().unregisterArrowStream(String(table_name));
+        std::vector<ArrowArray *> arrays(n_batches);
+        for (size_t i = 0; i < n_batches; ++i)
+            arrays[i] = reinterpret_cast<ArrowArray *>(batches[i]);
+        return chdb_register_arrow_batches(
+            conn, table_name, reinterpret_cast<ArrowSchema *>(arrow_schema), std::move(arrays), user_data, destroy);
+    }
+    catch (...)
+    {
+        return CHDBError;
+    }
+}
+
+chdb_state chdb_arrow_unregister_table(chdb_connection conn, const char * table_name)
+{
+    if (!canRegister(conn, table_name))
+        return CHDBError;
+
+    try
+    {
+        CHDB::ArrowStreamRegistry::instance().remove(String(table_name));
         return CHDBSuccess;
     }
     catch (...)

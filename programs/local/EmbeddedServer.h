@@ -1,5 +1,7 @@
 #pragma once
 
+#include "EmbeddedKeeper.h"
+
 #include <Client/ClientApplicationBase.h>
 #include <Client/LocalConnection.h>
 
@@ -78,6 +80,8 @@ private:
     void logMergeTreeStateAtShutdown() const;
     void processConfig();
     void setupSystemLogs();
+    /// Whether the caller enabled system logs, which then are collected and kept in the path.
+    bool systemLogsRequested() const;
     void applyCmdOptions(ContextMutablePtr context);
     void initializeWithArgs(int argc, char ** argv);
     /// Startup options of a connection that joins this running instance: refuses the ones that would make its queries
@@ -102,5 +106,7 @@ private:
     String home_path;
     std::stringstream error_message_oss;
     SharedPtrContextHolder shared_context;
+    /// After the context: it is stopped before the context is destroyed, and before the directory lock is released.
+    std::unique_ptr<EmbeddedKeeper> embedded_keeper;
 };
 } // namespace DB

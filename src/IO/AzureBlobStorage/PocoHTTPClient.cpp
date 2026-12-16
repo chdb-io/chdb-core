@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
+#include <Common/timespanFromSeconds.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/ConnectionTimeouts.h>
@@ -97,7 +98,7 @@ class EmptyBodyStream : public Azure::Core::IO::BodyStream
 public:
     EmptyBodyStream() = default;
 
-    int64_t Length() const override
+    [[nodiscard]] int64_t Length() const override
     {
         return 0;
     }
@@ -127,7 +128,7 @@ public:
     {
     }
 
-    int64_t Length() const override
+    [[nodiscard]] int64_t Length() const override
     {
         return length;
     }
@@ -284,7 +285,7 @@ static ConnectionTimeouts getTimeoutsFromConfiguration(const PocoAzureHTTPClient
         .withSendTimeout(Poco::Timespan(client_configuration.request_timeout_ms * 1000))
         .withReceiveTimeout(Poco::Timespan(client_configuration.request_timeout_ms * 1000))
         .withTCPKeepAliveTimeout(Poco::Timespan(client_configuration.tcp_keep_alive_interval_ms * 1000))
-        .withHTTPKeepAliveTimeout(Poco::Timespan(client_configuration.http_keep_alive_timeout, 0))
+        .withHTTPKeepAliveTimeout(timespanFromSeconds(client_configuration.http_keep_alive_timeout))
         .withHTTPKeepAliveMaxRequests(client_configuration.http_keep_alive_max_requests);
 }
 
@@ -438,7 +439,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         for (const auto & header : extra_headers)
         {
             if (!header.value.empty())  // Skip empty headers
-                poco_request.set(header.name, header.value);
+                poco_request.set(header.name, String(header.value));
         }
 
         /// Some SDK clients (e.g. Key Vault) do not set the `Content-Length` header themselves
@@ -476,8 +477,14 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
             &connect_time
         );
 
+        const Poco::Net::HTTPHeaderLimits response_header_limits{
+            .fields = static_cast<int>(http_max_fields),
+            .name_length = static_cast<int>(http_max_field_name_size),
+            .value_length = static_cast<int>(http_max_field_value_size)};
+
         Stopwatch watch;
-        auto request_body = sendHTTPRequest(*session, poco_request, DBMS_DEFAULT_BUFFER_SIZE, &connect_time, &first_byte_time);
+        auto request_body = sendHTTPRequest(
+            *session, poco_request, DBMS_DEFAULT_BUFFER_SIZE, &connect_time, &first_byte_time, response_header_limits);
 
         observeLatency(method, AzureLatencyType::Connect, static_cast<HistogramMetrics::Value>(connect_time));
         observeLatency(method, first_byte_latency_type, static_cast<HistogramMetrics::Value>(first_byte_time));
@@ -509,10 +516,6 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
 
         // Get response
         Poco::Net::HTTPResponse poco_response;
-        poco_response.setFieldLimit(static_cast<int>(http_max_fields));
-        poco_response.setNameLengthLimit(static_cast<int>(http_max_field_name_size));
-        poco_response.setValueLengthLimit(static_cast<int>(http_max_field_value_size));
-
         auto response_body = receiveHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE);
 
         int status = static_cast<int>(poco_response.getStatus());

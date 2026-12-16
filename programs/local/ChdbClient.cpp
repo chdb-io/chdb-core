@@ -3,8 +3,10 @@
 #include <utility>
 #include <ChdbClient.h>
 #include <EmbeddedServer.h>
+#include <LocalFilesystemRestriction.h>
 #include <Client/Connection.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Session.h>
 #include <base/getFQDNOrHostName.h>
 #include <base/scope_guard.h>
@@ -13,6 +15,7 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/quoteString.h>
 #include <Common/SettingsChanges.h>
 #include <Core/Settings.h>
 #include <Core/Block.h>
@@ -46,6 +49,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int TABLE_ALREADY_EXISTS;
 }
 
 namespace Setting
@@ -91,7 +95,7 @@ ChdbClient::ChdbClient(EmbeddedServer & server_ref, int argc, char ** argv)
     python_table_cache = std::make_shared<CHDB::PythonTableCache>();
     session->setPythonTableCache(python_table_cache);
 #endif
-    session->authenticate("default", "", Poco::Net::SocketAddress{});
+    authenticate(argc, argv);
     global_context = session->makeSessionContext();
     global_context->setCurrentDatabase("default");
     global_context->setApplicationType(Context::ApplicationType::LOCAL);
@@ -108,6 +112,62 @@ ChdbClient::ChdbClient(EmbeddedServer & server_ref, int argc, char ** argv)
     initTTYBuffer(toProgressOption(getClientConfiguration().getString("progress", "default")),
         toProgressOption(getClientConfiguration().getString("progress-table", "default")));
     initKeystrokeInterceptor();
+}
+
+/// A connection without the `user` and `password` options runs as `default`. With either one it logs in as `user`
+/// (`default` when only `password` is given) and fails if the user does not exist or the password is wrong, instead
+/// of falling back to `default`.
+///
+/// A connection that restricts local filesystem access runs as the restricted user for its whole lifetime: grants are
+/// not settings, so no SET, RESET or SETTINGS clause can lift them, and every query context of the session inherits
+/// them. A restriction that cannot be honored fails the connection instead of leaving it unrestricted.
+void ChdbClient::authenticate(int argc, char ** argv)
+{
+    restrict_local_filesystem_access = CHDB::parseRestrictLocalFilesystemAccess(argc, argv);
+
+    std::optional<String> user;
+    std::optional<String> password;
+    for (const auto & [key, value] : EmbeddedServer::parseOptions(argc, argv))
+    {
+        if (key == "user")
+            user = value;
+        else if (key == "password")
+            password = value;
+    }
+    has_credentials = user || password;
+
+    if (!restrict_local_filesystem_access)
+    {
+        /// Logging in as the restricted user would apply the restriction while the connection reports none.
+        if (user == CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "User {} is reserved for connections with {}=1",
+                CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER, CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION);
+        session->authenticate(user.value_or("default"), password.value_or(""), Poco::Net::SocketAddress{});
+        return;
+    }
+
+    /// The restricted user is made from `default`; another user's grants would not be restricted.
+    if (has_credentials)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot combine {} with the user and password options: a restricted connection always runs as user {}",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION, CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER);
+
+    const auto restricted_user_id = CHDB::getRestrictedLocalFilesystemUserID();
+    if (!restricted_user_id)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot honor {}: the engine has no user without local filesystem access, see the log for the reason",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION);
+
+    session->authenticate(String(CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER), "", Poco::Net::SocketAddress{});
+    if (session->getUserID() != restricted_user_id)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot honor {}: user {} is not the one the engine created",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION, CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER);
 }
 
 std::unique_ptr<ChdbClient> ChdbClient::create(EmbeddedServer & server_ref, int argc, char ** argv)
@@ -133,8 +193,12 @@ void ChdbClient::applyCmdSettings(int argc, char ** argv)
         return;
 
     auto changes = EmbeddedServer::parseQuerySettingChanges(argc, argv);
-    if (!changes.empty())
-        global_context->applySettingsChanges(changes);
+    if (changes.empty())
+        return;
+    /// A user logged in with credentials keeps its settings constraints, as for SET.
+    if (has_credentials)
+        global_context->checkSettingsConstraints(changes, SettingSource::QUERY);
+    global_context->applySettingsChanges(changes);
 }
 
 ChdbClient::~ChdbClient()
@@ -271,10 +335,36 @@ std::string_view connectionParameterName(std::string_view key)
 }
 }
 
+void ChdbClient::addTemporaryTable(const String & name, const std::function<StoragePtr(const StorageID &)> & creator)
+{
+    std::lock_guard<std::mutex> lock(client_mutex);
+    if (global_context->findExternalTable(name))
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Temporary table {} already exists", backQuoteIfNeed(name));
+    global_context->addExternalTable(name, std::make_shared<TemporaryTableHolder>(global_context, creator));
+}
+
+std::shared_ptr<TemporaryTableHolder> ChdbClient::takeTemporaryTable(const String & name, const std::function<bool(const IStorage &)> & accept)
+{
+    std::lock_guard<std::mutex> lock(client_mutex);
+    auto holder = global_context->findExternalTable(name);
+    if (!holder || !accept(*holder->getTable()))
+        return nullptr;
+    auto removed = global_context->removeExternalTable(name);
+    /// The last query's context holds a copy of the session's temporary tables. Queries release
+    /// theirs as they finish, but a streaming query keeps its context until the next query, so
+    /// release it here unless a stream still runs.
+    if (connection && !streaming_query_context && !streaming_insert_context)
+        static_cast<LocalConnection *>(connection.get())->resetQueryContext();
+    return removed;
+}
+
 void ChdbClient::setConnectionSetting(const String & key, const String * value)
 {
     auto name = connectionParameterName(key);
     std::lock_guard<std::mutex> lock(client_mutex);
+
+    if (key == CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} is fixed when the connection is created", key);
 
     /// The insert restores its settings snapshot when it ends, undoing this.
     if (streaming_insert_context)
@@ -312,6 +402,13 @@ void ChdbClient::setConnectionSetting(const String & key, const String * value)
 bool ChdbClient::getConnectionSetting(const String & key, String & value) const
 {
     std::lock_guard<std::mutex> lock(client_mutex);
+
+    /// Lets a host confirm the restriction is in force: versions without the option know no such key.
+    if (key == CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION)
+    {
+        value = restrict_local_filesystem_access ? "1" : "0";
+        return true;
+    }
 
     if (auto name = connectionParameterName(key); !name.empty())
     {
@@ -499,8 +596,8 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
 
         if (!parseQueryTextWithOutputFormat(query_str, format_str))
         {
-#if USE_PYTHON
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
             python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
             return std::make_unique<CHDB::MaterializedQueryResult>(getErrorMsg());
@@ -524,8 +621,8 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
                 rows_written,
                 bytes_written);
             takeResultSchema(*res);
-#if USE_PYTHON
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
             python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
             return res;
@@ -541,26 +638,26 @@ CHDB::QueryResultPtr ChdbClient::executeMaterializedQuery(
             rows_written,
             bytes_written);
         takeResultSchema(*res);
-#if USE_PYTHON
         (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return res;
     }
     catch (const Exception & e)
     {
-#if USE_PYTHON
         if (connection)
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return std::make_unique<CHDB::MaterializedQueryResult>(getExceptionMessage(e, print_stack_trace));
     }
     catch (...)
     {
-#if USE_PYTHON
         if (connection)
             (static_cast<LocalConnection *>(connection.get()))->resetQueryContext();
+#if USE_PYTHON
         python_table_cache->releaseQueryableObjs(py_tables_token);
 #endif
         return std::make_unique<CHDB::MaterializedQueryResult>(getCurrentExceptionMessage(print_stack_trace));
@@ -990,7 +1087,8 @@ void ChdbClient::runInsertStreamWorker(const CHDB::InsertStreamContextPtr & ctx)
 
         Block sample;
         ColumnsDescription columns;
-        if (!receiveSampleBlock(sample, columns, ctx->parsed_query))
+        /// false: return at the first Data packet, as before; upstream passes false for local connections too.
+        if (!receiveSampleBlock(sample, columns, ctx->parsed_query, /*wait_for_timezone_update=*/ false))
         {
             /// receiveSampleBlock stored the real cause in server_exception (via
             /// onReceiveExceptionFromServer) but, unlike the query paths, does not

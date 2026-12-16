@@ -1,3 +1,6 @@
+#include <Common/DimensionalMetrics.h>
+#include <Common/ErrorCodes.h>
+#include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
 #include <Common/setThreadName.h>
@@ -29,6 +32,11 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueTaggedObjects;
 }
 
+namespace DimensionalMetrics
+{
+    extern MetricFamily & ObjectStorageQueueFailures;
+}
+
 namespace DB
 {
 
@@ -42,8 +50,8 @@ namespace FailPoints
 namespace S3AuthSetting
 {
     extern const S3AuthSettingsString access_key_id;
-    extern const S3AuthSettingsString secret_access_key;
-    extern const S3AuthSettingsString session_token;
+    extern const S3AuthSettingsSecretString secret_access_key;
+    extern const S3AuthSettingsSecretString session_token;
     extern const S3AuthSettingsString role_arn;
     extern const S3AuthSettingsString role_session_name;
     extern const S3AuthSettingsString external_id;
@@ -52,8 +60,9 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString metadata_service;
     extern const S3AuthSettingsString request_token_path;
     extern const S3AuthSettingsString google_adc_client_id;
-    extern const S3AuthSettingsString google_adc_client_secret;
-    extern const S3AuthSettingsString google_adc_refresh_token;
+    extern const S3AuthSettingsSecretString google_adc_client_secret;
+    extern const S3AuthSettingsSecretString google_adc_refresh_token;
+    extern const S3AuthSettingsSecretString google_service_account_key;
     extern const S3AuthSettingsS3UriStyle uri_style;
 }
 
@@ -72,17 +81,34 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
 }
 
+/// The number of `objects` which are not in `successful_objects`: the objects for which the action did not complete.
+static size_t countObjectsNotIn(const StoredObjects & objects, const StoredObjects & successful_objects)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> successful_paths;
+    successful_paths.reserve(successful_objects.size());
+    for (const auto & object : successful_objects)
+        successful_paths.insert(object.remote_path);
+
+    size_t count = 0;
+    for (const auto & object : objects)
+        if (!successful_paths.contains(object.remote_path))
+            ++count;
+    return count;
+}
+
 ObjectStorageQueuePostProcessor::ObjectStorageQueuePostProcessor(
     ContextPtr context_,
     ObjectStorageType type_,
     ObjectStoragePtr object_storage_,
     String engine_name_,
+    const StorageID & storage_id_,
     const ObjectStorageQueueTableMetadata & table_metadata_,
     AfterProcessingSettings settings_)
     : WithContext(context_)
     , type(type_)
     , object_storage(object_storage_)
     , engine_name(engine_name_)
+    , storage_id(storage_id_)
     , table_metadata(table_metadata_)
     , settings(std::move(settings_))
     , log(getLogger("ObjectStorageQueuePostProcessor"))
@@ -130,23 +156,37 @@ void ObjectStorageQueuePostProcessor::process(
                 objects.size(),
                 getExceptionMessage(std::current_exception(), /*with_stacktrace=*/ false)
             );
+            countFailedObjects(countObjectsNotIn(objects, successful_objects));
         }
     }
     else if (after_processing_action == ObjectStorageQueueAction::MOVE)
     {
-        switch (type)
+        /// Objects whose failure was already counted one by one by the move functions.
+        std::atomic<size_t> counted_failed_objects = 0;
+        try
         {
-            case ObjectStorageType::Azure:
-                moveAzureBlobs(objects, successful_objects);
-                break;
-            case ObjectStorageType::S3:
-                moveS3Objects(objects, successful_objects);
-                break;
-            default:
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "After processing move not allowed for storage type {}, only Azure and S3 supported",
-                    type);
+            switch (type)
+            {
+                case ObjectStorageType::Azure:
+                    moveAzureBlobs(objects, successful_objects, counted_failed_objects);
+                    break;
+                case ObjectStorageType::S3:
+                    moveS3Objects(objects, successful_objects, counted_failed_objects);
+                    break;
+                default:
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "After processing move not allowed for storage type {}, only Azure and S3 supported",
+                        type);
+            }
+        }
+        catch (...)
+        {
+            /// The move stopped for the whole batch: count the objects that were not moved and not counted yet.
+            const size_t not_moved = countObjectsNotIn(objects, successful_objects);
+            const size_t already_counted = counted_failed_objects.load();
+            countFailedObjects(not_moved > already_counted ? not_moved - already_counted : 0);
+            throw;
         }
     }
     else if (after_processing_action == ObjectStorageQueueAction::TAG)
@@ -170,6 +210,7 @@ void ObjectStorageQueuePostProcessor::process(
                 objects.size(),
                 getExceptionMessage(std::current_exception(), /*with_stacktrace=*/ false)
             );
+            countFailedObjects(countObjectsNotIn(objects, successful_objects));
         }
 #else
         throw Exception(
@@ -186,6 +227,17 @@ void ObjectStorageQueuePostProcessor::process(
             ObjectStorageQueueTableMetadata::actionToString(after_processing_action));
     }
 
+}
+
+void ObjectStorageQueuePostProcessor::countFailedObjects(size_t count) const
+{
+    if (!count)
+        return;
+
+    DimensionalMetrics::add(
+        DimensionalMetrics::ObjectStorageQueueFailures,
+        {storage_id.getDatabaseName(), storage_id.getTableName(), "after_processing", String(ErrorCodes::getName(getCurrentExceptionCode()))},
+        static_cast<DimensionalMetrics::Value>(count));
 }
 
 static constexpr size_t post_process_initial_backoff_ms = 100;
@@ -224,15 +276,29 @@ void ObjectStorageQueuePostProcessor::doWithRetries(std::function<void()> action
     }
 }
 
+/// The base name of an object-storage key. Not `fileName()`: an object key is not a filesystem path,
+/// so `/` is its only separator and a backslash is an ordinary character of the key.
+static String objectKeyBaseName(const String & remote_path)
+{
+    const auto separator_pos = remote_path.rfind('/');
+    return separator_pos == String::npos ? remote_path : remote_path.substr(separator_pos + 1);
+}
+
 static StoredObject applyMovePrefixIfPresent(const StoredObject & src, const String & move_prefix, bool preserve_path)
 {
     if (move_prefix.empty())
     {
         return src;
     }
-    const String suffix = preserve_path ? src.remote_path : fileName(src.remote_path);
+    const String suffix = preserve_path ? src.remote_path : objectKeyBaseName(src.remote_path);
     chassert(!suffix.starts_with('/'));
-    const String remote_path = fs::path(move_prefix) / suffix;
+    /// Joined by hand rather than through `std::filesystem::path`, which would append the host's
+    /// preferred separator (a backslash on Windows) and re-encode a non-ASCII key through the
+    /// active code page.
+    String remote_path = move_prefix;
+    if (!remote_path.ends_with('/'))
+        remote_path += '/';
+    remote_path += suffix;
     return StoredObject(remote_path);
 }
 
@@ -275,7 +341,8 @@ void ObjectStorageQueuePostProcessor::moveWithinBucket(
     const StoredObjects & objects,
     const String & move_prefix,
     bool preserve_path,
-    StoredObjects & successful_objects) const
+    StoredObjects & successful_objects,
+    std::atomic<size_t> & counted_failed_objects) const
 {
     auto read_settings = getReadSettings();
     auto write_settings = getWriteSettings();
@@ -329,6 +396,8 @@ void ObjectStorageQueuePostProcessor::moveWithinBucket(
                         object_from.remote_path,
                         getExceptionMessage(std::current_exception(), /*with_stacktrace=*/ false)
                     );
+                    countFailedObjects(1);
+                    ++counted_failed_objects;
                 }
             });
 
@@ -355,12 +424,13 @@ void ObjectStorageQueuePostProcessor::moveWithinBucket(
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueMovedObjects, moved_objects);
 }
 
-void ObjectStorageQueuePostProcessor::moveS3Objects(const StoredObjects & objects, StoredObjects & successful_objects) const
+void ObjectStorageQueuePostProcessor::moveS3Objects(
+    const StoredObjects & objects, StoredObjects & successful_objects, std::atomic<size_t> & counted_failed_objects) const
 {
 #if USE_AWS_S3
     const String & move_uri = settings.after_processing_move_uri;
     const String & move_access_key_id = settings.after_processing_move_access_key_id;
-    const String & move_secret_access_key = settings.after_processing_move_secret_access_key;
+    const SecretString & move_secret_access_key = settings.after_processing_move_secret_access_key;
     const String & move_prefix = settings.after_processing_move_prefix;
 
     if (!move_uri.empty() || !move_access_key_id.empty() || !move_secret_access_key.empty())
@@ -400,6 +470,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(const StoredObjects & object
             s3_settings->auth_settings[S3AuthSetting::google_adc_client_id] = "";
             s3_settings->auth_settings[S3AuthSetting::google_adc_client_secret] = "";
             s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token] = "";
+            s3_settings->auth_settings[S3AuthSetting::google_service_account_key] = "";
             /// The move uses its own explicit keys, so also drop the request-auth material (headers/access
             /// headers and SSE-C/SSE-KMS keys) merged from the server `<s3>` config: otherwise the server's
             /// headers or encryption keys would be sent to the user-supplied move destination.
@@ -472,6 +543,8 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(const StoredObjects & object
                         object_from.remote_path,
                         getExceptionMessage(std::current_exception(), /*with_stacktrace=*/ false)
                     );
+                    countFailedObjects(1);
+                    ++counted_failed_objects;
                 }
             }
             ProfileEvents::increment(ProfileEvents::ObjectStorageQueueMovedObjects, moved_objects);
@@ -483,7 +556,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(const StoredObjects & object
     }
     else if (!move_prefix.empty())
     {
-        moveWithinBucket(objects, move_prefix, settings.after_processing_move_preserve_path, successful_objects);
+        moveWithinBucket(objects, move_prefix, settings.after_processing_move_preserve_path, successful_objects, counted_failed_objects);
     }
     else
     {
@@ -492,10 +565,12 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(const StoredObjects & object
 #else
     UNUSED(objects);
     UNUSED(successful_objects);
+    UNUSED(counted_failed_objects);
 #endif
 }
 
-void ObjectStorageQueuePostProcessor::moveAzureBlobs(const StoredObjects & objects, StoredObjects & successful_objects) const
+void ObjectStorageQueuePostProcessor::moveAzureBlobs(
+    const StoredObjects & objects, StoredObjects & successful_objects, std::atomic<size_t> & counted_failed_objects) const
 {
 #if USE_AZURE_BLOB_STORAGE
     const String & move_connection_string = settings.after_processing_move_connection_string;
@@ -577,6 +652,8 @@ void ObjectStorageQueuePostProcessor::moveAzureBlobs(const StoredObjects & objec
                         object_from.remote_path,
                         getExceptionMessage(std::current_exception(), /*with_stacktrace=*/ false)
                     );
+                    countFailedObjects(1);
+                    ++counted_failed_objects;
                 }
             }
             ProfileEvents::increment(ProfileEvents::ObjectStorageQueueMovedObjects, moved_objects);
@@ -588,7 +665,7 @@ void ObjectStorageQueuePostProcessor::moveAzureBlobs(const StoredObjects & objec
     }
     else if (!move_prefix.empty())
     {
-        moveWithinBucket(objects, move_prefix, settings.after_processing_move_preserve_path, successful_objects);
+        moveWithinBucket(objects, move_prefix, settings.after_processing_move_preserve_path, successful_objects, counted_failed_objects);
     }
     else
     {
@@ -597,6 +674,7 @@ void ObjectStorageQueuePostProcessor::moveAzureBlobs(const StoredObjects & objec
 #else
     UNUSED(objects);
     UNUSED(successful_objects);
+    UNUSED(counted_failed_objects);
 #endif
 }
 

@@ -3,6 +3,7 @@
 #include "PythonConversion.h"
 #include "PythonImporter.h"
 #include "ColumnVectorHelper.h"
+#include <algorithm>
 #include <string_view>
 #include <stringzilla/stringzilla.h>
 
@@ -21,6 +22,9 @@
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Processors/Chunk.h>
+#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
+#include <arrow/array.h>
 #include <base/TypeName.h>
 #include <base/defines.h>
 #include <Common/assert_cast.h>
@@ -239,11 +243,98 @@ ColumnPtr PandasScan::scanObject(
     return column;
 }
 
+/// `part` lies within one chunk: ArrowColumnToCHColumn merges the dictionaries of a
+/// column's chunks without remapping their indices, so a dictionary column spanning two
+/// chunks would be misread. ArrowTableReader likewise converts one record batch at a time,
+/// with these settings.
+static ColumnPtr convertArrowPart(const std::shared_ptr<arrow::Array> & part, const DataTypePtr & type, const FormatSettings & format_settings)
+{
+    static const String name = "values";
+    const auto rows = part->length();
+    auto table = arrow::Table::Make(
+        arrow::schema({arrow::field(name, part->type())}), {std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{part}, part->type())}, rows);
+
+    Block header{ColumnWithTypeAndName(type, name)};
+    ArrowColumnToCHColumn converter(
+        header,
+        "Arrow",
+        format_settings,
+        std::nullopt,
+        std::nullopt,
+        format_settings.arrow.allow_missing_columns,
+        format_settings.null_as_default,
+        format_settings.date_time_overflow_behavior,
+        format_settings.parquet.allow_geoparquet_parser,
+        format_settings.arrow.case_insensitive_column_matching,
+        false);
+    return converter.arrowTableToCHChunk(table, static_cast<size_t>(rows), nullptr).getColumns().front();
+}
+
+ColumnPtr PandasScan::scanArrowColumn(
+    const ColumnWrapper & col_wrap,
+    const size_t cursor,
+    const size_t count,
+    const DataTypePtr & type,
+    const FormatSettings & format_settings)
+{
+    const size_t end = cursor + count;
+    const auto & chunks = col_wrap.arrow_values->chunks();
+    const auto & chunk_ends = col_wrap.arrow_chunk_ends;
+    ColumnPtr first;
+    MutableColumnPtr merged;
+    for (auto it = std::upper_bound(chunk_ends.begin(), chunk_ends.end(), cursor); it != chunk_ends.end(); ++it)
+    {
+        const size_t chunk_index = it - chunk_ends.begin();
+        const size_t chunk_begin = chunk_index == 0 ? 0 : chunk_ends[chunk_index - 1];
+        const size_t from = std::max(cursor, chunk_begin);
+        const size_t to = std::min(end, *it);
+        if (from < to)
+        {
+            auto part = convertArrowPart(
+                chunks[chunk_index]->Slice(static_cast<int64_t>(from - chunk_begin), static_cast<int64_t>(to - from)),
+                type,
+                format_settings);
+            if (merged)
+                merged->insertRangeFrom(*part, 0, part->size());
+            else if (first)
+            {
+                merged = IColumn::mutate(std::move(first));
+                merged->reserve(count);
+                merged->insertRangeFrom(*part, 0, part->size());
+            }
+            else
+                first = std::move(part);
+        }
+        if (*it >= end)
+            break;
+    }
+
+    if (merged)
+        return merged;
+    return first ? first : type->createColumn();
+}
+
+static bool containsArrowDictionary(const arrow::DataType & type)
+{
+    if (type.id() == arrow::Type::DICTIONARY)
+        return true;
+    for (const auto & field : type.fields())
+        if (containsArrowDictionary(*field->type()))
+            return true;
+    return false;
+}
+
+bool PandasScan::hasArrowDictionary(const ColumnWrapper & col_wrap)
+{
+    return col_wrap.arrow_values && containsArrowDictionary(*col_wrap.arrow_values->type());
+}
+
 void PandasScan::scanObject(
     const size_t cursor,
     const size_t count,
     const FormatSettings & format_settings,
     const void * buf,
+    ssize_t stride,
     MutableColumnPtr & column)
 {
     auto * object_array = static_cast<PyObject **>(const_cast<void *>(buf));
@@ -252,7 +343,7 @@ void PandasScan::scanObject(
 
     innerScanObject(
         cursor, count, format_settings, serialization, object_array, column,
-        WhichDataType(TypeIndex::Object), sizeof(PyObject *));
+        WhichDataType(TypeIndex::Object), stride);
 }
 
 void PandasScan::innerScanObject(
@@ -263,7 +354,7 @@ void PandasScan::innerScanObject(
     PyObject ** objects,
     MutableColumnPtr & column,
     WhichDataType which,
-    size_t stride)
+    ssize_t stride)
 {
     /// stride == 0 is a numpy broadcast view over a single element: multiplying
     /// by the raw stride re-reads element 0, which is exactly what broadcast
@@ -281,7 +372,7 @@ void PandasScan::innerScanObject(
 
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 auto handle = py::handle(obj_ptr);
                 if (!py::isinstance<py::dict>(handle))
                 {
@@ -322,7 +413,7 @@ void PandasScan::innerScanObject(
                         string_chars_ptr->reserve(reserve_size);
                 }
 
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 auto handle = py::handle(obj_ptr);
 
                 bool is_null = false;
@@ -359,7 +450,7 @@ void PandasScan::innerScanObject(
 
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 auto handle = py::handle(obj_ptr);
 
                 if (isMissingValue(handle))
@@ -405,7 +496,7 @@ void PandasScan::innerScanObject(
             py::gil_scoped_acquire acquire;
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 scanIntegerColumn<Int64>(py::handle(obj_ptr), column);
             }
             break;
@@ -415,7 +506,7 @@ void PandasScan::innerScanObject(
             py::gil_scoped_acquire acquire;
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 scanIntegerColumn<Int32>(py::handle(obj_ptr), column);
             }
             break;
@@ -425,7 +516,7 @@ void PandasScan::innerScanObject(
             py::gil_scoped_acquire acquire;
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 scanIntegerColumn<UInt64>(py::handle(obj_ptr), column);
             }
             break;
@@ -440,7 +531,7 @@ void PandasScan::innerScanObject(
 
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 auto handle = py::handle(obj_ptr);
 
                 if (isMissingValue(handle))
@@ -470,7 +561,7 @@ void PandasScan::innerScanObject(
 
             for (size_t i = cursor; i < cursor + count; ++i)
             {
-                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + i * stride);
+                auto * obj_ptr = *reinterpret_cast<PyObject * const *>(base_ptr + static_cast<ssize_t>(i) * stride);
                 auto handle = py::handle(obj_ptr);
 
                 if (isMissingValue(handle))
@@ -514,15 +605,15 @@ void PandasScan::innerScanFloat(
     const T * ptr,
     const bool * mask_ptr,
     DB::MutableColumnPtr & column,
-    size_t stride,
-    size_t mask_stride)
+    ssize_t stride,
+    ssize_t mask_stride)
 {
     auto & nullable_column = typeid_cast<ColumnNullable &>(*column);
     auto data_column = nullable_column.getNestedColumnPtr()->assumeMutable();
     auto & null_map = nullable_column.getNullMapData();
 
-    const bool data_contiguous = (stride == sizeof(T));
-    const bool mask_contiguous = (mask_stride == sizeof(bool));
+    const bool data_contiguous = (stride == static_cast<ssize_t>(sizeof(T)));
+    const bool mask_contiguous = (mask_stride == static_cast<ssize_t>(sizeof(bool)));
 
     if (data_contiguous && (mask_ptr == nullptr || mask_contiguous))
     {
@@ -551,19 +642,19 @@ void PandasScan::innerScanFloat(
         const auto * mask_base = reinterpret_cast<const char *>(mask_ptr);
         for (size_t i = cursor; i < cursor + count; ++i)
         {
-            T value = *reinterpret_cast<const T *>(base_ptr + i * stride);
+            T value = *reinterpret_cast<const T *>(base_ptr + static_cast<ssize_t>(i) * stride);
             container.push_back(value);
 
             if (mask_ptr != nullptr)
-                null_map.push_back(*reinterpret_cast<const bool *>(mask_base + i * mask_stride) ? 1 : 0);
+                null_map.push_back(*reinterpret_cast<const bool *>(mask_base + static_cast<ssize_t>(i) * mask_stride) ? 1 : 0);
             else
                 null_map.push_back(std::isnan(value) ? 1 : 0);
         }
     }
 }
 
-template void PandasScan::innerScanFloat<Float32>(const size_t, const size_t, const Float32 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanFloat<Float64>(const size_t, const size_t, const Float64 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
+template void PandasScan::innerScanFloat<Float32>(const size_t, const size_t, const Float32 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanFloat<Float64>(const size_t, const size_t, const Float64 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
 
 template <typename T>
 void PandasScan::innerScanNumeric(
@@ -572,15 +663,15 @@ void PandasScan::innerScanNumeric(
     const T * data_ptr,
     const bool * mask_ptr,
     DB::MutableColumnPtr & column,
-    size_t stride,
-    size_t mask_stride)
+    ssize_t stride,
+    ssize_t mask_stride)
 {
     auto & nullable_column = typeid_cast<ColumnNullable &>(*column);
     auto data_column = nullable_column.getNestedColumnPtr()->assumeMutable();
     auto & null_map = nullable_column.getNullMapData();
 
-    const bool data_contiguous = (stride == sizeof(T));
-    const bool mask_contiguous = (mask_stride == sizeof(bool));
+    const bool data_contiguous = (stride == static_cast<ssize_t>(sizeof(T)));
+    const bool mask_contiguous = (mask_stride == static_cast<ssize_t>(sizeof(bool)));
 
     if (data_contiguous && mask_contiguous)
     {
@@ -607,12 +698,12 @@ void PandasScan::innerScanNumeric(
 
         for (size_t i = cursor; i < cursor + count; ++i)
         {
-            T value = *reinterpret_cast<const T *>(data_base + i * stride);
+            T value = *reinterpret_cast<const T *>(data_base + static_cast<ssize_t>(i) * stride);
             container.push_back(value);
 
             if (mask_ptr != nullptr)
             {
-                bool is_null = *reinterpret_cast<const bool *>(mask_base + i * mask_stride);
+                bool is_null = *reinterpret_cast<const bool *>(mask_base + static_cast<ssize_t>(i) * mask_stride);
                 null_map.push_back(is_null ? 1 : 0);
             }
             else
@@ -623,27 +714,27 @@ void PandasScan::innerScanNumeric(
     }
 }
 
-template void PandasScan::innerScanNumeric<Int8>(const size_t, const size_t, const Int8 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<Int16>(const size_t, const size_t, const Int16 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<Int32>(const size_t, const size_t, const Int32 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<Int64>(const size_t, const size_t, const Int64 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<UInt8>(const size_t, const size_t, const UInt8 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<UInt16>(const size_t, const size_t, const UInt16 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<UInt32>(const size_t, const size_t, const UInt32 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
-template void PandasScan::innerScanNumeric<UInt64>(const size_t, const size_t, const UInt64 *, const bool *, DB::MutableColumnPtr &, size_t, size_t);
+template void PandasScan::innerScanNumeric<Int8>(const size_t, const size_t, const Int8 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<Int16>(const size_t, const size_t, const Int16 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<Int32>(const size_t, const size_t, const Int32 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<Int64>(const size_t, const size_t, const Int64 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<UInt8>(const size_t, const size_t, const UInt8 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<UInt16>(const size_t, const size_t, const UInt16 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<UInt32>(const size_t, const size_t, const UInt32 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
+template void PandasScan::innerScanNumeric<UInt64>(const size_t, const size_t, const UInt64 *, const bool *, DB::MutableColumnPtr &, ssize_t, ssize_t);
 
 void PandasScan::innerScanDateTime64(
     const size_t cursor,
     const size_t count,
     const Int64 * ptr,
     DB::MutableColumnPtr & column,
-    size_t stride)
+    ssize_t stride)
 {
     auto & nullable_column = typeid_cast<ColumnNullable &>(*column);
     auto data_column = nullable_column.getNestedColumnPtr()->assumeMutable();
     auto & null_map = nullable_column.getNullMapData();
 
-    if (stride == sizeof(Int64))
+    if (stride == static_cast<ssize_t>(sizeof(Int64)))
     {
         ColumnVectorHelper * helper = static_cast<ColumnVectorHelper *>(data_column.get());
         const Int64 * start = ptr + cursor;
@@ -662,7 +753,7 @@ void PandasScan::innerScanDateTime64(
         const auto * base_ptr = reinterpret_cast<const char *>(ptr);
         for (size_t i = cursor; i < cursor + count; ++i)
         {
-            Int64 value = *reinterpret_cast<const Int64 *>(base_ptr + i * stride);
+            Int64 value = *reinterpret_cast<const Int64 *>(base_ptr + static_cast<ssize_t>(i) * stride);
             container.push_back(DateTime64(value));
             bool is_nat = value <= std::numeric_limits<Int64>::min();
             null_map.push_back(is_nat ? 1 : 0);
@@ -675,13 +766,13 @@ void PandasScan::innerScanInterval(
     const size_t count,
     const Int64 * ptr,
     DB::MutableColumnPtr & column,
-    size_t stride)
+    ssize_t stride)
 {
     auto & nullable_column = typeid_cast<ColumnNullable &>(*column);
     auto data_column = nullable_column.getNestedColumnPtr()->assumeMutable();
     auto & null_map = nullable_column.getNullMapData();
 
-    if (stride == sizeof(Int64))
+    if (stride == static_cast<ssize_t>(sizeof(Int64)))
     {
         ColumnVectorHelper * helper = static_cast<ColumnVectorHelper *>(data_column.get());
         const Int64 * start = ptr + cursor;
@@ -700,7 +791,7 @@ void PandasScan::innerScanInterval(
         const auto * base_ptr = reinterpret_cast<const char *>(ptr);
         for (size_t i = cursor; i < cursor + count; ++i)
         {
-            Int64 value = *reinterpret_cast<const Int64 *>(base_ptr + i * stride);
+            Int64 value = *reinterpret_cast<const Int64 *>(base_ptr + static_cast<ssize_t>(i) * stride);
             container.push_back(value);
             bool is_nat = value <= std::numeric_limits<Int64>::min();
             null_map.push_back(is_nat ? 1 : 0);
@@ -1160,7 +1251,7 @@ void PandasScan::innerScanCategory(
     const T * codes_ptr,
     const ColumnUniquePtr & category_unique,
     MutableColumnPtr & column,
-    size_t stride)
+    ssize_t stride)
 {
     /// stride == 0 is a numpy broadcast view over a single element: multiplying
     /// by the raw stride re-reads element 0, which is exactly what broadcast
@@ -1173,16 +1264,16 @@ void PandasScan::innerScanCategory(
 
     for (size_t i = cursor; i < cursor + count; ++i)
     {
-        T code = *reinterpret_cast<const T *>(base_ptr + i * stride);
+        T code = *reinterpret_cast<const T *>(base_ptr + static_cast<ssize_t>(i) * stride);
         indexes_data.push_back(code < 0 ? 0 : static_cast<IndexType>(code + 1));
     }
 
     column = ColumnLowCardinality::create(category_unique->assumeMutable(), std::move(indexes_column), true);
 }
 
-template void PandasScan::innerScanCategory<Int8, UInt8>(size_t, size_t, const Int8 *, const ColumnUniquePtr &, MutableColumnPtr &, size_t);
-template void PandasScan::innerScanCategory<Int16, UInt16>(size_t, size_t, const Int16 *, const ColumnUniquePtr &, MutableColumnPtr &, size_t);
-template void PandasScan::innerScanCategory<Int32, UInt32>(size_t, size_t, const Int32 *, const ColumnUniquePtr &, MutableColumnPtr &, size_t);
-template void PandasScan::innerScanCategory<Int64, UInt64>(size_t, size_t, const Int64 *, const ColumnUniquePtr &, MutableColumnPtr &, size_t);
+template void PandasScan::innerScanCategory<Int8, UInt8>(size_t, size_t, const Int8 *, const ColumnUniquePtr &, MutableColumnPtr &, ssize_t);
+template void PandasScan::innerScanCategory<Int16, UInt16>(size_t, size_t, const Int16 *, const ColumnUniquePtr &, MutableColumnPtr &, ssize_t);
+template void PandasScan::innerScanCategory<Int32, UInt32>(size_t, size_t, const Int32 *, const ColumnUniquePtr &, MutableColumnPtr &, ssize_t);
+template void PandasScan::innerScanCategory<Int64, UInt64>(size_t, size_t, const Int64 *, const ColumnUniquePtr &, MutableColumnPtr &, ssize_t);
 
 } // namespace CHDB

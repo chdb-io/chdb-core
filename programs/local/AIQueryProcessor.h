@@ -3,12 +3,13 @@
 #include "chdb.h"
 #include <Client/AI/AIConfiguration.h>
 
-#include <memory>
 #include <string>
 
-namespace DB { class AISQLGenerator; }
-
-/// AI query processor that delegates to AISQLGenerator.
+/// AI query processor: natural language to SQL for `generate_sql` and `ask`.
+/// chdb: TODO(sync) it generated SQL with upstream's AISQLGenerator, which ClickHouse replaced with the interactive
+/// AIAgent of clickhouse-client (ClickHouse#114043). AIAgent runs a conversation and its queries through the client
+/// and has no call that returns one generated query, so until generateSQL is ported to it, it reports that AI SQL
+/// generation is not available, as a build without USE_CLIENT_AI does.
 class AIQueryProcessor
 {
 public:
@@ -19,11 +20,7 @@ public:
     std::string generateSQL(const std::string & prompt);
 
 private:
-    chdb_connection * connection;
-    std::unique_ptr<DB::AISQLGenerator> generator;
-    DB::AIConfiguration ai_config;
-
-    std::string executeQueryForAI(const std::string & query);
-    std::string generateSQLFromPrompt(const std::string & prompt);
-    void initializeGenerator();
+    /// Kept for the port to AIAgent: its tools run their queries on this connection, with this configuration.
+    [[maybe_unused]] chdb_connection * connection;
+    [[maybe_unused]] DB::AIConfiguration ai_config;
 };

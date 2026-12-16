@@ -27,6 +27,13 @@
 void memoryGuardInstall(void *addr, size_t len);
 /// Uses MADV_GUARD_REMOVE if available, or mprotect() if not
 void memoryGuardRemove(void *addr, size_t len);
+/// Whether the guard pages are installed with `MADV_GUARD_INSTALL`.
+/// Such a guard page does not split the mapping: it does not count against `vm.max_map_count`,
+/// and installing it does not take the lock of the address space for writing.
+///
+/// The first calls ask the kernel, and throw if there is no memory to do that.
+/// Once a guard page is installed, the answer is known, so the removal of the guard page does not ask.
+bool memoryGuardIsLightweight();
 
 namespace Memory
 {
@@ -40,41 +47,16 @@ inline ALWAYS_INLINE size_t alignUp(size_t size, size_t align) noexcept
     return (size + align - 1) / align * align;
 }
 
-
 #if USE_JEMALLOC
+/// `flags` argument of the jemalloc `*allocx` functions for an optional `operator new` alignment.
 template <std::same_as<std::align_val_t>... TAlign>
 requires DB::OptionalArgument<TAlign...>
-inline ALWAYS_INLINE void * newImpl(std::size_t size, TAlign... align)
+inline ALWAYS_INLINE int jemallocFlags(TAlign... align [[maybe_unused]]) noexcept
 {
-    void * ptr = nullptr;
     if constexpr (sizeof...(TAlign) == 1)
-        ptr = je_aligned_alloc(alignToSizeT(align...), size);
+        return MALLOCX_ALIGN(alignToSizeT(align...));
     else
-        ptr = je_malloc(size);
-
-    if (likely(ptr != nullptr))
-        return ptr;
-
-    /// @note no std::get_new_handler logic implemented
-    throw std::bad_alloc{};
-}
-
-#else
-template <std::same_as<std::align_val_t>... TAlign>
-requires DB::OptionalArgument<TAlign...>
-inline ALWAYS_INLINE void * newImpl(std::size_t size, TAlign... align)
-{
-    void * ptr = nullptr;
-    if constexpr (sizeof...(TAlign) == 1)
-        ptr = __real_aligned_alloc(alignToSizeT(align...), alignUp(size, alignToSizeT(align...)));
-    else
-        ptr = __real_malloc(size);
-
-    if (likely(ptr != nullptr))
-        return ptr;
-
-    /// @note no std::get_new_handler logic implemented
-    throw std::bad_alloc{};
+        return 0;
 }
 #endif
 
@@ -101,14 +83,24 @@ inline ALWAYS_INLINE void * newNoExcept(std::size_t size) noexcept
     return __real_malloc(size);
 }
 
-inline ALWAYS_INLINE void * newNoExcept(std::size_t size, std::align_val_t align) noexcept
+inline ALWAYS_INLINE size_t alignmentForAlignedNew(std::align_val_t align) noexcept
 {
     size_t alignment = static_cast<size_t>(align);
-#if !USE_JEMALLOC
     /// POSIX `aligned_alloc` requires alignment >= `sizeof(void *)` (strictly enforced on macOS).
     /// Mirror libc++'s `operator_new_aligned_impl` in `contrib/llvm-project/libcxx/src/new.cpp`.
     if (alignment < sizeof(void *))
         alignment = sizeof(void *);
+    return alignment;
+}
+
+inline ALWAYS_INLINE void * newNoExcept(std::size_t size, std::align_val_t align) noexcept
+{
+    size_t alignment = alignmentForAlignedNew(align);
+#if defined(OS_WINDOWS)
+    /// `alignedAlloc` would serve zero bytes with one anyway; doing it before rounding up keeps the
+    /// size of the block equal to what `getActualAllocationSize` charged for it.
+    if (size == 0)
+        size = 1;
 #endif
     return __real_aligned_alloc(alignment, alignUp(size, alignment));
 }
@@ -128,10 +120,8 @@ inline ALWAYS_INLINE void deleteSized(void * ptr, std::size_t size, TAlign... al
 {
     if (ptr == nullptr) [[unlikely]]
         return;
-    if constexpr (sizeof...(TAlign) == 1)
-        je_sdallocx(ptr, size, MALLOCX_ALIGN(alignToSizeT(align...)));
-    else
-        je_sdallocx(ptr, size, 0);
+
+    je_sdallocx(ptr, size, jemallocFlags(align...));
 }
 
 #else
@@ -158,14 +148,16 @@ inline ALWAYS_INLINE size_t getActualAllocationSize(size_t size, TAlign... align
     if (size_for_nallocx == 0) [[unlikely]]
         size_for_nallocx = 1;
 
+    actual_size = je_nallocx(size_for_nallocx, jemallocFlags(align...));
+#elif defined(OS_WINDOWS)
+    /// Charge exactly the size of the block `newNoExcept` requests, because that is what
+    /// `alignedAllocationSize` reports back when an unsized `operator delete` frees it - and on
+    /// Windows every `operator delete` is unsized. Zero bytes are served with one.
+    if (actual_size == 0) [[unlikely]]
+        actual_size = 1;
+
     if constexpr (sizeof...(TAlign) == 1)
-    {
-        actual_size = je_nallocx(size_for_nallocx, MALLOCX_ALIGN(alignToSizeT(align...)));
-    }
-    else
-    {
-        actual_size = je_nallocx(size_for_nallocx, 0);
-    }
+        actual_size = alignUp(actual_size, alignmentForAlignedNew(align...));
 #endif
 
     return actual_size;
@@ -216,13 +208,20 @@ inline ALWAYS_INLINE size_t untrackMemory(void * ptr [[maybe_unused]], Allocatio
     {
 #if USE_JEMALLOC
 
-        /// @note It's also possible to use je_malloc_usable_size() here.
         if (ptr != nullptr) [[likely]]
         {
-            if constexpr (sizeof...(TAlign) == 1)
-                actual_size = je_sallocx(ptr, MALLOCX_ALIGN(alignToSizeT(align...)));
+            if (size)
+            {
+                /// Sized delete: derive the size class from `size` with `je_nallocx` (a pure computation),
+                /// exactly as `trackMemory` charged it, instead of the rtree lookup in `je_sallocx`.
+                actual_size = getActualAllocationSize(size, align...);
+                chassert(actual_size == je_sallocx(ptr, jemallocFlags(align...)));
+            }
             else
-                actual_size = je_sallocx(ptr, 0);
+            {
+                /// @note It's also possible to use je_malloc_usable_size() here.
+                actual_size = je_sallocx(ptr, jemallocFlags(align...));
+            }
         }
 #else
         if (size)
@@ -234,6 +233,15 @@ inline ALWAYS_INLINE size_t untrackMemory(void * ptr [[maybe_unused]], Allocatio
 #    elif defined(OS_DARWIN)
         else
             actual_size = malloc_size(ptr);
+#    elif defined(OS_WINDOWS)
+        /// `__mingw_aligned_msize` has to be told the alignment the block was allocated with.
+        else if (ptr != nullptr)
+        {
+            if constexpr (sizeof...(TAlign) == 1)
+                actual_size = DB::alignedAllocationSize(ptr, alignmentForAlignedNew(align...));
+            else
+                actual_size = DB::alignedAllocationSize(ptr, DB::DEFAULT_MALLOC_ALIGNMENT);
+        }
 #    endif
 #endif
         trace = CurrentMemoryTracker::free(actual_size);

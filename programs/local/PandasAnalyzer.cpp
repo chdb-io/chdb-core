@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <Core/DecimalFunctions.h>
 
 #include <charconv>
 
@@ -23,7 +24,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
-	extern const SettingsUInt64 pandas_analyze_sample;
+	extern const SettingsInt64 pandas_analyze_sample;
 }
 
 }
