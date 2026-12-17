@@ -212,5 +212,109 @@ class TestMultiPathCoexistenceAndLocks(unittest.TestCase):
             mem_sess.close()
 
 
+class TestDatabaseHandleOptions(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="chdb_p3_opts_")
+        self.dir_a = os.path.join(self.work, "dir_a")
+        self.dir_b = os.path.join(self.work, "dir_b")
+
+    def tearDown(self):
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def test_read_only_is_a_property_of_the_handle(self):
+        with chdb.open(self.dir_a) as rw:
+            with rw.connect() as c:
+                c.query("CREATE TABLE t (x Int32) ENGINE = MergeTree ORDER BY x")
+                c.query("INSERT INTO t VALUES (1)")
+            # A read-only handle on a path that is mounted writable already.
+            with chdb.open(self.dir_a, read_only=True) as ro, ro.connect() as rc:
+                self.assertEqual(str(rc.query("SELECT count() FROM t", "TSVRaw")).strip(), "1")
+                with self.assertRaises(chdb.ChdbError):
+                    rc.query("INSERT INTO t VALUES (2)")
+            with rw.connect() as c:
+                c.query("INSERT INTO t VALUES (2)")
+                self.assertEqual(str(c.query("SELECT count() FROM t", "TSVRaw")).strip(), "2")
+
+        # A writable handle on a path that is mounted read-only already.
+        with chdb.open(self.dir_b) as setup, setup.connect() as c:
+            c.query("CREATE TABLE t (x Int32) ENGINE = MergeTree ORDER BY x")
+        with chdb.open(self.dir_b, read_only=True) as ro:
+            with chdb.open(self.dir_b) as rw, rw.connect() as c:
+                c.query("INSERT INTO t VALUES (1)")
+                self.assertEqual(str(c.query("SELECT count() FROM t", "TSVRaw")).strip(), "1")
+            with ro.connect() as rc, self.assertRaises(chdb.ChdbError):
+                rc.query("INSERT INTO t VALUES (2)")
+
+    def test_copy_of_an_open_directory_is_refused(self):
+        with chdb.open(self.dir_a) as db, db.connect() as c:
+            c.query("CREATE TABLE t (x Int32) ENGINE = MergeTree ORDER BY x")
+            c.query("INSERT INTO t VALUES (1)")
+        # Like `cp -a`: the copy has the same database and table UUIDs.
+        dir_copy = os.path.join(self.work, "dir_copy")
+        shutil.copytree(self.dir_a, dir_copy, symlinks=True)
+
+        # In a child process, as attaching the copy's database used to terminate the process.
+        script = (
+            "import sys, chdb\n"
+            "a = chdb.open(sys.argv[1])\n"
+            "try:\n"
+            "    chdb.open(sys.argv[2])\n"
+            "except Exception as e:\n"
+            "    print('REFUSED', e)\n"
+            "else:\n"
+            "    print('OPENED')\n"
+            "with a.connect() as c:\n"
+            "    print('ROWS', str(c.query('SELECT count() FROM t', 'TSVRaw')).strip())\n"
+            "a.close()\n"
+        )
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+        proc = subprocess.run(
+            [sys.executable, "-c", script, self.dir_a, dir_copy],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("REFUSED", proc.stdout)
+        self.assertIn("UUID", proc.stdout)
+        self.assertIn("ROWS 1", proc.stdout)
+
+    def test_connect_keyword_options(self):
+        with chdb.open(":memory:?progress=auto") as db:
+            # The options string has no escape for '&'.
+            with self.assertRaises(ValueError):
+                db.connect(password="a&max_threads=1")
+            with db.connect() as c:
+                self.assertTrue(c._auto_progress)
+            # An explicit progress overrides the database's progress=auto.
+            with db.connect(progress=False) as c:
+                self.assertFalse(c._auto_progress)
+            with db.connect("progress=off") as c:
+                self.assertFalse(c._auto_progress)
+
+    def test_path_and_database_of_a_config_file(self):
+        with chdb.open(self.dir_a) as db, db.connect() as c:
+            c.query("CREATE DATABASE analytics")
+            c.query("CREATE TABLE analytics.events (x Int32) ENGINE = MergeTree ORDER BY x")
+            c.query("INSERT INTO analytics.events VALUES (7)")
+        config = os.path.join(self.work, "config.xml")
+        with open(config, "w") as f:
+            f.write(f"<clickhouse><path>{self.dir_a}</path><database>analytics</database></clickhouse>")
+
+        # A connection that names only the config file opens the path and the database it sets.
+        conn = chdb.connect(f":memory:?config-file={config}")
+        try:
+            self.assertEqual(str(conn.query("SELECT currentDatabase()", "TSVRaw")).strip(), "analytics")
+            self.assertEqual(str(conn.query("SELECT sum(x) FROM events", "TSVRaw")).strip(), "7")
+            conn.query("INSERT INTO events VALUES (8)")
+        finally:
+            conn.close()
+
+        with chdb.open(self.dir_a) as db, db.connect() as c:
+            self.assertEqual(str(c.query("SELECT sum(x) FROM analytics.events", "TSVRaw")).strip(), "15")
+
+
 if __name__ == "__main__":
     unittest.main()
