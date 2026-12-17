@@ -1667,17 +1667,28 @@ class Database:
             stripped, opt_progress = Connection._strip_progress_mode(raw_opt)
             if opt_progress is not None:
                 progress_mode = opt_progress
+            elif any(key.lower() == "progress" for key, _ in parse_qsl(raw_opt[1:], keep_blank_values=True)):
+                # Any other explicit progress overrides the database's progress=auto.
+                progress_mode = None
             if "?" in stripped:
                 parts.append(stripped.split("?", 1)[1])
             elif stripped:
                 parts.append(stripped)
 
         for key, value in settings.items():
-            if key.lower() == "progress" and isinstance(value, str) and value.lower() == "auto":
-                progress_mode = "auto"
-                if not _is_notebook() and (sys.stdout.isatty() or sys.stderr.isatty()):
-                    parts.append("progress=tty")
-                continue
+            if key.lower() == "progress":
+                if isinstance(value, str) and value.lower() == "auto":
+                    progress_mode = "auto"
+                    if not _is_notebook() and (sys.stdout.isatty() or sys.stderr.isatty()):
+                        parts.append("progress=tty")
+                    continue
+                progress_mode = None
+            # The options string is split at each '&' and has no escape for it, so a value
+            # holding one would become options of its own (password='a&max_threads=1').
+            if "&" in key or "=" in key or "&" in str(value):
+                raise ValueError(
+                    f"Connection option {key!r} cannot have '&' in its value, or '&' or '=' in its name"
+                )
             if value == "" or value is True:
                 parts.append(f"{key}=1" if value is True else f"{key}")
             elif value is False:
