@@ -103,9 +103,10 @@ def build_fresh_dict(worker_id, n_rows=4096):
     expected_bytes = 0
     non_empty = 0
     for i in range(n_rows):
-        # The first value has to be a string: the column type is inferred from it.
+        # The first value has to be a string: the column type is inferred from it. None would not fit the
+        # String column it infers.
         if i % 11 == 10:
-            texts.append(None)
+            texts.append("")
         else:
             val = "".join([PATTERNS[(i + worker_id) % len(PATTERNS)], "#", str(worker_id), "_", str(i)])
             texts.append(val)

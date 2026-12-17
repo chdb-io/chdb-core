@@ -20,8 +20,9 @@ from chdb import session as chdb_session
 class TestEmbeddedSessionCompatibility(unittest.TestCase):
     def test_multistatement_insert_formats_set_use_and_outfile(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            infile_csv = os.path.join(tmpdir, "in.csv")
-            outfile_csv = os.path.join(tmpdir, "out.csv")
+            # Forward slashes: the paths go into SQL string literals, where a backslash escapes.
+            infile_csv = os.path.join(tmpdir, "in.csv").replace(os.sep, "/")
+            outfile_csv = os.path.join(tmpdir, "out.csv").replace(os.sep, "/")
             with open(infile_csv, "w", encoding="utf-8") as f:
                 f.write("30,thirty\n40,forty\n")
 
