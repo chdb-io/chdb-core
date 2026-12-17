@@ -87,6 +87,7 @@ struct interrupt_watchdog_ctx
 {
     chdb_connection conn;
     int query_started;
+    int query_done;
 };
 
 static void * interrupt_watchdog_thread(void * arg)
@@ -94,9 +95,14 @@ static void * interrupt_watchdog_thread(void * arg)
     struct interrupt_watchdog_ctx * ctx = (struct interrupt_watchdog_ctx *)arg;
     while (!__atomic_load_n(&ctx->query_started, __ATOMIC_ACQUIRE))
         usleep(1000);
-    /* Let the query enter sleepEachRow execution, then interrupt lock-free. */
+    /* Let the query enter sleepEachRow execution, then interrupt lock-free. An interrupt that lands
+     * before chdb_query() has started the query finds nothing to cancel, so repeat it until the
+     * query returns, for at most 2 seconds. */
     usleep(120 * 1000);
-    chdb_interrupt(ctx->conn);
+    for (int i = 0; i < 40 && !__atomic_load_n(&ctx->query_done, __ATOMIC_ACQUIRE); ++i) {
+        chdb_interrupt(ctx->conn);
+        usleep(50 * 1000);
+    }
     return NULL;
 }
 
@@ -108,7 +114,7 @@ static void test_interrupt_cancels_running_query(chdb_connection conn)
     chdb_interrupt(NULL);
     chdb_interrupt(conn);
 
-    struct interrupt_watchdog_ctx ctx = {conn, 0};
+    struct interrupt_watchdog_ctx ctx = {conn, 0, 0};
     pthread_t watchdog;
     pthread_create(&watchdog, NULL, interrupt_watchdog_thread, &ctx);
 
@@ -120,6 +126,7 @@ static void test_interrupt_cancels_running_query(chdb_connection conn)
         "SELECT sum(sleepEachRow(0.1)) FROM numbers(100) SETTINGS max_block_size = 1",
         "CSV");
     double elapsed = monotonic_seconds() - t0;
+    __atomic_store_n(&ctx.query_done, 1, __ATOMIC_RELEASE);
     pthread_join(watchdog, NULL);
 
     CHECK(r != NULL && chdb_result_error(r) != NULL, "interrupted query returns error");
