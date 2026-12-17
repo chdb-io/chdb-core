@@ -187,7 +187,6 @@ private:
 
     static std::unique_ptr<EmbeddedServer> global_instance;
     static std::mutex instance_mutex;
-    static std::condition_variable instance_cv;
     static size_t client_ref_count;
     static std::atomic<size_t> active_session_count;
     static bool local_server_active;

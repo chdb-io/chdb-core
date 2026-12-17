@@ -1720,7 +1720,6 @@ void EmbeddedServer::applyCmdOptions(ContextMutablePtr context)
 
 std::unique_ptr<EmbeddedServer> EmbeddedServer::global_instance;
 std::mutex EmbeddedServer::instance_mutex;
-std::condition_variable EmbeddedServer::instance_cv;
 size_t EmbeddedServer::client_ref_count = 0;
 std::atomic<size_t> EmbeddedServer::active_session_count{0};
 bool EmbeddedServer::local_server_active = false;
@@ -2001,11 +2000,8 @@ EmbeddedServer::LocalServerGuard::LocalServerGuard()
 
 EmbeddedServer::LocalServerGuard::~LocalServerGuard()
 {
-    {
-        std::lock_guard<std::mutex> lock(instance_mutex);
-        local_server_active = false;
-    }
-    instance_cv.notify_all();
+    std::lock_guard<std::mutex> lock(instance_mutex);
+    local_server_active = false;
 }
 
 EmbeddedDatabase::EmbeddedDatabase(
@@ -2298,10 +2294,13 @@ EmbeddedServer & EmbeddedServer::getInstance(int argc, char ** argv)
     if (CHDB::isForkedAfterEngineInit())
         throw DB::Exception(ErrorCodes::BAD_ARGUMENTS, "{}", CHDB::forkedAfterEngineInitError());
 
-    std::unique_lock<std::mutex> lock(instance_mutex);
-    /// Wait for any in-flight one-shot LocalServer call (pyEntryClickHouseLocal) to finish
-    /// tearing down its global Context and DatabaseCatalog before booting EmbeddedServer.
-    instance_cv.wait(lock, [] { return !local_server_active; });
+    std::lock_guard<std::mutex> lock(instance_mutex);
+    /// A one-shot LocalServer call (pyEntryClickHouseLocal) owns the global Context and DatabaseCatalog until it
+    /// returns. Fail rather than wait for it: a callback of that query (a PyReader, a Python UDF) that connects would
+    /// wait for itself. A one-shot call fails the same way while a connection is open (LocalServerGuard).
+    if (local_server_active)
+        throw DB::Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Cannot open a chDB connection while a one-shot LocalServer query is active");
 
     /// A warning belongs to the connection that is being made, not to an earlier one that failed after leaving it.
     connect_warning.clear();
