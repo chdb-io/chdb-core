@@ -1,4 +1,5 @@
 #include "LocalChdb.h"
+#include "ForkGuard.h"
 #include "PyBorrowGuard.h"
 
 #include <base/scope_guard.h>
@@ -25,11 +26,15 @@
 #include <IO/Progress.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
+#include <Poco/Exception.h>
+#include <base/pathToString.h>
+#include "PythonMessage.h"
 #include <Poco/String.h>
 #include <Common/logger_useful.h>
 #include <sstream>
 #include <stdexcept>
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -230,6 +235,9 @@ DB::EmbeddedSession * getChdbClient(chdb_connection handle)
 
 CHDB::PythonRuntimeOperationGuard::PythonRuntimeOperationGuard()
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     auto & registry = PythonConnectionRegistry::instance();
     std::lock_guard lock(registry.mutex);
     if (registry.exiting)
@@ -239,6 +247,9 @@ CHDB::PythonRuntimeOperationGuard::PythonRuntimeOperationGuard()
 
 CHDB::PythonRuntimeOperationGuard::~PythonRuntimeOperationGuard()
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     auto & registry = PythonConnectionRegistry::instance();
     std::lock_guard lock(registry.mutex);
     if (!--registry.active_stateless_queries)
@@ -357,6 +368,12 @@ std::pair<std::string, std::map<std::string, std::string>> connection_wrapper::p
         {
             working_str = working_str.substr(2); // Remove two slashes, keep one
         }
+#if defined(OS_WINDOWS)
+        /// file:///C:/data/db is the Windows form (what pathlib's as_uri() gives): no slash before the drive.
+        if (working_str.size() >= 3 && working_str[0] == '/' && std::isalpha(static_cast<unsigned char>(working_str[1]))
+            && working_str[2] == ':')
+            working_str.erase(0, 1);
+#endif
     }
 
     // Split path and parameters
@@ -405,14 +422,21 @@ std::pair<std::string, std::map<std::string, std::string>> connection_wrapper::p
         path = working_str;
     }
 
-    // Convert relative paths to absolute
-    if (!path.empty() && path[0] != '/' && path != ":memory:")
+    // Convert relative paths to absolute. The path is UTF-8: pathFromString/pathToString keep it so
+    // on Windows, where std::filesystem would go through the ANSI code page (on POSIX they are the
+    // identity), and is_absolute() knows drive letters and UNC paths.
+    if (!path.empty() && path != ":memory:")
     {
-        std::error_code ec;
-        path = std::filesystem::absolute(path, ec).string();
-        if (ec)
+        const auto fs_path = pathFromString(path);
+        if (!fs_path.is_absolute())
         {
-            throw std::runtime_error("Failed to resolve path: " + path);
+            std::error_code ec;
+            auto absolute_path = std::filesystem::absolute(fs_path, ec);
+            if (ec)
+            {
+                throw std::runtime_error("Failed to resolve path: " + path);
+            }
+            path = pathToString(absolute_path);
         }
     }
 
@@ -449,9 +473,10 @@ connection_wrapper::build_clickhouse_args(const std::string & path, const std::m
             // Handle special parameters "--"
             argv.push_back("--");
         }
-        else if (value.empty())
+        else if (value.empty() && key != "user" && key != "password")
         {
             // Handle parameters without values (like ?withoutarg)
+            // A bare --password would read as "1", not as an empty password.
             argv.push_back("--" + key);
         }
         else
@@ -465,6 +490,9 @@ connection_wrapper::build_clickhouse_args(const std::string & path, const std::m
 
 database_wrapper::database_wrapper(const std::string & conn_str, bool read_only)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     is_readonly = read_only;
     auto [path, params] = connection_wrapper::parse_connection_string(conn_str);
 
@@ -484,8 +512,9 @@ database_wrapper::database_wrapper(const std::string & conn_str, bool read_only)
         {
             option_args.push_back("--");
         }
-        else if (value.empty())
+        else if (value.empty() && key != "user" && key != "password")
         {
+            /// A bare --password would read as "1", not as an empty password.
             option_args.push_back("--" + key);
             default_conn_params[key] = "";
         }
@@ -533,6 +562,9 @@ database_wrapper::~database_wrapper()
 
 std::shared_ptr<database_wrapper> database_wrapper::createPython(const std::string & conn_str, bool read_only)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     {
         auto & registry = PythonConnectionRegistry::instance();
         std::lock_guard lock(registry.mutex);
@@ -571,18 +603,32 @@ chdb_database database_wrapper::snapshotHandle() const
 
 bool database_wrapper::isOpen() const
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return false;
+
     std::lock_guard lock(lifecycle_mutex);
     return db && !closed;
 }
 
 bool database_wrapper::needsExitClose() const
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return false;
+
     std::lock_guard lock(lifecycle_mutex);
     return !closed;
 }
 
 void database_wrapper::close()
 {
+    if (CHDB::isForkedAfterEngineInit())
+    {
+        /// The parent's engine is not usable here: drop the handle without closing it, like connection_wrapper::close.
+        db = nullptr;
+        closed = true;
+        return;
+    }
+
     chdb_database to_close = nullptr;
     {
         std::lock_guard lock(lifecycle_mutex);
@@ -606,6 +652,9 @@ std::shared_ptr<connection_wrapper> database_wrapper::connect(const std::string 
 
 connection_wrapper::connection_wrapper(const std::string & conn_str)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     is_readonly = false;
     auto [path, params] = parse_connection_string(conn_str);
 
@@ -632,6 +681,9 @@ connection_wrapper::connection_wrapper(const std::string & conn_str)
 connection_wrapper::connection_wrapper(
     const database_wrapper & db_owner, const std::string & options_str, bool read_only)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     chdb_database db_handle = db_owner.snapshotHandle();
     is_readonly = read_only;
     db_path = db_owner.path();
@@ -666,8 +718,9 @@ connection_wrapper::connection_wrapper(
         {
             option_args.push_back("--");
         }
-        else if (value.empty())
+        else if (value.empty() && key != "user" && key != "password")
         {
+            /// A bare --password would read as "1", not as an empty password.
             option_args.push_back("--" + key);
         }
         else
@@ -695,6 +748,9 @@ connection_wrapper::connection_wrapper(
 
 std::shared_ptr<connection_wrapper> connection_wrapper::createPython(const std::string & conn_str)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     {
         auto & registry = PythonConnectionRegistry::instance();
         std::lock_guard lock(registry.mutex);
@@ -750,6 +806,9 @@ std::shared_ptr<connection_wrapper> connection_wrapper::createFromDatabase(
 
 connection_wrapper::Operation connection_wrapper::startOperation()
 {
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     auto & registry = PythonConnectionRegistry::instance();
     std::lock_guard registry_lock(registry.mutex);
     if (registry.exiting)
@@ -779,6 +838,9 @@ connection_wrapper::Operation::~Operation()
 
 void connection_wrapper::finishOperation()
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     std::lock_guard lock(lifecycle_mutex);
     --active_operations;
     if (!active_operations)
@@ -787,24 +849,36 @@ void connection_wrapper::finishOperation()
 
 bool connection_wrapper::isOpen() const
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return false;
+
     std::lock_guard lock(lifecycle_mutex);
     return conn && !closing;
 }
 
 size_t connection_wrapper::activeOperationCount() const
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return 0;
+
     std::lock_guard lock(lifecycle_mutex);
     return active_operations;
 }
 
 bool connection_wrapper::needsExitClose() const
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return false;
+
     std::lock_guard lock(lifecycle_mutex);
     return !closed;
 }
 
 bool connection_wrapper::closePythonConnectionsAtExit()
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return false;
+
     auto & registry = PythonConnectionRegistry::instance();
     std::vector<std::shared_ptr<connection_wrapper>> live;
     std::vector<std::shared_ptr<database_wrapper>> live_databases;
@@ -889,6 +963,14 @@ connection_wrapper::~connection_wrapper()
 
 void connection_wrapper::close(bool interrupt)
 {
+    if (CHDB::isForkedAfterEngineInit())
+    {
+        conn = nullptr;
+        closed = true;
+        closing = false;
+        return;
+    }
+
     for (auto * active = current_python_operation; active; active = active->previous)
         if (active->owner.get() == this)
             throw std::runtime_error("Cannot close a connection with active operations from a query callback");
@@ -982,6 +1064,9 @@ void connection_wrapper::close(bool interrupt)
 
 void connection_wrapper::interrupt() noexcept
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     chdb_connection raw_conn = nullptr;
     {
         std::lock_guard lock(lifecycle_mutex);
@@ -1382,6 +1467,9 @@ py::object connection_wrapper::streaming_fetch_df(streaming_query_result * strea
 
 void connection_wrapper::streaming_cancel_query(streaming_query_result * streaming_result)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     auto operation = startOperation();
     auto * conn = operation.cell();
     py::gil_scoped_release release;
@@ -1517,6 +1605,9 @@ query_result * connection_wrapper::insert_done(streaming_insert_result * ins)
 
 void connection_wrapper::insert_cancel(streaming_insert_result * ins)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     auto operation = startOperation();
     py::gil_scoped_release release;
 
@@ -1725,7 +1816,9 @@ std::optional<DB::AIConfiguration> connection_wrapper::extractAIParams(std::map<
     consume_string("ai_provider", &DB::AIConfiguration::provider);
     consume_double("ai_temperature", &DB::AIConfiguration::temperature);
     consume_size_t("ai_max_tokens", &DB::AIConfiguration::max_tokens);
-    consume_size_t("ai_timeout_seconds", &DB::AIConfiguration::timeout_seconds);
+    /// chdb: upstream's AI configuration has no request timeout any more (ClickHouse#114043). The key is still
+    /// taken out of the connection string, so that a string with it keeps working, but its value is unused.
+    std::erase_if(params, [](const auto & param) { return Poco::toLower(param.first) == "ai_timeout_seconds"; });
     consume_string("ai_system_prompt", &DB::AIConfiguration::system_prompt);
     consume_size_t("ai_max_steps", &DB::AIConfiguration::max_steps);
     consume_bool("ai_enable_schema_access", &DB::AIConfiguration::enable_schema_access);
@@ -1768,6 +1861,9 @@ void cursor_wrapper::execute(const std::string & query_str)
 /// ownership of their own connections and terminate the engine themselves.
 static void chdb_cleanup_at_exit()
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     auto & registry = PythonConnectionRegistry::instance();
     try
     {
@@ -1811,11 +1907,37 @@ static void chdb_cleanup_at_exit()
 }
 /// chdb_spec: end Python pre-static shutdown.
 
+static void initChdbModule(py::module_ & m);
+
 #ifdef CHDB_FREE_THREADING
 PYBIND11_MODULE(_chdb, m, py::mod_gil_not_used())
 #else
 PYBIND11_MODULE(_chdb, m)
 #endif
+{
+    /// pybind11 reports a C++ exception escaping module initialization as ImportError(e.what()).
+    /// Poco::Exception::what() is only the class name ("Exception"), not what went wrong (DB::Exception
+    /// overrides it with its message), and the text must be valid UTF-8, see messageForPython.
+    try
+    {
+        initChdbModule(m);
+    }
+    catch (const py::error_already_set &)
+    {
+        throw;
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw std::runtime_error(
+            CHDB::messageForPython(dynamic_cast<const DB::Exception *>(&e) ? std::string(e.what()) : e.displayText()));
+    }
+    catch (const std::exception & e)
+    {
+        throw std::runtime_error(CHDB::messageForPython(e.what()));
+    }
+}
+
+static void initChdbModule(py::module_ & m)
 {
     m.doc() = "chDB module for query function";
 
@@ -1844,6 +1966,39 @@ PYBIND11_MODULE(_chdb, m)
     });
 #endif
 
+    /// A C++ exception from a bound function becomes a Python exception with what() as its text,
+    /// decoded as strict UTF-8. Leave valid UTF-8 to pybind11's own translators, which pick the
+    /// Python type; otherwise report the same error with the text made valid (messageForPython),
+    /// instead of a UnicodeDecodeError that hides it. pybind11 tries the local translator above
+    /// first, so its own exception types never get here where it is registered.
+    py::register_exception_translator([](std::exception_ptr exception)
+    {
+        try
+        {
+            if (exception)
+                std::rethrow_exception(exception);
+        }
+        catch (const py::error_already_set &)
+        {
+            throw;
+        }
+        catch (const std::exception & e)
+        {
+            const std::string_view what = e.what();
+            const std::string message = CHDB::messageForPython(what);
+            if (message == what)
+                throw;
+            PyObject * type = PyExc_RuntimeError;
+            if (dynamic_cast<const std::invalid_argument *>(&e))
+                type = PyExc_ValueError;
+            else if (dynamic_cast<const std::out_of_range *>(&e))
+                type = PyExc_IndexError;
+            else if (dynamic_cast<const std::bad_alloc *>(&e))
+                type = PyExc_MemoryError;
+            PyErr_SetString(type, message.c_str());
+        }
+    });
+
     /// Register before user code can create a connection. This callback also
     /// clears the JIT cache before its static owners are destroyed.
     py::module_::import("atexit").attr("register")(py::cpp_function(&chdb_cleanup_at_exit));
@@ -1853,6 +2008,8 @@ PYBIND11_MODULE(_chdb, m)
     });
     m.def("_python_active_operations", []
     {
+        if (CHDB::isForkedAfterEngineInit())
+            return static_cast<size_t>(0);
         auto & registry = PythonConnectionRegistry::instance();
         std::lock_guard lock(registry.mutex);
         size_t active = 0;
@@ -2226,6 +2383,8 @@ PYBIND11_MODULE(_chdb, m)
 
     auto destroy_import_cache = []()
     {
+        if (CHDB::isForkedAfterEngineInit())
+            return;
         CHDB::PythonUDFRegistry::instance().clear();
         CHDB::PythonUDAFRegistry::instance().clear();
         CHDB::PythonImporter::destroy();

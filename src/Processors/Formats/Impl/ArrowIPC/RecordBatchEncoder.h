@@ -82,7 +82,7 @@ private:
     /// chdb: the same from a null map holding `num_rows` flags (the rows of a range), or none when null.
     Int64 appendValidityMap(const UInt8 * null_map, size_t num_rows);
     /// Emits a `List`/`Map` offsets buffer, rebased so that the range's first row starts at 0.
-    void appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end);
+    void appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end);
 
     const FormatSettings & settings;
     VectorWithMemoryTracking<flatbuf::FieldNode> nodes;

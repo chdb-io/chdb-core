@@ -1,6 +1,8 @@
+#include <base/pathToString.h>
 #include "chdb.h"
 #include "chdb-internal.h"
 #include "ChunkCollectorOutputFormat.h"
+#include "ForkGuard.h"
 #include "LocalServer.h"
 
 #include <atomic>
@@ -25,6 +27,8 @@
 #    include <PythonTableCache.h>
 #endif
 #include <IO/SharedThreadPools.h>
+/// chdb: `DB::LocalServer app` below needs the types LocalServer.h only declares (its unique_ptr members).
+#include <Server/TCPServer.h>
 #include <Common/AsynchronousMetrics.h>
 #include <Common/config_version.h>
 #include <Common/CurrentThread.h>
@@ -80,14 +84,17 @@ extern "C"
     extern chdb_result * chdb_stream_query_arrow(chdb_connection, const char *, const chdb_arrow_options *);
     extern chdb_result * chdb_stream_query_arrow_n(chdb_connection, const char *, size_t, const chdb_arrow_options *);
     extern chdb_state chdb_stream_fetch_arrow(chdb_connection, chdb_result *, chdb_arrow_stream);
+    extern chdb_result * chdb_create_scalar_function(chdb_connection, const char *, const chdb_scalar_function_options *);
+    extern chdb_result * chdb_register_table(
+        chdb_connection, const char *, const chdb_column_source * const *, size_t, uint64_t, void *, void (*)(void *));
     /// ADBC entrypoint (chdb-adbc.cpp). Anchor declaration with erased pointer
     /// types — C linkage, address-only use; real signature is in adbc/adbc.h.
     /// Return type matches AdbcStatusCode (uint8_t) without pulling in adbc.h.
     extern unsigned char chdb_adbc_init(int, void *, void *);
 }
 
-/// Force-link references: chdb-arrow.cpp.o, chdb-arrow-insert.cpp.o and
-/// chdb-arrow-output.cpp.o each live in their own translation unit and have
+/// Force-link references: chdb-arrow.cpp.o, chdb-arrow-insert.cpp.o,
+/// chdb-arrow-output.cpp.o, chdb-udf.cpp.o and chdb-columns.cpp.o each live in their own translation unit and have
 /// no internal callers, so the linker would discard them under --gc-sections /
 /// .a archive semantics when libchdb.so is linked from main.cpp's perspective.
 /// Taking the address of one entry point from each .o keeps the whole .o alive.
@@ -100,6 +107,8 @@ extern "C"
     reinterpret_cast<void*>(chdb_stream_query_arrow),
     reinterpret_cast<void*>(chdb_stream_query_arrow_n),
     reinterpret_cast<void*>(chdb_stream_fetch_arrow),
+    reinterpret_cast<void*>(chdb_create_scalar_function),
+    reinterpret_cast<void*>(chdb_register_table),
     reinterpret_cast<void*>(chdb_adbc_init)
 };
 #endif
@@ -153,6 +162,9 @@ static local_result_v2 * createErrorLocalResultV2(const String & error)
 
 std::unique_ptr<MaterializedQueryResult> pyEntryClickHouseLocal(int argc, char ** argv)
 {
+    if (isForkedAfterEngineInit())
+        throw std::runtime_error(forkedAfterEngineInitError());
+
     try
     {
         std::lock_guard<std::mutex> lock(CHDB_MUTEX);
@@ -179,7 +191,9 @@ std::unique_ptr<MaterializedQueryResult> pyEntryClickHouseLocal(int argc, char *
         /// on SIGSEGV/SIGILL/etc.  This is a no-op when the caller has opted out via
         /// chdb_set_signal_handlers_enabled(0), and it is safe to call on every query
         /// because addSignalHandler() is idempotent with respect to the OS handler.
+#if !defined(OS_WINDOWS)
         HandledSignals::instance().setupCommonDeadlySignalHandlers();
+#endif
 
         int ret = app.run();
         std::unique_ptr<MaterializedQueryResult> result;
@@ -415,6 +429,9 @@ ChdbConnectionLease acquireConnectionLeaseByClient(const void * client_ptr)
 
 chdb_database open_chdb_database_with_exception(const char * path, const chdb_open_options * opts)
 {
+    if (isForkedAfterEngineInit())
+        throw std::runtime_error(forkedAfterEngineInitError());
+
     try
     {
         if (opts && opts->struct_size != 0 && opts->struct_size < sizeof(chdb_open_options))
@@ -541,6 +558,9 @@ chdb_connection createConnectionFromDatabaseImpl(
 
 chdb_connection * connect_chdb_database_with_exception(chdb_database db, const chdb_connect_options * opts)
 {
+    if (isForkedAfterEngineInit())
+        throw std::runtime_error(forkedAfterEngineInitError());
+
     try
     {
         chdb_connection * cell = nullptr;
@@ -567,6 +587,9 @@ chdb_connection * connect_chdb_database_with_exception(chdb_database db, const c
 
 chdb_connection * connect_chdb_with_exception(int argc, char ** argv)
 {
+    if (isForkedAfterEngineInit())
+        throw std::runtime_error(forkedAfterEngineInitError());
+
     try
     {
         std::optional<DB::ThreadStatus> thread_status;
@@ -615,6 +638,8 @@ chdb_connection * connect_chdb_with_exception(int argc, char ** argv)
 #if USE_PYTHON
 void cachePythonTablesFromQuery(chdb_conn * conn, const std::string & query_str)
 {
+    if (isForkedAfterEngineInit())
+        return;
     auto lease = acquireConnectionLease(conn);
     if (!lease)
         return;
@@ -636,6 +661,9 @@ using namespace CHDB;
 
 local_result * query_stable(int argc, char ** argv)
 {
+    if (isForkedAfterEngineInit())
+        return nullptr;
+
     /// pyEntryClickHouseLocal reports bad arguments and engine errors by throwing. No C++
     /// exception may leave a C API function: the host has its own C++ runtime, and an
     /// exception thrown by chDB's private one terminates the process when it reaches the
@@ -678,6 +706,9 @@ void free_result(local_result * result)
 
 local_result_v2 * query_stable_v2(int argc, char ** argv)
 {
+    if (isForkedAfterEngineInit())
+        return createErrorLocalResultV2(forkedAfterEngineInitError());
+
     // pyEntryClickHouseLocal may throw some serious exceptions, although it's not likely
     // to happen in the context of clickhouse-local. we catch them here and return an error
     local_result_v2 * res = nullptr;
@@ -728,6 +759,14 @@ void close_conn(chdb_conn ** conn)
 {
     if (!conn || !*conn)
         return;
+
+    if (isForkedAfterEngineInit())
+    {
+        (*conn)->connected = false;
+        (*conn)->server = nullptr;
+        *conn = nullptr;
+        return;
+    }
 
     std::shared_ptr<ChdbConnectionState> state_to_close;
     std::unique_ptr<DB::EmbeddedSession> client_to_destroy;
@@ -814,6 +853,9 @@ struct local_result_v2 * query_conn(chdb_conn * conn, const char * query, const 
 
 struct local_result_v2 * query_conn_n(struct chdb_conn * conn, const char * query, size_t query_len, const char * format, size_t format_len)
 {
+    if (isForkedAfterEngineInit())
+        return createErrorLocalResultV2(forkedAfterEngineInitError());
+
     auto lease = acquireConnectionLease(conn);
     if (!lease)
         return createErrorLocalResultV2("Invalid or closed connection");
@@ -842,6 +884,12 @@ chdb_streaming_result * query_conn_streaming(chdb_conn * conn, const char * quer
 chdb_streaming_result *
 query_conn_streaming_n(struct chdb_conn * conn, const char * query, size_t query_len, const char * format, size_t format_len)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * result = new StreamQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_streaming_result *>(result);
+    }
+
     auto lease = acquireConnectionLease(conn);
     if (!lease)
     {
@@ -890,6 +938,9 @@ const char * chdb_streaming_result_error(chdb_streaming_result * result)
 
 local_result_v2 * chdb_streaming_fetch_result(chdb_conn * conn, chdb_streaming_result * result)
 {
+    if (isForkedAfterEngineInit())
+        return createErrorLocalResultV2(forkedAfterEngineInitError());
+
     auto lease = acquireConnectionLease(conn);
     if (!lease)
         return createErrorLocalResultV2("Invalid or closed connection");
@@ -935,6 +986,9 @@ local_result_v2 * chdb_streaming_fetch_result(chdb_conn * conn, chdb_streaming_r
 
 void chdb_streaming_cancel_query(chdb_conn * conn, chdb_streaming_result * result)
 {
+    if (isForkedAfterEngineInit())
+        return;
+
     auto lease = acquireConnectionLease(conn);
     if (!lease)
         return;
@@ -965,6 +1019,9 @@ void chdb_destroy_result(chdb_streaming_result * result)
         return;
 
     auto * stream_query_result = reinterpret_cast<StreamQueryResult *>(result);
+    /// A stream that ran in the parent holds engine state its destructor would cancel.
+    if (isForkedAfterEngineInit() && (stream_query_result->private_data || stream_query_result->stream_state))
+        return;
 
     delete stream_query_result;
 }
@@ -976,6 +1033,8 @@ chdb_state chdb_open(const char * path, const chdb_open_options * opts, chdb_dat
     if (!out_db)
         return CHDBError;
     *out_db = nullptr;
+    if (isForkedAfterEngineInit())
+        return CHDBError;
 
     try
     {
@@ -1008,6 +1067,13 @@ void chdb_close_database(chdb_database * db)
 {
     if (!db || !*db)
         return;
+
+    /// The parent's engine is not usable after fork(): drop the handle without unmounting, as close_conn does.
+    if (isForkedAfterEngineInit())
+    {
+        *db = nullptr;
+        return;
+    }
 
     DB::EmbeddedDatabasePtr db_to_destroy;
     {
@@ -1043,6 +1109,8 @@ chdb_state chdb_connect_database(chdb_database db, const chdb_connect_options * 
     if (!out_conn)
         return CHDBError;
     *out_conn = nullptr;
+    if (isForkedAfterEngineInit())
+        return CHDBError;
 
     try
     {
@@ -1073,6 +1141,9 @@ chdb_state chdb_connect_database(chdb_database db, const chdb_connect_options * 
 
 chdb_connection * chdb_connect(int argc, char ** argv)
 {
+    if (isForkedAfterEngineInit())
+        return nullptr;
+
     try
     {
         return connect_chdb_with_exception(argc, argv);
@@ -1112,7 +1183,7 @@ void chdb_close_conn(chdb_connection * conn)
 
 void chdb_interrupt(chdb_connection conn)
 {
-    if (!conn)
+    if (isForkedAfterEngineInit() || !conn)
         return;
 
     std::shared_ptr<CHDB::InterruptController> controller;
@@ -1135,6 +1206,12 @@ chdb_result * chdb_query(chdb_connection conn, const char * query, const char * 
 
 chdb_result * chdb_query_n(chdb_connection conn, const char * query, size_t query_len, const char * format, size_t format_len)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * result = new MaterializedQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_result *>(result);
+    }
+
     if (!conn)
     {
         auto * result = new MaterializedQueryResult("Unexpected null connection");
@@ -1169,6 +1246,12 @@ chdb_result * chdb_query_n(chdb_connection conn, const char * query, size_t quer
 
 chdb_result * chdb_query_cmdline(int argc, char ** argv)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * result = new MaterializedQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_result *>(result);
+    }
+
     MaterializedQueryResult * result = nullptr;
     try
     {
@@ -1195,6 +1278,12 @@ chdb_result * chdb_stream_query(chdb_connection conn, const char * query, const 
 
 chdb_result * chdb_stream_query_n(chdb_connection conn, const char * query, size_t query_len, const char * format, size_t format_len)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * result = new StreamQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_result *>(result);
+    }
+
     if (!conn)
     {
         auto * result = new StreamQueryResult("Unexpected null connection");
@@ -1317,6 +1406,12 @@ chdb_result * chdb_query_with_params_n(
     const size_t * param_value_lens,
     size_t param_count)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * result = new MaterializedQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_result *>(result);
+    }
+
     if (!conn)
     {
         auto * result = new MaterializedQueryResult("Unexpected null connection");
@@ -1384,6 +1479,12 @@ chdb_result * chdb_stream_query_with_params_n(
     const size_t * param_value_lens,
     size_t param_count)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * result = new StreamQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_result *>(result);
+    }
+
     if (!conn)
     {
         auto * result = new StreamQueryResult("Unexpected null connection");
@@ -1426,6 +1527,12 @@ chdb_result * chdb_stream_query_with_params_n(
 
 chdb_result * chdb_stream_fetch_result(chdb_connection conn, chdb_result * result)
 {
+    if (isForkedAfterEngineInit())
+    {
+        auto * query_result = new MaterializedQueryResult(forkedAfterEngineInitError());
+        return reinterpret_cast<chdb_result *>(query_result);
+    }
+
     if (!conn)
     {
         auto * query_result = new MaterializedQueryResult("Unexpected null connection");
@@ -1484,7 +1591,7 @@ chdb_result * chdb_stream_fetch_result(chdb_connection conn, chdb_result * resul
 
 void chdb_stream_cancel_query(chdb_connection conn, chdb_result * result)
 {
-    if (!result || !conn)
+    if (isForkedAfterEngineInit() || !result || !conn)
         return;
 
     auto lease = acquireConnectionLease(conn);
@@ -1519,6 +1626,23 @@ void chdb_destroy_query_result(chdb_result * result)
         return;
 
     auto * query_result = reinterpret_cast<QueryResult *>(result);
+    if (isForkedAfterEngineInit())
+    {
+        if (query_result->getType() == QueryResultType::RESULT_TYPE_MATERIALIZED)
+        {
+            delete query_result;
+            return;
+        }
+        if (query_result->getType() == QueryResultType::RESULT_TYPE_STREAMING
+            && !static_cast<StreamQueryResult *>(query_result)->private_data
+            && !static_cast<StreamQueryResult *>(query_result)->stream_state)
+        {
+            delete query_result;
+            return;
+        }
+        return;
+    }
+
     delete query_result;
 }
 
@@ -1530,6 +1654,9 @@ chdb_insert_stream chdb_stream_insert(chdb_connection conn, const char * query, 
 chdb_insert_stream chdb_stream_insert_n(
     chdb_connection conn, const char * query, size_t query_len, const char * format, size_t format_len)
 {
+    if (isForkedAfterEngineInit())
+        return reinterpret_cast<chdb_insert_stream>(new InsertStreamResult(forkedAfterEngineInitError()));
+
     if (!conn)
         return reinterpret_cast<chdb_insert_stream>(new InsertStreamResult("Unexpected null connection"));
 
@@ -1588,6 +1715,9 @@ chdb_insert_stream chdb_stream_insert_with_params_n(
     const size_t * param_value_lens,
     size_t param_count)
 {
+    if (isForkedAfterEngineInit())
+        return reinterpret_cast<chdb_insert_stream>(new InsertStreamResult(forkedAfterEngineInitError()));
+
     if (!conn)
         return reinterpret_cast<chdb_insert_stream>(new InsertStreamResult("Unexpected null connection"));
 
@@ -1633,6 +1763,13 @@ static bool insert_stream_finalized(InsertStreamResult * res)
 
 chdb_state chdb_stream_append(chdb_insert_stream stream, const void * data, size_t len)
 {
+    if (isForkedAfterEngineInit())
+    {
+        if (stream)
+            reinterpret_cast<InsertStreamResult *>(stream)->setError(forkedAfterEngineInitError());
+        return CHDBError;
+    }
+
     if (!stream)
         return CHDBError;
 
@@ -1657,6 +1794,9 @@ chdb_state chdb_stream_append(chdb_insert_stream stream, const void * data, size
 
 chdb_result * chdb_stream_done(chdb_insert_stream stream)
 {
+    if (isForkedAfterEngineInit())
+        return reinterpret_cast<chdb_result *>(new MaterializedQueryResult(forkedAfterEngineInitError()));
+
     if (!stream)
         return reinterpret_cast<chdb_result *>(new MaterializedQueryResult("Unexpected null insert stream"));
 
@@ -1684,7 +1824,7 @@ chdb_result * chdb_stream_done(chdb_insert_stream stream)
 
 void chdb_stream_cancel_insert(chdb_insert_stream stream)
 {
-    if (!stream)
+    if (isForkedAfterEngineInit() || !stream)
         return;
 
     auto * res = reinterpret_cast<InsertStreamResult *>(stream);
@@ -1736,6 +1876,12 @@ void chdb_destroy_insert_stream(chdb_insert_stream stream)
         return;
 
     auto * res = reinterpret_cast<InsertStreamResult *>(stream);
+    if (isForkedAfterEngineInit())
+    {
+        if (!res->context && !res->owner)
+            delete res;
+        return;
+    }
     /// If the stream was never finalized, abort it so the worker thread is
     /// joined and engine resources are released before we free the handle.
     /// Skip when already finalized — including by connection teardown, in
@@ -1991,7 +2137,7 @@ void checkArchivePath(std::string_view what, std::string_view file_path, bool mu
     if (file_path.find('\0') != std::string_view::npos)
         throw std::invalid_argument(std::string(what) + " must not contain a null byte");
 
-    const std::filesystem::path path{std::string(file_path)};
+    const std::filesystem::path path = pathFromString(file_path);
     if (!path.is_absolute())
         throw std::invalid_argument(
             std::string(what) + " must be absolute: a relative path resolves against backups.allowed_path, "
@@ -2001,11 +2147,11 @@ void checkArchivePath(std::string_view what, std::string_view file_path, bool mu
     std::error_code ec;
     if (!std::filesystem::is_directory(parent, ec))
         throw std::invalid_argument(
-            "Directory '" + parent.string() + "' does not exist; create it, or point " + std::string(what)
+            "Directory '" + pathToString(parent) + "' does not exist; create it, or point " + std::string(what)
             + " somewhere that does. It must also be covered by backups.allowed_path");
 
     if (must_exist && !std::filesystem::is_regular_file(path, ec))
-        throw std::invalid_argument("Backup archive '" + path.string() + "' does not exist");
+        throw std::invalid_argument("Backup archive '" + pathToString(path) + "' does not exist");
 }
 
 String buildBackupOrRestoreQuery(
@@ -2043,6 +2189,9 @@ chdb_result * runBackupOrRestore(
     const char * base_file_path,
     size_t base_file_path_len)
 {
+    if (isForkedAfterEngineInit())
+        return reinterpret_cast<chdb_result *>(new MaterializedQueryResult(forkedAfterEngineInitError()));
+
     if (!conn)
         return reinterpret_cast<chdb_result *>(new MaterializedQueryResult("Unexpected null connection"));
 
@@ -2106,7 +2255,7 @@ chdb_state chdb_classify_query_n(
     size_t target_database_len,
     chdb_query_analysis_v1 * out_analysis)
 {
-    if (!conn || !out_analysis)
+    if (isForkedAfterEngineInit() || !conn || !out_analysis)
         return CHDBError;
 
     /// The caller declares how much room it has. Anything smaller than the
@@ -2138,7 +2287,7 @@ chdb_state chdb_classify_query_n(
 
 chdb_state chdb_set(chdb_connection conn, const char * key, const char * value)
 {
-    if (!conn || !key)
+    if (isForkedAfterEngineInit() || !conn || !key)
         return CHDBError;
 
     auto lease = acquireConnectionLease(conn);
@@ -2159,7 +2308,7 @@ chdb_state chdb_set(chdb_connection conn, const char * key, const char * value)
 
 const char * chdb_get(chdb_connection conn, const char * key)
 {
-    if (!conn || !key)
+    if (isForkedAfterEngineInit() || !conn || !key)
         return nullptr;
 
     auto lease = acquireConnectionLease(conn);
@@ -2182,14 +2331,23 @@ const char * chdb_get(chdb_connection conn, const char * key)
 
 void chdb_set_signal_handlers_enabled(int enabled)
 {
+#if defined(OS_WINDOWS)
+    /// Windows reports faults through SEH, and chDB installs no signal handlers there,
+    /// so there is nothing to enable or take back. Kept as a no-op for the C ABI.
+    (void)enabled;
+#else
     HandledSignals::disable_signal_handlers.store(!enabled, std::memory_order_relaxed);
 
     if (!enabled)
         chdb_reset_signal_handlers();
+#endif
 }
 
 chdb_state chdb_shutdown(void)
 {
+    if (isForkedAfterEngineInit())
+        return CHDBError;
+
     /// Serializes the whole transition. Without it two first callers would both
     /// reach the joins, and a second caller could be told the engine is stopped
     /// while the first is still joining.
@@ -2269,6 +2427,10 @@ chdb_state chdb_shutdown(void)
 
 void chdb_reset_signal_handlers(void)
 {
+    if (isForkedAfterEngineInit())
+        return;
+
+#if defined(OS_HAS_SIGNAL_HANDLERS)
     /// No instance means chDB never installed a handler, so there is nothing of ours
     /// to take back. Do not construct the singleton just to find that out.
     auto * instance = HandledSignals::tryGetInstance();
@@ -2293,12 +2455,15 @@ void chdb_reset_signal_handlers(void)
     /// deadly signals instead would hand SIG_DFL to signals the embedding process owns,
     /// which is fatal for a host that recovers from them as a matter of course -- a JVM
     /// turns SIGSEGV into NullPointerException and SIGFPE into ArithmeticException.
-    /// setupCommonDeadlySignalHandlers() appends the same signals again on every call,
-    /// so walk the list through a seen-set to keep this linear in signals, not in calls.
+    /// A signal can have several records (one per handler that replaced another), so walk
+    /// the list through a seen-set to reset each signal once.
     sigset_t already_reset;
     sigemptyset(&already_reset);
-    for (int sig : instance->handled_signals)
+    /// `handled_signals` also records the action each install replaced (HandledSignals::reset()
+    /// restores those, ClickHouse#133286); this function keeps its documented SIG_DFL.
+    for (const auto & handled_signal : instance->handled_signals)
     {
+        const int sig = handled_signal.first;
         if (sigismember(&already_reset, sig) == 1)
             continue;
         sigaddset(&already_reset, sig);
@@ -2306,4 +2471,5 @@ void chdb_reset_signal_handlers(void)
     }
 
     instance->handled_signals.clear();
+#endif
 }

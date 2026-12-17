@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 
-PLATFORMS = ["linux-x86_64", "linux-aarch64", "macos-arm64", "macos-x86_64"]
+PLATFORMS = ["linux-x86_64", "linux-aarch64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
 LOG_TAIL_LINES = 300
 UPSTREAM_REPO = "ClickHouse/ClickHouse"
 

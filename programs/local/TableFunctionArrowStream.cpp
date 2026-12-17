@@ -46,27 +46,27 @@ void TableFunctionArrowStream::parseArguments(const ASTPtr & ast_function, Conte
                           [](char c) { return c == '\'' || c == '\"' || c == '`'; }),
             stream_name.end());
 
-        std::optional<CHDB::ArrowStreamRegistry::ArrowStreamInfo> stream_opt;
+        /// The connection's own registrations first, then the process-wide ones.
         CHDB::ArrowStreamRegistry * session_registry = context->getArrowStreamRegistry();
         if (!session_registry && context->hasQueryContext())
             session_registry = context->getQueryContext()->getArrowStreamRegistry();
         if (!session_registry && context->hasSessionContext())
             session_registry = context->getSessionContext()->getArrowStreamRegistry();
 
+        CHDB::ArrowRegistrationPtr registered;
         if (session_registry)
-            stream_opt = session_registry->getArrowStream(stream_name);
-        if (!stream_opt)
-            stream_opt = CHDB::ArrowStreamRegistry::instance().getArrowStream(stream_name);
+            registered = session_registry->get(stream_name);
+        if (!registered)
+            registered = CHDB::ArrowStreamRegistry::instance().get(stream_name);
+        registration = registered;
 
-        if (!stream_opt)
+        if (!registered)
         {
             throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                            "ArrowStream '{}' not found in registry. "
                            "Please register it first using chdb_arrow_scan.",
                            stream_name);
         }
-
-        stream_info = *stream_opt;
     }
     catch (const Exception &)
     {
@@ -89,14 +89,15 @@ StoragePtr TableFunctionArrowStream::executeImpl(
     ColumnsDescription /*cached_columns*/,
     bool is_insert_query) const
 {
-    if (stream_name.empty() || !stream_info.stream)
+    if (stream_name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ArrowStream name not initialized");
 
     auto columns = getActualTableStructure(context, is_insert_query);
 
     auto storage = std::make_shared<StorageArrowStream>(
         StorageID(getDatabaseName(), table_name),
-        stream_info,
+        registration,
+        stream_name,
         columns,
         context);
 
@@ -107,21 +108,12 @@ StoragePtr TableFunctionArrowStream::executeImpl(
 ColumnsDescription TableFunctionArrowStream::getActualTableStructure(
     ContextPtr context, bool /*is_insert_query*/) const
 {
-    auto * arrow_stream = reinterpret_cast<ArrowArrayStream *>(stream_info.stream);
+    auto registered = registration.lock();
+    if (!registered)
+        throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "ArrowStream '{}' was unregistered", stream_name);
+
     CHDB::ArrowSchemaWrapper schema;
-
-    int schema_rc = 0;
-    if (stream_info.stream_mutex)
-    {
-        std::lock_guard<std::mutex> lock(*stream_info.stream_mutex);
-        schema_rc = arrow_stream->get_schema(arrow_stream, &schema.arrow_schema);
-    }
-    else
-    {
-        schema_rc = arrow_stream->get_schema(arrow_stream, &schema.arrow_schema);
-    }
-
-    if (schema_rc != 0)
+    if (registered->getSchema(schema.arrow_schema) != 0)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Failed to get schema from ArrowStream '{}'", stream_name);

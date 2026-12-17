@@ -220,6 +220,7 @@ jobs:
             ./chdb/libpybind11nonlimitedapi_chdb_3.12.dylib
             ./chdb/libpybind11nonlimitedapi_chdb_3.13.dylib
             ./chdb/libpybind11nonlimitedapi_chdb_3.14.dylib
+            ./chdb/libpybind11nonlimitedapi_chdb_3.15.dylib
           retention-days: 1
       # ---------------------------------------------------------------------
       # chdb-core-lite cross-compile: only the Python module (_chdb.abi3.so);
@@ -298,7 +299,8 @@ jobs:
           pyenv install 3.12:latest
           pyenv install 3.13:latest
           pyenv install 3.14:latest
-          pyenv global 3.9 3.10 3.11 3.12 3.13 3.14
+          pyenv install 3.15:latest
+          pyenv global 3.9 3.10 3.11 3.12 3.13 3.14 3.15
 
           echo "Installed versions:"
           pyenv versions
@@ -310,7 +312,7 @@ jobs:
           pyenv versions
           echo ""
           echo "Verifying all required Python versions are available:"
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
             if ! pyenv versions --bare | grep -q "^$version"; then
               echo "ERROR: Python $version is not installed!"
               exit 1
@@ -322,7 +324,7 @@ jobs:
         run: |
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
             echo "Installing dependencies for Python $version"
             pyenv shell $version
             python -m pip install --upgrade pip
@@ -388,7 +390,7 @@ jobs:
           [ -f ./artifacts/libchdb.a ] && mv ./artifacts/libchdb.a ./
           mv ./artifacts/chdb/_chdb.abi3.so ./chdb/
           mv ./artifacts/chdb/libpybind11nonlimitedapi_stubs.dylib ./chdb/
-          for v in 9 10 11 12 13 14; do
+          for v in 9 10 11 12 13 14 15; do
             mv ./artifacts/chdb/libpybind11nonlimitedapi_chdb_3.${v}.dylib ./chdb/
           done
           cp -a ./artifacts/libchdb.so.dSYM ./
@@ -465,7 +467,11 @@ jobs:
           bash -x ./examples/runQueryParamsTest.sh
           bash -x ./examples/runStreamQueryEofTest.sh
           bash -x ./examples/runShutdownTest.sh
+          bash -x ./examples/runForkTest.sh
           bash -x ./examples/runDurableAbiTest.sh
+          bash -x ./examples/runScalarUDFTest.sh
+          bash -x ./examples/runForeignStackTest.sh
+          bash -x ./examples/runHostColumnsTest.sh
       # Both ADBC validation suites, against the libchdb just built. Placed
       # here rather than after the wheel tests so an unrelated failure there
       # does not withhold the result.
@@ -582,10 +588,12 @@ jobs:
 
           DEBUG_MODE="${{ env.EFFECTIVE_DEBUG_MODE }}"
 
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
-            # pandas 3.x requires Python >=3.11
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
+            # pandas 3.x requires Python >=3.11, and pandas 2.x has no Python 3.15 wheels
             if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$version" == "3.15" ]]; then
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             elif [[ "$WHEEL_ONLY" == "true" && "$version" != "3.14" ]]; then
               # Nightly: every Python still runs, since each loads its own
               # pybind11 shim from the wheel; pandas 2.x is covered on 3.14.
@@ -599,8 +607,10 @@ jobs:
               echo "=============================================="
               pyenv shell $version
               python -m pip install dist/*.whl "$PANDAS_CONSTRAINT" --force-reinstall
-              # ADBC driver tests (tests/test_adbc_driver.py) load libchdb via the standard driver manager
-              python -c "import adbc_driver_manager" 2>/dev/null || python -m pip install -q adbc-driver-manager==1.8.0
+              # ADBC driver tests (tests/test_adbc_driver.py) load libchdb via the standard driver manager.
+              # 1.8.0 is the last release with Python 3.9 wheels, 1.13.0 the first with Python 3.15 ones.
+              if [ "$version" = "3.15" ]; then adbc_spec="adbc-driver-manager==1.13.0"; else adbc_spec="adbc-driver-manager==1.8.0"; fi
+              python -c "import adbc_driver_manager" 2>/dev/null || python -m pip install -q "$adbc_spec"
               echo "Installed pandas version:"
               python -c "import pandas; print(pandas.__version__)"
               python -c "import chdb; res = chdb.query('select 1112222222,555', 'CSV'); print(f'Python $version: {res}')"
@@ -995,7 +1005,11 @@ jobs:
       - name: Upload pypi
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || exit 0
+          # 0 uploads and 1 skips PyPI on purpose. 3 means the release notes could not be
+          # read: this step then fails and uploads nothing.
+          rc=0
+          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || rc=$?
+          if [ "$rc" = 1 ]; then exit 0; elif [ "$rc" != 0 ]; then exit "$rc"; fi
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9

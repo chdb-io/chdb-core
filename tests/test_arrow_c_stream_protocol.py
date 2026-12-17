@@ -12,10 +12,12 @@ with the Python() table engine, in addition to the dedicated pandas /
 pyarrow.Table paths.
 """
 
+import collections.abc
 import gc
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
+from multiprocessing.pool import ThreadPool
 
 import chdb
 
@@ -26,32 +28,6 @@ try:
     import polars as pl
 except ImportError:
     pl = None
-
-
-def _polars_reads_iterable_streams():
-    """Whether polars reads an object that is both iterable and an Arrow stream as a stream.
-
-    polars 1.10 checks for a sequence first and turns such an object, like a StreamingResult,
-    into a single row; later releases read the stream."""
-    if pl is None:
-        return False
-
-    class Probe:
-        table = pa.table({"n": [1, 2]})
-
-        def __arrow_c_stream__(self, requested_schema=None):
-            return self.table.__arrow_c_stream__(requested_schema)
-
-        def __iter__(self):
-            return iter(self.table.to_batches())
-
-    try:
-        return pl.DataFrame(Probe()).height == 2
-    except Exception:
-        return False
-
-
-POLARS_READS_ITERABLE_STREAMS = _polars_reads_iterable_streams()
 
 try:
     import duckdb
@@ -191,14 +167,44 @@ class TestArrowCStreamOutput(unittest.TestCase):
             conn.close()
 
     @unittest.skipIf(pl is None, "polars not installed")
-    @unittest.skipUnless(POLARS_READS_ITERABLE_STREAMS, "this polars reads an iterable Arrow stream as a row sequence")
     def test_streaming_result_to_polars(self):
+        # The wheel CI runs this on polars 1.10.0 as well as on the latest release.
         conn = chdb.connect(":memory:")
         try:
             stream = conn.send_query("SELECT number AS n FROM numbers(1000)", "Arrow")
             df = pl.DataFrame(stream)
             self.assertEqual(df.shape, (1000, 1))
             self.assertEqual(df["n"].sum(), 1000 * 999 // 2)
+        finally:
+            conn.close()
+
+    def test_arrow_stream_is_sized_without_a_length(self):
+        # A virtual Sized keeps polars < 1.22 off its row-sequence path. The stream still
+        # has no __len__, so len() fails and Pool.map lists the chunks before using them.
+        conn = chdb.connect(":memory:")
+        try:
+            with conn.send_query("SELECT number FROM numbers(1000)", "Arrow") as stream:
+                self.assertIsInstance(stream, collections.abc.Sized)
+                self.assertFalse(hasattr(stream, "__len__"))
+                with self.assertRaisesRegex(TypeError, "has no len"):
+                    len(stream)
+                self.assertTrue(stream)
+                with ThreadPool(2) as pool:
+                    rows = pool.map(lambda chunk: chunk.rows_read(), stream)
+                self.assertEqual(sum(rows), 1000)
+        finally:
+            conn.close()
+
+    @unittest.skipIf(pd is None, "pandas not installed")
+    def test_other_stream_formats_are_not_sized(self):
+        # pd.concat lists an iterable only when it is not Sized.
+        conn = chdb.connect(":memory:")
+        try:
+            with conn.send_query("SELECT number FROM numbers(1000)", "CSV") as stream:
+                self.assertNotIsInstance(stream, collections.abc.Sized)
+            with conn.send_query("SELECT number FROM numbers(1000)", "DataFrame") as stream:
+                self.assertNotIsInstance(stream, collections.abc.Sized)
+                self.assertEqual(len(pd.concat(stream)), 1000)
         finally:
             conn.close()
 

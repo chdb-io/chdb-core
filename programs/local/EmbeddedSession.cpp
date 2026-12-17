@@ -1,5 +1,6 @@
 #include <EmbeddedSession.h>
 #include <EmbeddedServer.h>
+#include <ForkGuard.h>
 #include <LocalFilesystemRestriction.h>
 #include <QueryClassifier.h>
 #include <chdb-internal.h>
@@ -16,6 +17,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/QueryProcessingStage.h>
@@ -78,6 +80,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFile.h>
+#include <base/pathToString.h>
 #include <base/scope_guard.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -242,6 +245,7 @@ extern const int NO_DATA_TO_INSERT;
 extern const int QUERY_WAS_CANCELLED;
 extern const int SUPPORT_IS_DISABLED;
 extern const int SYNTAX_ERROR;
+extern const int TABLE_ALREADY_EXISTS;
 extern const int UNKNOWN_EXCEPTION;
 }
 
@@ -439,9 +443,11 @@ std::vector<StatementSlice> splitMultiQueryStatements(
 
         if (tok.type == TokenType::BareWord)
         {
+            /// `EXECUTE AS <user>` switches the session's user and settings profile.
             if (tokenEqualsCI(tok, "SET") || tokenEqualsCI(tok, "USE")
                 || tokenEqualsCI(tok, "BEGIN") || tokenEqualsCI(tok, "START")
-                || tokenEqualsCI(tok, "COMMIT") || tokenEqualsCI(tok, "ROLLBACK"))
+                || tokenEqualsCI(tok, "COMMIT") || tokenEqualsCI(tok, "ROLLBACK")
+                || tokenEqualsCI(tok, "EXECUTE"))
             {
                 mutates_session = true;
             }
@@ -796,7 +802,7 @@ struct OutfileTargetState
         if (!atomic_rename_dest.empty() && !actual_write_path.empty())
         {
             std::error_code ec;
-            fs::remove(actual_write_path, ec);
+            fs::remove(pathFromString(actual_write_path), ec);
         }
     }
 
@@ -811,12 +817,12 @@ struct OutfileTargetState
         {
             try
             {
-                fs::rename(actual_write_path, atomic_rename_dest);
+                fs::rename(pathFromString(actual_write_path), pathFromString(atomic_rename_dest));
             }
             catch (const fs::filesystem_error & e)
             {
                 std::error_code ec;
-                fs::remove(actual_write_path, ec);
+                fs::remove(pathFromString(actual_write_path), ec);
                 throw Exception(
                     ErrorCodes::CANNOT_WRITE_TO_FILE,
                     "Cannot rename temporary file {} to {}: {}",
@@ -880,7 +886,7 @@ OutfileTargetState prepareOutfileIfAny(
 
     if (query_context->getSettingsRef()[Setting::into_outfile_create_parent_directories])
     {
-        fs::path parent_dir = fs::path(out_file).parent_path();
+        fs::path parent_dir = pathFromString(out_file).parent_path();
         if (!parent_dir.empty() && !fs::exists(parent_dir))
         {
             try
@@ -892,23 +898,23 @@ OutfileTargetState prepareOutfileIfAny(
                 throw Exception(
                     ErrorCodes::CANNOT_CREATE_DIRECTORY,
                     "Cannot create parent directories for INTO OUTFILE '{}': {}",
-                    parent_dir.string(),
+                    pathToString(parent_dir),
                     e.what());
             }
         }
     }
 
-    const bool exists = fs::exists(out_file);
+    const bool exists = fs::exists(pathFromString(out_file));
     if (exists && !query_with_output->isOutfileAppend() && !query_with_output->isOutfileTruncate())
         throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "File {} exists, consider using APPEND or TRUNCATE.", out_file);
 
     String write_path = out_file;
     int flags = O_WRONLY | O_EXCL | O_CREAT;
-    if (exists && query_with_output->isOutfileTruncate() && fs::is_regular_file(out_file))
+    if (exists && query_with_output->isOutfileTruncate() && fs::is_regular_file(pathFromString(out_file)))
     {
         out.atomic_rename_dest = out_file;
-        fs::path p(out_file);
-        write_path = (p.parent_path() / fmt::format("tmp_{}.{}", UUIDHelpers::generateV4(), p.filename().string())).string();
+        fs::path p = pathFromString(out_file);
+        write_path = pathToString(p.parent_path() / pathFromString(fmt::format("tmp_{}.{}", UUIDHelpers::generateV4(), pathToString(p.filename()))));
     }
     else if (exists && query_with_output->isOutfileAppend())
     {
@@ -1223,19 +1229,55 @@ EmbeddedSession::EmbeddedSession(
 
 EmbeddedSession::~EmbeddedSession()
 {
+    /// A fork child must not cancel the parent's queries or join its threads.
+    if (CHDB::isForkedAfterEngineInit())
+        return;
+
     EmbeddedServer::unregisterActiveSession();
     cleanup();
     database.reset();
 }
 
+/// A connection without the `user` and `password` options runs as `default`. With either one it logs in as `user`
+/// (`default` when only `password` is given) and fails if the user does not exist or the password is wrong, instead
+/// of falling back to `default`.
+///
+/// A connection that restricts local filesystem access runs as the restricted user for its whole lifetime: grants are
+/// not settings, so no SET, RESET or SETTINGS clause can lift them, and every query context of the session inherits
+/// them. A restriction that cannot be honored fails the connection instead of leaving it unrestricted.
 void EmbeddedSession::authenticate(int argc, char ** argv)
 {
     restrict_local_filesystem_access = CHDB::parseRestrictLocalFilesystemAccess(argc, argv);
+
+    std::optional<String> user;
+    std::optional<String> password;
+    for (const auto & [key, value] : EmbeddedServer::parseOptions(argc, argv))
+    {
+        if (key == "user")
+            user = value;
+        else if (key == "password")
+            password = value;
+    }
+    has_credentials = user || password;
+
     if (!restrict_local_filesystem_access)
     {
-        session->authenticate("default", "", Poco::Net::SocketAddress{});
+        /// Logging in as the restricted user would apply the restriction while the connection reports none.
+        if (user == CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "User {} is reserved for connections with {}=1",
+                CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER, CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION);
+        session->authenticate(user.value_or("default"), password.value_or(""), Poco::Net::SocketAddress{});
         return;
     }
+
+    /// The restricted user is made from `default`; another user's grants would not be restricted.
+    if (has_credentials)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot combine {} with the user and password options: a restricted connection always runs as user {}",
+            CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION, CHDB::RESTRICTED_LOCAL_FILESYSTEM_USER);
 
     const auto restricted_user_id = CHDB::getRestrictedLocalFilesystemUserID();
     if (!restricted_user_id)
@@ -1274,8 +1316,35 @@ void EmbeddedSession::applyCmdSettings(int argc, char ** argv)
         session_context->setQueryParameters(query_parameters);
 
     auto changes = EmbeddedServer::parseQuerySettingChanges(argc, argv);
-    if (!changes.empty())
-        session_context->applySettingsChanges(changes);
+    if (changes.empty())
+        return;
+    /// A user logged in with credentials keeps its settings constraints, as for SET.
+    if (has_credentials)
+        session_context->checkSettingsConstraints(changes, SettingSource::QUERY);
+    session_context->applySettingsChanges(changes);
+}
+
+void EmbeddedSession::addTemporaryTable(const String & name, const std::function<StoragePtr(const StorageID &)> & creator)
+{
+    checkNotReentrant();
+    std::unique_lock<std::shared_mutex> lock(session_mutex);
+    if (session_context->findExternalTable(name))
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Temporary table {} already exists", backQuoteIfNeed(name));
+    ChdbNamespaceScope ns_scope(database ? database->getNamespace() : nullptr);
+    session_context->addExternalTable(name, std::make_shared<TemporaryTableHolder>(session_context, creator));
+}
+
+std::shared_ptr<TemporaryTableHolder> EmbeddedSession::takeTemporaryTable(
+    const String & name, const std::function<bool(const IStorage &)> & accept)
+{
+    checkNotReentrant();
+    std::unique_lock<std::shared_mutex> lock(session_mutex);
+    auto holder = session_context->findExternalTable(name);
+    if (!holder || !accept(*holder->getTable()))
+        return nullptr;
+    /// Each query context holds a copy of the session's temporary tables until the query or stream ends, so a scan
+    /// that still runs keeps the table.
+    return session_context->removeExternalTable(name);
 }
 
 void EmbeddedSession::cleanup() noexcept

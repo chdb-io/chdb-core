@@ -27,7 +27,7 @@ namespace CHDB
 
 /// A ReadBuffer whose data is pushed in by the caller (chdb_stream_append) and
 /// consumed by the engine's INSERT input-format parser running on a background
-/// worker thread (see ChdbClient::executeInsertStreaming*).
+/// worker thread (see EmbeddedSession::executeInsertStreaming*).
 ///
 /// The queue is bounded, so append() blocks (applies backpressure) when the
 /// engine falls behind the producer. finish() marks end-of-input: once the

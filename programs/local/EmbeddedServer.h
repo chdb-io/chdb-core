@@ -1,5 +1,9 @@
 #pragma once
 
+#include "EmbeddedKeeper.h"
+
+#include "EmbeddedKeeper.h"
+
 #include <Client/ClientApplicationBase.h>
 #include <Client/LocalConnection.h>
 
@@ -173,6 +177,10 @@ private:
     void logMergeTreeStateAtShutdown() const;
     void processConfig();
     void setupSystemLogs();
+    /// Whether the caller enabled system logs, which then are collected and kept in the path.
+    bool systemLogsRequested() const;
+    /// Loads serverUUID() from `<path>/uuid` unless it already came from a directory. Run it with `path` locked.
+    void loadServerUUIDFromPath(const String & path);
     void applyCmdOptions(ContextMutablePtr context);
     void initializeWithArgs(int argc, char ** argv);
     void reconcileStartupOptions(int argc, char ** argv);
@@ -197,7 +205,13 @@ private:
     bool config_file_passed_explicitly = false;
     std::string db_path;
     std::string boot_explicit_path;
+    /// The engine's own path, when it is the booting connection's persistent `--path` (system logs or the embedded
+    /// Keeper keep their data there): canonical as in `mounted_paths`, and locked by `status` for the engine's lifetime.
+    String persistent_root_path;
+    /// Whether serverUUID() was loaded from a directory's `uuid` file, as opposed to made up for a temporary path.
+    bool server_uuid_from_path = false;
     ServerSettings server_settings;
+    std::optional<StatusFile> status;
     std::optional<std::filesystem::path> temporary_directory_to_delete;
     /// Declared before global_context and memory_worker so reverse member destruction
     /// destroys memory_worker -> global_context -> shared_context.
@@ -206,5 +220,7 @@ private:
     std::unique_ptr<MemoryWorker> memory_worker;
     String home_path;
     std::stringstream error_message_oss;
+    /// After the context: it is stopped before the context is destroyed, and before the directory lock is released.
+    std::unique_ptr<EmbeddedKeeper> embedded_keeper;
 };
 } // namespace DB

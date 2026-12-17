@@ -19,6 +19,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
 #include <base/errnoToString.h>
+#include <base/pathToString.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -38,6 +39,10 @@
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/log_entry.hxx>
 #include <libnuraft/raft_server.hxx>
+
+#if defined(OS_WINDOWS)
+#include <IO/PlatformFileIO.h>
+#endif
 
 namespace ProfileEvents
 {
@@ -254,15 +259,24 @@ void syncParentDirectory(const DiskPtr & disk, const std::string & file_path)
     if (!local_disk)
         return;
 
-    const std::string directory = (fs::path(local_disk->getPath()) / file_path).parent_path().string();
+    const std::string directory = pathToString((pathFromString(local_disk->getPath()) / pathFromString(file_path)).parent_path());
+#if defined(OS_WINDOWS)
+    /// chdb_spec: `open` refuses a directory on Windows.
+    int fd = platformOpenDirectory(directory);
+#else
     int fd = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
     if (fd == -1)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open directory {}", directory);
     SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
 
     ProfileEvents::increment(ProfileEvents::DirectorySync);
     Stopwatch watch;
+#if defined(OS_WINDOWS)
+    if (platformFDataSync(fd) == -1)
+#else
     if (::fsync(fd) == -1)
+#endif
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, directory, "Cannot fsync directory {}", directory);
     ProfileEvents::increment(ProfileEvents::DirectorySyncElapsedMicroseconds, watch.elapsedMicroseconds());
 }
@@ -348,6 +362,9 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
+            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
+                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                    ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             last_index_written.reset();
@@ -473,7 +490,12 @@ public:
                 }
             }
             else
+            {
                 file_buffer->next();
+                /// The buffer of `DiskEncrypted` only encrypts into the buffer of the file it wraps.
+                if (auto * decorator = dynamic_cast<WriteBufferDecorator<WriteBufferFromFileBase> *>(file_buffer))
+                    decorator->getNestedBuffer()->next();
+            }
         }
         entry_storage.addLogLocations(std::move(unflushed_indices_with_log_location));
         unflushed_indices_with_log_location.clear();
@@ -564,6 +586,8 @@ private:
 
         compressed_buffer.reset();
         file_buf.reset();
+        /// The records of an abandoned file must not be published to entry_storage.
+        unflushed_indices_with_log_location.clear();
     }
 
     WriteBuffer & getBuffer()
@@ -1254,6 +1278,23 @@ LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAhead
     , log(getLogger("Changelog"))
     , readahead_settings(std::move(readahead_settings_))
 {
+}
+
+void LogEntryStorage::ignoreLatestLogsCacheLimits()
+{
+    if (latest_logs_cache.hasUnlimitedSpace())
+        return;
+
+    chassert(latest_logs_cache.empty() && logs_location.empty());
+    LOG_WARNING(
+        log,
+        "latest_logs_cache_size_threshold ({}) and latest_logs_cache_entry_count_threshold ({}) are ignored because compress_logs "
+        "is enabled or compressed changelog files exist: their entries cannot be read back from disk, so the latest logs cache is "
+        "unlimited",
+        latest_logs_cache.size_threshold,
+        latest_logs_cache.count_threshold);
+    latest_logs_cache.size_threshold = 0;
+    latest_logs_cache.count_threshold = 0;
 }
 
 LogEntryStorage::~LogEntryStorage()
@@ -3548,24 +3589,24 @@ void LogEntryStorage::shutdown()
 ChangelogFileDescriptionPtr Changelog::getChangelogFileDescription(const std::filesystem::path & path)
 {
     // we can have .bin.zstd so we cannot use std::filesystem stem and extension
-    std::string filename_with_extension = path.filename();
+    std::string filename_with_extension = pathToString(path.filename());
     std::string_view filename_with_extension_view = filename_with_extension;
 
     auto first_dot = filename_with_extension.find('.');
     if (first_dot == std::string::npos)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid changelog file {}", path.generic_string());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid changelog file {}", pathToGenericString(path));
 
     Strings filename_parts;
     boost::split(filename_parts, filename_with_extension_view.substr(0, first_dot), boost::is_any_of("_"));
     if (filename_parts.size() < 3)
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid changelog {}", path.generic_string());
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid changelog {}", pathToGenericString(path));
 
     auto result = std::make_shared<ChangelogFileDescription>();
     result->prefix = filename_parts[0];
     result->from_log_index = parse<uint64_t>(filename_parts[1]);
     result->to_log_index = parse<uint64_t>(filename_parts[2]);
     result->extension = std::string(filename_with_extension.substr(first_dot + 1));
-    result->path = path.generic_string();
+    result->path = pathToGenericString(path);
     result->is_compressed = chooseCompressionMethod(result->path, "") != CompressionMethod::None;
     return result;
 }
@@ -3650,7 +3691,7 @@ Changelog::Changelog(
 
             const auto clean_incomplete_file = [&](const auto & file_path)
             {
-                if (auto incomplete_it = incomplete_files.find(fs::path(file_path).filename()); incomplete_it != incomplete_files.end())
+                if (auto incomplete_it = incomplete_files.find(pathToString(pathFromString(file_path).filename())); incomplete_it != incomplete_files.end())
                 {
                     LOG_TRACE(log, "Removing {} from {}", file_path, disk->getName());
                     disk->removeFile(file_path);
@@ -3688,7 +3729,7 @@ Changelog::Changelog(
 
             for (const auto & changelog_file : changelog_files)
             {
-                if (clean_incomplete_file(fs::path(changelog_file).filename()))
+                if (clean_incomplete_file(pathToString(pathFromString(changelog_file).filename())))
                     continue;
 
                 auto file_description = getChangelogFileDescription(changelog_file);
@@ -3765,6 +3806,10 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
     /// compressed file below the snapshot shouldn't disable the feature).
     const bool any_in_scope_compressed
         = std::ranges::any_of(in_scope_files, [](const auto & file_description) { return file_description->is_compressed; });
+
+    /// Positions in compressed files are decompressed offsets, so their entries must never be evicted.
+    if (compress_logs || any_in_scope_compressed)
+        entry_storage.ignoreLatestLogsCacheLimits();
 
     /// A single in-scope file has no parallelism to exploit; `startup_read_max_streams <= 1`
     /// (explicitly requested, or auto-resolved to 1 on a single-core machine) selects serial too.
@@ -4111,7 +4156,7 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
 {
     auto disk = getDisk();
 
-    const auto timestamp_folder = (fs::path(changelogs_detached_dir) / getCurrentTimestampFolder()).generic_string();
+    const auto timestamp_folder = pathToGenericString(pathFromString(changelogs_detached_dir) / getCurrentTimestampFolder());
 
     for (auto itr = begin; itr != end;)
     {
@@ -4125,23 +4170,23 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
 
         LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
         const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
+        const auto new_path = pathFromString(timestamp_folder) / path.filename();
 
         auto changelog_disk = changelog_description->disk;
         if (changelog_disk == disk)
         {
             try
             {
-                disk->moveFile(path.generic_string(), new_path.generic_string());
+                disk->moveFile(pathToGenericString(path), pathToGenericString(new_path));
             }
             catch (const DB::Exception & e)
             {
                 if (e.code() == DB::ErrorCodes::NOT_IMPLEMENTED)
-                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, pathToGenericString(new_path), keeper_context);
             }
         }
         else
-            moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+            moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, pathToGenericString(new_path), keeper_context);
 
         itr = existing_changelogs.erase(itr);
     }

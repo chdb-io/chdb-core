@@ -527,6 +527,16 @@ Pipe StoragePython::readImpl(
                     break;
                 }
 
+        /// Phase 2 converts every kept row on its own, and a conversion of an ArrowDtype
+        /// column with a dictionary reads the whole dictionary: such frames take the plain scan.
+        if (usable && column_cache)
+            for (const auto & col : *column_cache)
+                if (CHDB::PandasScan::hasArrowDictionary(col))
+                {
+                    usable = false;
+                    break;
+                }
+
         if (usable)
         {
             auto topk_state = std::make_shared<PythonSource::TopKActions>();
@@ -764,9 +774,9 @@ void StoragePython::prepareColumnCache(
                     /// so a future consumer of this path cannot misread an
                     /// unset default as broadcast.
                     if (col.buf != nullptr && col.data.ptr() != nullptr && py::hasattr(col.data, "strides"))
-                        col.stride = col.data.attr("strides").attr("__getitem__")(0).cast<size_t>();
+                        col.stride = col.data.attr("strides").attr("__getitem__")(0).cast<ssize_t>();
                 }
-                if (col.buf == nullptr)
+                if (col.buf == nullptr && !col.arrow_values)
                     throw Exception(
                         ErrorCodes::PY_EXCEPTION_OCCURED, "Convert to array failed for column {} type {}", col_name, col.py_type);
                 col.dest_type = sample_block.getByPosition(i).type;

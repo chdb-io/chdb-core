@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Interpreters/Session.h>
+#include <Interpreters/StorageID.h>
+#include <Storages/IStorage_fwd.h>
 #include <Common/Stopwatch.h>
 #include <Core/Names.h>
 #include <IO/Progress.h>
@@ -21,6 +23,7 @@ namespace DB
 class EmbeddedDatabase;
 class EmbeddedServer;
 class QueryStatus;
+struct TemporaryTableHolder;
 using EmbeddedDatabasePtr = std::shared_ptr<EmbeddedDatabase>;
 }
 
@@ -115,6 +118,14 @@ public:
     void analyzeQuery(
         const char * sql, size_t sql_len, std::string_view target_database, chdb_query_analysis_v1 & out);
 
+    /// chdb_register_table(): adds a temporary table of this connection's session, made by
+    /// `creator`. Throws, adding nothing, if the session has a temporary table with the name.
+    void addTemporaryTable(const String & name, const std::function<StoragePtr(const StorageID &)> & creator);
+
+    /// chdb_unregister_table(): takes a temporary table that `accept`s out of the session and returns
+    /// it, or returns null. Dropping the holder drops the table, so the caller does it outside the lock.
+    std::shared_ptr<TemporaryTableHolder> takeTemporaryTable(const String & name, const std::function<bool(const IStorage &)> & accept);
+
     void setConnectionSetting(const String & key, const String * value);
 
     bool getConnectionSetting(const String & key, String & value) const;
@@ -177,6 +188,8 @@ private:
     bool print_stack_trace = false;
     /// Set once from `--restrict_local_filesystem_access` in `EmbeddedSession::authenticate`.
     bool restrict_local_filesystem_access = false;
+    /// Whether the connection logged in with the user or password option.
+    bool has_credentials = false;
 
 #if USE_PYTHON
     std::shared_ptr<CHDB::PythonTableCache> python_table_cache;

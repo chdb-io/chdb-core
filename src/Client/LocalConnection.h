@@ -103,6 +103,9 @@ struct LocalQueryState
     Stopwatch after_send_profile_events;
 
     QueryScope query_scope_holder;
+
+    /// The client created an output for the result, which the query allocates and the client releases after it ends.
+    bool client_output_created = false;
 };
 
 
@@ -146,6 +149,14 @@ public:
     void setDefaultDatabase(const String & database) override;
 
     void setCancelCallback(std::function<bool()> callback) override { is_cancelled_callback = std::move(callback); }
+
+    void onQueryOutputCreated() override
+    {
+        if (state)
+            state->client_output_created = true;
+    }
+
+    void onQueryOutputReleased() override { finished_query_scope = {}; }
 
     void getServerVersion(const ConnectionTimeouts & timeouts,
                           String & name,
@@ -212,8 +223,10 @@ public:
     void setThrottler(const ThrottlerPtr &) override {}
 
     const Progress & getCHDBProgress() const { return chdb_progress; }
-#if USE_PYTHON
+    /// Releases the last query's context, and with it the temporary tables it copied from the
+    /// session, so that a dropped one goes at once. chDB calls it after every buffered query.
     void resetQueryContext();
+#if USE_PYTHON
     Session & getSession() const { return *session; }
 #endif
 
@@ -221,6 +234,9 @@ private:
     bool pullBlock(Block & block);
 
     void finishQuery();
+
+    /// Resets `state` of the query that ended; keeps the query attached if the client created an output for it.
+    void resetEndedQueryState();
 
     void updateProgress(const Progress & value);
 
@@ -253,6 +269,9 @@ private:
     std::optional<LocalQueryState> state;
 
     Progress chdb_progress;
+
+    /// Keeps the thread attached to the ended query until the client releases its output, which the query allocated.
+    QueryScope finished_query_scope;
 
     /// Last "server" packet.
     std::optional<UInt64> next_packet_type;

@@ -405,12 +405,16 @@ else
 
         # The split archive's own references between shards: a reference that kept the name
         # of a symbol the archive defines under its private name would bind to the host's
-        # definition of that name, or to none.
+        # definition of that name, or to none. A reference with a version is not one of
+        # them: base/base/phdr_cache.cpp defines its own dl_iterate_phdr and reaches libc's
+        # through dl_iterate_phdr@GLIBC_*, which has to keep that name.
         stale=0
         anchors_missing=0
         if [ "${LAYOUT}" = split ]; then
             sed 's/\.chdb$//' "${WORK_DIR}/archive_private.txt" | sort -u > "${WORK_DIR}/private_old_names.txt"
-            comm -12 "${WORK_DIR}/archive_undefined.txt" "${WORK_DIR}/private_old_names.txt" > "${WORK_DIR}/stale.txt"
+            awk '$1 ~ /^[0-9]+:$/ && $7 == "UND" && $5 != "LOCAL" && $8 != "" && $8 !~ /@/ { print $8 }' \
+                "${WORK_DIR}/archive_readelf.txt" | sort -u > "${WORK_DIR}/archive_unversioned_undefined.txt"
+            comm -12 "${WORK_DIR}/archive_unversioned_undefined.txt" "${WORK_DIR}/private_old_names.txt" > "${WORK_DIR}/stale.txt"
             stale=$(wc -l < "${WORK_DIR}/stale.txt" | tr -d ' ')
             # The ring of anchors that makes -lchdb pull in every shard (checked at link time
             # below as well).

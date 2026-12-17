@@ -10,6 +10,11 @@
 #include <pybind11/pytypes.h>
 #include <Common/Exception.h>
 
+namespace arrow
+{
+class ChunkedArray;
+}
+
 namespace DB
 {
 
@@ -38,8 +43,8 @@ struct ColumnWrapper
 {
     void * buf; // we may modify the data when cast it to PyObject **, so we need a non-const pointer
     size_t row_count;
-    size_t stride = 0;
-    size_t mask_stride = 0;
+    ssize_t stride = 0;
+    ssize_t mask_stride = 0;
     py::handle data;
     py::handle tmp; // hold some tmp data like hits['Title'].astype("str")
     DataTypePtr dest_type;
@@ -57,6 +62,11 @@ struct ColumnWrapper
     bool is_arrow_string = false;
     bool arrow_large_offsets = false;
     std::vector<ArrowStringChunkView> arrow_string_chunks;
+
+    /// pandas ArrowDtype column: its values imported from pyarrow, read like a
+    /// pyarrow.Table column, and the row each of its chunks ends at. Set instead of `buf`.
+    std::shared_ptr<arrow::ChunkedArray> arrow_values;
+    std::vector<size_t> arrow_chunk_ends;
 
     /// Keeps the Python owner of `buf`/chunk buffers alive for columns that
     /// mount the memory zero-copy; copied into each borrowed column. Created
@@ -80,6 +90,7 @@ struct ColumnWrapper
             tmp.dec_ref();
         }
         registered_array.reset();
+        arrow_values.reset();
     }
 };
 

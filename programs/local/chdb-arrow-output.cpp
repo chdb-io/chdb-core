@@ -1,6 +1,7 @@
 #include "chdb.h"
 #include "chdb-internal.h"
 #include "EmbeddedSession.h"
+#include "ForkGuard.h"
 #include "QueryResult.h"
 
 #include <Columns/IColumn.h>
@@ -95,6 +96,21 @@ chdb_result * makeMetricsResult(
 chdb_result * makeErrorResult(String message, int code = 0)
 {
     return reinterpret_cast<chdb_result *>(new CHDB::MaterializedQueryResult(std::move(message), code));
+}
+
+/// What chdb_result_column_* report, as for the other output formats. The Arrow types alone
+/// cannot tell a DateTime from a UInt32 or an Enum8 from an Int8; the ClickHouse types can.
+void setResultSchema(CHDB::QueryResult & result, const ColumnsWithTypeAndName & header)
+{
+    if (!result.column_names.empty())
+        return;
+    result.column_names.reserve(header.size());
+    result.column_types.reserve(header.size());
+    for (const auto & column : header)
+    {
+        result.column_names.push_back(column.name);
+        result.column_types.push_back(column.type->getName());
+    }
 }
 
 /// Releases for an ArrowArrayStream we synthesize for the one-batch fetch path.
@@ -241,7 +257,25 @@ chdb_result * runMaterializedArrowQuery(
 
     auto * chunk_result = static_cast<CHDB::ChunkQueryResult *>(query_result.get());
     if (!chunk_result->header)
-        return makeErrorResult(CHDB::kErrorMissingResultHeader);
+    {
+        /// A statement without a result set (DDL, INSERT, SET) succeeded: an empty
+        /// stream with no columns, like the empty buffer of the text formats.
+        auto reader = arrow::RecordBatchReader::Make({}, arrow::schema(arrow::FieldVector{}));
+        if (!reader.ok())
+            return makeErrorResult(reader.status().ToString());
+        auto status = arrow::ExportRecordBatchReader(reader.ValueUnsafe(), out_stream);
+        if (!status.ok())
+            return makeErrorResult(status.ToString());
+        return reinterpret_cast<chdb_result *>(new CHDB::MaterializedQueryResult(
+            CHDB::ResultBuffer(),
+            chunk_result->elapsed,
+            chunk_result->rows_read,
+            chunk_result->bytes_read,
+            chunk_result->storage_rows_read,
+            chunk_result->storage_bytes_read,
+            chunk_result->rows_written,
+            chunk_result->bytes_written));
+    }
 
     const auto & header_columns = chunk_result->header->getColumnsWithTypeAndName();
 
@@ -303,12 +337,14 @@ chdb_result * runMaterializedArrowQuery(
     if (!status.ok())
         return makeErrorResult(status.ToString());
 
-    return makeMetricsResult(
+    auto * metrics = makeMetricsResult(
         chunk_result->elapsed,
         chunk_result->rows_read,
         chunk_result->bytes_read,
         chunk_result->storage_rows_read,
         chunk_result->storage_bytes_read);
+    setResultSchema(*reinterpret_cast<CHDB::QueryResult *>(metrics), header_columns);
+    return metrics;
 }
 
 } // namespace
@@ -355,6 +391,9 @@ chdb_result * chdb_query_arrow_with_settings_n(
     bool output_variant_as_string,
     const DB::NameToNameMap & params)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return makeErrorResult(CHDB::forkedAfterEngineInitError());
+
     if (!conn)
         return makeErrorResult("Unexpected null connection");
 
@@ -404,6 +443,9 @@ chdb_result * chdb_query_arrow_n(
     chdb_connection conn, const char * query, size_t query_len,
     chdb_arrow_stream out_stream, const chdb_arrow_options * options)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return makeErrorResult(CHDB::forkedAfterEngineInitError());
+
     if (!conn)
         return makeErrorResult("Unexpected null connection");
 
@@ -441,6 +483,9 @@ chdb_result * chdb_stream_query_arrow_n(
     chdb_connection conn, const char * query, size_t query_len,
     const chdb_arrow_options * options)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return reinterpret_cast<chdb_result *>(new CHDB::StreamQueryResult(CHDB::forkedAfterEngineInitError()));
+
     if (!conn)
         return reinterpret_cast<chdb_result *>(new CHDB::StreamQueryResult("Unexpected null connection"));
 
@@ -514,6 +559,9 @@ chdb_result * chdb_stream_query_arrow_with_params_n(
     const size_t * param_value_lens,
     size_t param_count)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return reinterpret_cast<chdb_result *>(new CHDB::StreamQueryResult(CHDB::forkedAfterEngineInitError()));
+
     if (!conn)
         return reinterpret_cast<chdb_result *>(new CHDB::StreamQueryResult("Unexpected null connection"));
 
@@ -569,7 +617,7 @@ chdb_result * chdb_stream_query_arrow_with_params_n(
 chdb_state chdb_stream_fetch_arrow(
     chdb_connection conn, chdb_result * stream_result, chdb_arrow_stream out_batch)
 {
-    if (!conn || !stream_result || !out_batch)
+    if (CHDB::isForkedAfterEngineInit() || !conn || !stream_result || !out_batch)
         return CHDBError;
 
     auto lease = CHDB::acquireConnectionLease(conn);
@@ -635,6 +683,7 @@ chdb_state chdb_stream_fetch_arrow(
                 std::vector<Chunk> probe;
                 probe.emplace_back(std::move(probe_cols), 0);
                 ensureConverterInitialized(*state, src_header, &probe.front());
+                setResultSchema(*stream, src_header);
             }
             auto priv = std::make_unique<OneBatchPrivate>();
             priv->schema = state->schema;
@@ -644,6 +693,7 @@ chdb_state chdb_stream_fetch_arrow(
 
         const auto & src_header = chunk_iter->header->getColumnsWithTypeAndName();
         ensureConverterInitialized(*state, src_header, &chunk_iter->chunks.front());
+        setResultSchema(*stream, src_header);
 
         /// CHColumnToArrowColumn takes memory-tracked `Chunks`; the collected batch is a std::vector.
         Chunks batch_chunks(

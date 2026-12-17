@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Optional, Any
+import collections.abc
 import sys
 from decimal import Decimal
 from urllib.parse import parse_qsl
@@ -322,6 +323,21 @@ class StreamingResult:
             )
         self._arrow_c_stream_exported = True
         return self.record_batch().__arrow_c_stream__(requested_schema)
+
+
+class ArrowStreamingResult(StreamingResult):
+    """StreamingResult of an "Arrow" format query, the format that exports __arrow_c_stream__."""
+
+
+# polars before 1.22 reads any iterable that is not Sized as a sequence of rows
+# and only then looks for __arrow_c_stream__, so pl.DataFrame(stream) turned an
+# Arrow stream into a single row. Registering ArrowStreamingResult as a virtual
+# Sized sends those releases to __arrow_c_stream__. It still has no __len__,
+# since a stream's length is unknown until it is drained: len() fails as before,
+# and code that tests hasattr(x, "__len__"), such as multiprocessing's Pool.map,
+# still lists the chunks first. Streams of the other formats are not Sized, so
+# pd.concat(stream) and the like keep listing their chunks.
+collections.abc.Sized.register(ArrowStreamingResult)
 
 
 class InsertResult:
@@ -953,7 +969,8 @@ class Connection:
             raise
 
         is_dataframe = lower_output_format in _df_format
-        stream_result = StreamingResult(
+        stream_class = ArrowStreamingResult if supports_record_batch else StreamingResult
+        stream_result = stream_class(
             c_stream_result,
             self._conn,
             result_func,

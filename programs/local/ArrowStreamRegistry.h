@@ -1,126 +1,128 @@
 #pragma once
 
-#include "chdb-internal.h"
+#include <base/types.h>
 
-#include <unordered_map>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <optional>
-#include <utility>
+#include <unordered_map>
 #include <vector>
 
-#include <base/types.h>
-
+struct ArrowArray;
 struct ArrowArrayStream;
+struct ArrowSchema;
 
 namespace CHDB
 {
 
+class ArrowArrayStreamWrapper;
+
+/// Data registered under a name for the arrowstream() table function. The registry and
+/// every storage reading the data share it, so unregistering while a scan is running only
+/// drops the name; the data goes when the last scan finishes.
+class ArrowRegistration
+{
+public:
+    virtual ~ArrowRegistration() = default;
+
+    /// Exports the schema into `out`, which the caller releases. Returns 0, or the
+    /// stream's errno-style error.
+    virtual int getSchema(ArrowSchema & out) = 0;
+
+    /// Opens a stream for one scan, positioned at the first batch.
+    virtual std::unique_ptr<ArrowArrayStreamWrapper> openScan(const String & name) = 0;
+};
+
+using ArrowRegistrationPtr = std::shared_ptr<ArrowRegistration>;
+
+/// What a table function or storage keeps: only the registry and running scans hold the data,
+/// so a query that has finished but whose storage is still cached does not delay destroy.
+using ArrowRegistrationWeakPtr = std::weak_ptr<ArrowRegistration>;
+
+/// chdb_arrow_scan: the caller's stream, borrowed. A stream only reads forward, so a second
+/// scan while one is open (the name twice in one query, or another query still reading it)
+/// is an error rather than a split of the batches between the two. Between queries the
+/// caller may rewind its stream and query the name again.
+class ArrowStreamRegistration final : public ArrowRegistration, public std::enable_shared_from_this<ArrowStreamRegistration>
+{
+public:
+    explicit ArrowStreamRegistration(ArrowArrayStream * stream_) : stream(stream_) {}
+
+    int getSchema(ArrowSchema & out) override;
+    std::unique_ptr<ArrowArrayStreamWrapper> openScan(const String & name) override;
+
+    ArrowArrayStream * const stream;
+    std::atomic<bool> scanning{false};
+    /// Serializes the calls into the caller's stream: a query on the connection may read the
+    /// schema while another one is scanning it.
+    std::mutex stream_mutex;
+};
+
+/// chdb_arrow_array_scan and chdb_arrow_register_table: batches the caller keeps in memory.
+/// Every scan reads all of them from the first, so the name can be queried any number of
+/// times and appear more than once in a query.
+class ArrowBatchesRegistration final : public ArrowRegistration, public std::enable_shared_from_this<ArrowBatchesRegistration>
+{
+public:
+    using Destroy = void (*)(void * user_data);
+
+    ArrowBatchesRegistration(ArrowSchema * schema_, std::vector<ArrowArray *> batches_, void * user_data_, Destroy destroy_)
+        : schema(schema_), batches(std::move(batches_)), user_data(user_data_), destroy(destroy_)
+    {
+    }
+
+    /// Calls the caller's destroy: the registration is unregistered and no scan reads it.
+    ~ArrowBatchesRegistration() override;
+
+    int getSchema(ArrowSchema & out) override;
+    std::unique_ptr<ArrowArrayStreamWrapper> openScan(const String & name) override;
+
+    /// For a registration that was never added: user_data stays with the caller.
+    void cancelDestroy() { destroy = nullptr; }
+
+    ArrowSchema * const schema;
+    const std::vector<ArrowArray *> batches;
+
+private:
+    void * user_data;
+    Destroy destroy;
+};
+
+/// Each connection (EmbeddedSession) owns a registry, so its names are visible only to its own
+/// queries and are dropped when it closes. The process-wide instance() serves callers without a
+/// session.
 class ArrowStreamRegistry
 {
 public:
-    struct ArrowStreamInfo
-    {
-        ArrowArrayStream * stream = nullptr;
-        bool is_owner = false;
-        /// Keeps owned wrapper streams (chdb_arrow_array_scan) alive while any
-        /// active query holds ArrowStreamInfo, and releases them automatically
-        /// when unregistered or when the owning connection closes.
-        std::shared_ptr<void> owner_keepalive;
-        /// Shared across all ArrowTableReader / schema-probe instances touching
-        /// this registered stream so concurrent or self-join scans serialize
-        /// ArrowArrayStream::get_schema / get_next calls.
-        std::shared_ptr<std::mutex> stream_mutex;
-    };
+    ArrowStreamRegistry() = default;
+    ArrowStreamRegistry(const ArrowStreamRegistry &) = delete;
+    ArrowStreamRegistry & operator=(const ArrowStreamRegistry &) = delete;
 
-private:
-    std::unordered_map<String, ArrowStreamInfo> registered_streams;
-    mutable std::shared_mutex registry_mutex;
+    /// Drops every name; registrations a running scan still reads go when it finishes.
+    ~ArrowStreamRegistry() = default;
 
-public:
-    ~ArrowStreamRegistry()
-    {
-        clear();
-    }
-
+    /// Never destroyed, so no caller's destroy runs during static destruction at exit.
     static ArrowStreamRegistry & instance()
     {
-        static ArrowStreamRegistry registry_instance;
-        return registry_instance;
+        static auto * instance = new ArrowStreamRegistry;
+        return *instance;
     }
 
-    bool registerArrowStream(const String & name, ArrowArrayStream * arrow_stream, bool is_owner)
-    {
-        std::unique_lock<std::shared_mutex> lock(registry_mutex);
-        if (registered_streams.contains(name))
-            return false;
+    /// False if the name is already registered.
+    bool add(const String & name, ArrowRegistrationPtr registration);
 
-        ArrowStreamInfo info;
-        info.stream = arrow_stream;
-        info.is_owner = is_owner;
-        info.stream_mutex = std::make_shared<std::mutex>();
-        if (is_owner && arrow_stream)
-        {
-            info.owner_keepalive = std::shared_ptr<void>(
-                arrow_stream,
-                [](void * ptr) { chdb_destroy_arrow_stream(static_cast<ArrowArrayStream *>(ptr)); });
-        }
+    ArrowRegistrationPtr get(const String & name) const;
 
-        registered_streams.emplace(name, std::move(info));
-        return true;
-    }
+    /// Drops the name. Scans that are still reading keep the data until they finish.
+    bool remove(const String & name);
 
-    std::optional<ArrowStreamInfo> getArrowStream(const String & name) const
-    {
-        std::shared_lock<std::shared_mutex> lock(registry_mutex);
-        auto it = registered_streams.find(name);
-        if (it != registered_streams.end())
-            return it->second;
-        return {};
-    }
+    /// Drops every name, as remove() does: when the owning connection closes.
+    void clear();
 
-    bool unregisterArrowStream(const String & name)
-    {
-        ArrowStreamInfo removed;
-        {
-            std::unique_lock<std::shared_mutex> lock(registry_mutex);
-            auto it = registered_streams.find(name);
-            if (it == registered_streams.end())
-                return false;
-            removed = std::move(it->second);
-            registered_streams.erase(it);
-        }
-        return true;
-    }
-
-    std::vector<String> listRegisteredNames() const
-    {
-        std::shared_lock<std::shared_mutex> lock(registry_mutex);
-        std::vector<String> names;
-        names.reserve(registered_streams.size());
-
-        for (const auto & [name, info] : registered_streams)
-            names.push_back(name);
-
-        return names;
-    }
-
-    size_t size() const
-    {
-        std::shared_lock<std::shared_mutex> lock(registry_mutex);
-        return registered_streams.size();
-    }
-
-    void clear()
-    {
-        std::unordered_map<String, ArrowStreamInfo> dropped;
-        {
-            std::unique_lock<std::shared_mutex> lock(registry_mutex);
-            dropped.swap(registered_streams);
-        }
-        dropped.clear();
-    }
+private:
+    std::unordered_map<String, ArrowRegistrationPtr> registrations;
+    mutable std::shared_mutex mutex;
 };
 
 }

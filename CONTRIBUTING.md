@@ -163,15 +163,23 @@ CHDB_SKIP_PYTHON=1 bash chdb/build.sh
 
 This stops after `libchdb.so`, strips it and copies it to the project root.
 
-The NLP functions are off by default. `CHDB_ENABLE_NLP=1` turns them on in `chdb/build.sh` and
-the static-library scripts, together with libstemmer, which `stem()` and `system.stemmers` need
-and which `ENABLE_NLP` alone does not build:
+The full builds (`chdb/build.sh`, the macOS cross-compile and the static-library scripts) link
+ICU, which `lowerUTF8()`, `upperUTF8()` and the other Unicode case functions need, on Linux and
+macOS. On macOS they pass `-DCHDB_ICU_MINIMAL_DATA=1`, which links a trimmed 135 KB ICU data set
+instead of the full 33 MB one, so collations, the `icu` tokenizer and most charset conversions are
+not available there; see [contrib/icudata-minimal](./contrib/icudata-minimal/README.md).
+
+They also build the NLP functions together with libstemmer, which `stem()` and `system.stemmers`
+need and which `ENABLE_NLP` alone does not build: they pass
+`-DENABLE_NLP=1 -DWITH_LIBSTEMMER=1`, and a build configured by hand needs both flags too.
+`CHDB_ENABLE_NLP=0` leaves the NLP functions out:
 
 ```
-CHDB_ENABLE_NLP=1 bash chdb/build.sh
+CHDB_ENABLE_NLP=0 bash chdb/build.sh
 ```
 
-It passes `-DENABLE_NLP=1 -DWITH_LIBSTEMMER=1`; a build configured by hand needs both flags too.
+The lite build (`CHDB_LITE=1`) leaves out ICU, the NLP functions and libstemmer, and refuses
+`CHDB_ENABLE_NLP=1`.
 
 To actually use the library, build the wheel:
 

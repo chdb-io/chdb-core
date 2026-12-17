@@ -123,6 +123,7 @@ public:
     void loadIfNot();
 
     void shutdown();
+    void abandonAfterFork() noexcept;
 
     void addDependency(const String & collection_name, const StorageID & table_id);
     void removeDependencies(const StorageID & table_id);
@@ -138,6 +139,7 @@ protected:
 
     bool loaded = false;
     std::atomic<bool> shutdown_called = false;
+    std::atomic<bool> abandoned_after_fork = false;
     std::unique_ptr<NamedCollectionsMetadataStorage> metadata_storage;
     BackgroundSchedulePoolTaskHolder update_task;
 
@@ -146,6 +148,19 @@ protected:
     bool exists(
         const std::string & collection_name,
         std::lock_guard<std::mutex> & lock) const;
+
+    /// A collection missing from `loaded_named_collections` may still be in the metadata storage:
+    /// created through another server sharing the storage and not picked up by the background
+    /// update yet, or an entry which cannot be decrypted (see `NamedCollectionsMetadataStorage::getAll`).
+    enum class StoredEntry
+    {
+        none,
+        loaded, /// Readable, and in `loaded_named_collections` now.
+        unreadable,
+    };
+
+    /// Loads a collection missing from `loaded_named_collections` if the storage holds it and it is readable.
+    StoredEntry loadIfInStorage(const std::string & collection_name, std::lock_guard<std::mutex> & lock);
 
     MutableNamedCollectionPtr getMutable(const std::string & collection_name, std::lock_guard<std::mutex> & lock) const;
 
