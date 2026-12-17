@@ -5,6 +5,7 @@
 #include "chdb-internal.h"
 #include "ChdbClient.h"
 #include "ColumnsResult.h"
+#include "ForkGuard.h"
 #include "HostColumns.h"
 #include "QueryResult.h"
 
@@ -67,6 +68,8 @@ chdb_column handleOf(const CHDB::ColumnView * view)
 
 chdb_result * runColumnsQuery(chdb_connection conn, const char * query, size_t query_len, const NameToNameMap & params)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return errorResult(CHDB::forkedAfterEngineInitError());
     if (!conn)
         return errorResult("Unexpected null connection");
     auto * connection = reinterpret_cast<chdb_conn *>(conn);
@@ -106,6 +109,8 @@ chdb_result * chdb_register_table(
     uint64_t row_count,
     void * user_data, void (*destroy)(void * user_data))
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return errorResult(CHDB::forkedAfterEngineInitError());
     if (!conn)
         return errorResult("Unexpected null connection");
     auto * connection = reinterpret_cast<chdb_conn *>(conn);
@@ -154,6 +159,8 @@ chdb_result * chdb_register_table(
 
 chdb_result * chdb_unregister_table(chdb_connection conn, const char * table_name)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return errorResult(CHDB::forkedAfterEngineInitError());
     if (!conn)
         return errorResult("Unexpected null connection");
     auto * connection = reinterpret_cast<chdb_conn *>(conn);

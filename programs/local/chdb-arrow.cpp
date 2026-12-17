@@ -1,6 +1,7 @@
 #include "chdb.h"
 #include "chdb-internal.h"
 #include "ArrowStreamRegistry.h"
+#include "ForkGuard.h"
 
 #include <arrow/c/abi.h>
 
@@ -9,7 +10,7 @@
 
 static bool canRegister(chdb_connection conn, const char * table_name)
 {
-    return table_name && checkConnectionValidity(reinterpret_cast<chdb_conn *>(conn));
+    return !CHDB::isForkedAfterEngineInit() && table_name && checkConnectionValidity(reinterpret_cast<chdb_conn *>(conn));
 }
 
 /// Registers batches the caller keeps in memory. A failed registration never calls destroy.

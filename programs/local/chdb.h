@@ -367,6 +367,15 @@ CHDB_EXPORT void chdb_streaming_cancel_query(struct chdb_conn * conn, chdb_strea
  * reconnect on the next request: an idle timeout or a maximum-lifetime policy
  * that retires the last connection puts it on that path with no indication.
  *
+ * The engine does not survive fork(). Once it has started in a process, a
+ * child that process forks cannot use chDB: in the child chdb_connect returns
+ * NULL and every call that would reach the engine fails at once, with an error
+ * that names fork where the call reports one, without touching the engine's
+ * locks or threads; closing or destroying inherited handles abandons them so
+ * that the child can exit. Fork before the first connection, or start a fresh
+ * process (posix_spawn, or Python's "spawn" or "forkserver" start methods) and
+ * connect there.
+ *
  * Arguments naming a ClickHouse query-level setting (--<setting>=<value>,
  * e.g. --max_threads=4 or --output_format_json_quote_denormals=1) apply to
  * this connection only, exactly as if it had executed SET <setting> = <value>:

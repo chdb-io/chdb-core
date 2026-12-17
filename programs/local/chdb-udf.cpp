@@ -4,6 +4,7 @@
 #include "chdb-internal.h"
 #include "ArrowUDFConversion.h"
 #include "CApiScalarUDF.h"
+#include "ForkGuard.h"
 #include "QueryResult.h"
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -123,6 +124,8 @@ chdb_result * runGuarded(F && f)
 chdb_result * chdb_create_scalar_function(
     chdb_connection conn, const char * name, const chdb_scalar_function_options * options)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return makeErrorResult(CHDB::forkedAfterEngineInitError());
     auto * connection = reinterpret_cast<chdb_conn *>(conn);
     if (!checkConnectionValidity(connection))
         return makeErrorResult("Invalid or closed connection");
@@ -180,6 +183,8 @@ chdb_result * chdb_create_scalar_function(
 
 chdb_result * chdb_drop_scalar_function(chdb_connection /*conn*/, const char * name)
 {
+    if (CHDB::isForkedAfterEngineInit())
+        return makeErrorResult(CHDB::forkedAfterEngineInitError());
     /// The registry is process-wide and outlives the engine, so dropping needs no connection: a host
     /// can drop its functions after closing every connection, and after chdb_shutdown().
     if (!name || !*name)
