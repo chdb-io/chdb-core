@@ -126,7 +126,9 @@ void TableFunctionPython::parseArguments(const ASTPtr & ast_function, ContextPtr
             py_reader_arg_str.end());
 
         py::gil_scoped_acquire acquire;
-        auto instance = context->getQueryContext()->getPythonTableCache()->getQueryableObj(py_reader_arg_str);
+        /// A query context made outside LocalConnection has no cache: report the object as missing instead of crashing.
+        auto * table_cache = context->getQueryContext()->getPythonTableCache();
+        auto instance = table_cache ? table_cache->getQueryableObj(py_reader_arg_str) : py::none();
         if (instance == nullptr || instance.is_none())
             throw Exception(ErrorCodes::PY_OBJECT_NOT_FOUND,
                             "Python object not found in the Python environment\n"

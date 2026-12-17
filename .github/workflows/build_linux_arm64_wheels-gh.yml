@@ -186,7 +186,8 @@ jobs:
           pyenv install 3.12:latest
           pyenv install 3.13:latest
           pyenv install 3.14:latest
-          pyenv global 3.9 3.10 3.11 3.12 3.13 3.14
+          pyenv install 3.15:latest
+          pyenv global 3.9 3.10 3.11 3.12 3.13 3.14 3.15
 
           # Verify installations
           echo "Installed versions:"
@@ -199,7 +200,7 @@ jobs:
           pyenv versions
           echo ""
           echo "Verifying all required Python versions are available:"
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
             if ! pyenv versions --bare | grep -q "^$version"; then
               echo "ERROR: Python $version is not installed!"
               exit 1
@@ -211,12 +212,12 @@ jobs:
         run: |
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
             echo "Installing dependencies for Python $version"
             pyenv shell $version
             python -m pip install --upgrade pip
-            # pyarrow<25: see the pin comment in "Test wheel on all Python versions"
-            python -m pip install setuptools tox pandas "pyarrow<25" twine psutil deltalake wheel jupyter nbconvert "fastjsonschema<2.22"
+            # pyarrow!=25.0.0: see the comment in "Test wheel on all Python versions"
+            python -m pip install setuptools tox pandas "pyarrow!=25.0.0" twine psutil deltalake wheel jupyter nbconvert "fastjsonschema<2.22"
             if [ "$version" = "3.9" ]; then polars_spec="polars==1.10.0"; else polars_spec="polars"; fi
             python -m pip install "$polars_spec"
             pyenv shell --unset
@@ -416,6 +417,9 @@ jobs:
           bash -x ./examples/runShutdownTest.sh
           bash -x ./examples/runForkTest.sh
           bash -x ./examples/runDurableAbiTest.sh
+          bash -x ./examples/runScalarUDFTest.sh
+          bash -x ./examples/runForeignStackTest.sh
+          bash -x ./examples/runHostColumnsTest.sh
       # Both ADBC validation suites, against the libchdb just built. Placed
       # here rather than after the wheel tests so an unrelated failure there
       # does not withhold the result.
@@ -548,10 +552,12 @@ jobs:
             sudo ln -sf /usr/bin/lldb-21 /usr/bin/lldb || true
           fi
 
-          for version in 3.9 3.10 3.11 3.12 3.13 3.14; do
-            # pandas 3.x requires Python >=3.11
+          for version in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do
+            # pandas 3.x requires Python >=3.11, and pandas 2.x has no Python 3.15 wheels
             if [[ "$version" == "3.9" || "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$version" == "3.15" ]]; then
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             elif [[ "$WHEEL_ONLY" == "true" && "$version" != "3.14" ]]; then
               # Nightly: every Python still runs, since each loads its own
               # pybind11 shim from the wheel; pandas 2.x is covered on 3.14.
@@ -564,12 +570,14 @@ jobs:
               echo "Testing chdb on Python $version with $PANDAS_CONSTRAINT"
               echo "=============================================="
               pyenv shell $version
-              # pyarrow 25.0.0 aarch64 aborts reading dictionary-encoded parquet
-              # (parquet::ParquetStatusException: Index not in dictionary bounds)
-              # when loaded alongside chdb; x86_64 is unaffected. Pin until fixed.
-              python -m pip install dist/*.whl "$PANDAS_CONSTRAINT" "pyarrow<25" --force-reinstall
-              # ADBC driver tests (tests/test_adbc_driver.py) load libchdb via the standard driver manager
-              python -c "import adbc_driver_manager" 2>/dev/null || python -m pip install -q adbc-driver-manager==1.8.0
+              # pyarrow 25.0.0 misreads dictionary-encoded parquet on 256-bit SVE CPUs
+              # such as these Graviton3 runners ("Index not in dictionary bounds",
+              # apache/arrow#50503); 25.0.1 has the fix. Python 3.15 needs pyarrow >= 26.
+              python -m pip install dist/*.whl "$PANDAS_CONSTRAINT" "pyarrow!=25.0.0" --force-reinstall
+              # ADBC driver tests (tests/test_adbc_driver.py) load libchdb via the standard driver manager.
+              # 1.8.0 is the last release with Python 3.9 wheels, 1.13.0 the first with Python 3.15 ones.
+              if [ "$version" = "3.15" ]; then adbc_spec="adbc-driver-manager==1.13.0"; else adbc_spec="adbc-driver-manager==1.8.0"; fi
+              python -c "import adbc_driver_manager" 2>/dev/null || python -m pip install -q "$adbc_spec"
               echo "Installed pandas version:"
               python -c "import pandas; print(pandas.__version__)"
               python -c "import chdb; res = chdb.query('select 1112222222,555', 'CSV'); print(f'Python $version: {res}')"
@@ -627,7 +635,7 @@ jobs:
           pyenv shell 3.14
           for PANDAS_CONSTRAINT in "pandas<3.0" "pandas>=3.0"; do
             echo "=== Benchmarks with $PANDAS_CONSTRAINT ==="
-            python -m pip install dist/*.whl "$PANDAS_CONSTRAINT" "pyarrow<25" --force-reinstall --no-cache-dir -q
+            python -m pip install dist/*.whl "$PANDAS_CONSTRAINT" "pyarrow!=25.0.0" --force-reinstall --no-cache-dir -q
             for bench in tests/benchmarks/bench_*.py; do
               echo "--- Running $bench ---"
               python "$bench"
@@ -644,7 +652,7 @@ jobs:
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.11
-          python -m pip install dist/*.whl "pyarrow<25" --force-reinstall
+          python -m pip install dist/*.whl "pyarrow!=25.0.0" --force-reinstall
           python -m pip install pytest
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pytest tests/test_torch_compatibility.py -v
@@ -660,8 +668,8 @@ jobs:
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.11
-          # pyarrow<25: see the pin comment in "Test wheel on all Python versions"
-          python -m pip install dist/*.whl "pyarrow<25" --force-reinstall
+          # pyarrow!=25.0.0: see the comment in "Test wheel on all Python versions"
+          python -m pip install dist/*.whl "pyarrow!=25.0.0" --force-reinstall
           PYTHON=$(pyenv which python) bash ./chdb/test_chdb_datastore.sh
           pyenv shell --unset
         continue-on-error: false
@@ -674,7 +682,7 @@ jobs:
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9
-          python -m pip install dist/*.whl "pyarrow<25" --force-reinstall
+          python -m pip install dist/*.whl "pyarrow!=25.0.0" --force-reinstall
           jupyter nbconvert --to notebook --execute tests/test_data_insertion.ipynb --output test_data_insertion_output.ipynb
           pyenv shell --unset
         continue-on-error: false
@@ -782,8 +790,8 @@ jobs:
             # list both, and uninstalling lite later could leave a half-cleaned tree.
             python -m pip uninstall -y chdb-core || true
             python -m pip uninstall -y chdb-core-lite || true
-            # pyarrow<25: see the pin comment in "Test wheel on all Python versions"
-            python -m pip install dist/chdb_core_lite-*manylinux*.whl "pyarrow<25" --force-reinstall
+            # pyarrow!=25.0.0: see the comment in "Test wheel on all Python versions"
+            python -m pip install dist/chdb_core_lite-*manylinux*.whl "pyarrow!=25.0.0" --force-reinstall
             python -c "import chdb; res = chdb.query('select 1112222222,555', 'CSV'); print(f'Python $version: {res}')"
             # Full test suite + lite-only tests (CHDB_LITE=1 unlocks tests/test_chdb_core_lite.py)
             CHDB_LITE=1 make test
@@ -806,8 +814,8 @@ jobs:
           pyenv shell 3.11
           python -m pip uninstall -y chdb-core || true
           python -m pip uninstall -y chdb-core-lite || true
-          # pyarrow<25: see the pin comment in "Test wheel on all Python versions"
-          python -m pip install dist/chdb_core_lite-*manylinux*.whl "pyarrow<25" --force-reinstall
+          # pyarrow!=25.0.0: see the comment in "Test wheel on all Python versions"
+          python -m pip install dist/chdb_core_lite-*manylinux*.whl "pyarrow!=25.0.0" --force-reinstall
           CHDB_LITE=1 PYTHON=$(pyenv which python) bash ./chdb/test_chdb_datastore.sh
           python -m pip uninstall -y chdb-core-lite
           pyenv shell --unset
@@ -1023,7 +1031,11 @@ jobs:
       - name: Upload pypi
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || exit 0
+          # 0 uploads and 1 skips PyPI on purpose. 3 means the release notes could not be
+          # read: this step then fails and uploads nothing.
+          rc=0
+          .github/scripts/pypi-upload-wanted.sh "${{ github.ref_name }}" || rc=$?
+          if [ "$rc" = 1 ]; then exit 0; elif [ "$rc" != 0 ]; then exit "$rc"; fi
           export PATH="$HOME/.pyenv/bin:$PATH"
           eval "$(pyenv init -)"
           pyenv shell 3.9

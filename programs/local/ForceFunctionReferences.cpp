@@ -242,6 +242,7 @@ namespace DB
     extern void registerFunctionExtractAllGroupsHorizontal(FunctionFactory & factory);
     extern void registerFunctionExtractAllGroupsVertical(FunctionFactory & factory);
     extern void registerFunctionExtractGroups(FunctionFactory & factory);
+    extern void registerFunctionExtractHTML(FunctionFactory & factory);
     extern void registerFunctionExtractKeyValuePairs(FunctionFactory & factory);
     extern void registerFunctionExtractTextFromHTML(FunctionFactory & factory);
     extern void registerFunctionExtractURLParameter(FunctionFactory & factory);
@@ -274,6 +275,7 @@ namespace DB
     extern void registerFunctionFromUnixTimestamp64Micro(FunctionFactory & factory);
     extern void registerFunctionFromUnixTimestamp64Milli(FunctionFactory & factory);
     extern void registerFunctionFromUnixTimestamp64Nano(FunctionFactory & factory);
+    extern void registerFunctionFullMatch(FunctionFactory & factory);
     extern void registerFunctionFunctionArrayExcept(FunctionFactory & factory);
     extern void registerFunctionFunctionColorOKLABToSRGB(FunctionFactory & factory);
     extern void registerFunctionFunctionColorOKLCHToSRGB(FunctionFactory & factory);
@@ -356,6 +358,7 @@ namespace DB
     extern void registerFunctionIntDivOrZero(FunctionFactory & factory);
     extern void registerFunctionIntExp10(FunctionFactory & factory);
     extern void registerFunctionIntExp2(FunctionFactory & factory);
+    extern void registerFunctionIntersectAggregations(FunctionFactory & factory);
     extern void registerFunctionIsConstant(FunctionFactory & factory);
     extern void registerFunctionIsDecimalOverflow(FunctionFactory & factory);
     extern void registerFunctionIsDistinctFrom(FunctionFactory & factory);
@@ -493,6 +496,7 @@ namespace DB
     extern void registerFunctionPgGetUserById(FunctionFactory & factory);
     extern void registerFunctionPgTableIsVisible(FunctionFactory & factory);
     extern void registerFunctionPi(FunctionFactory & factory);
+    extern void registerFunctionPlanToASCII(FunctionFactory & factory);
     extern void registerFunctionPlus(FunctionFactory & factory);
     extern void registerFunctionPointInEllipses(FunctionFactory & factory);
     extern void registerFunctionPointInPolygon(FunctionFactory & factory);
@@ -537,6 +541,7 @@ namespace DB
     extern void registerFunctionRegexpPosition(FunctionFactory & factory);
     extern void registerFunctionRegexpQuoteMeta(FunctionFactory & factory);
     extern void registerFunctionReinterpretAs(FunctionFactory & factory);
+    extern void registerFunctionRemoveGarbageParametersFromURL(FunctionFactory & factory);
     extern void registerFunctionRepeat(FunctionFactory & factory);
     extern void registerFunctionReplaceAll(FunctionFactory & factory);
     extern void registerFunctionReplaceOne(FunctionFactory & factory);
@@ -852,16 +857,12 @@ namespace DB
     extern void registerFunctionIdna(FunctionFactory & factory);
     extern void registerFunctionPunycode(FunctionFactory & factory);
 #endif
-#if USE_IPCRYPT
-    extern void registerFunctionIPCrypt(FunctionFactory & factory);
-#endif
 #if USE_LIBSTEMMER
     extern void registerFunctionStem(FunctionFactory & factory);
 #endif
 #if USE_NLP
     extern void registerFunctionDetectLanguage(FunctionFactory & factory);
     extern void registerFunctionLemmatize(FunctionFactory & factory);
-    extern void registerFunctionSynonyms(FunctionFactory & factory);
 #endif
 #if USE_POCKETFFT
     extern void registerFunctionSeriesPeriodDetectFFT(FunctionFactory & factory);
@@ -900,9 +901,10 @@ namespace DB
     extern void registerFunctionDecrypt(FunctionFactory & factory);
     extern void registerFunctionEncrypt(FunctionFactory & factory);
     extern void registerFunctionFunctionHMAC(FunctionFactory & factory);
+    extern void registerFunctionIPCrypt(FunctionFactory & factory);
     extern void registerFunctionTryDecrypt(FunctionFactory & factory);
 #endif
-#if USE_SSL || USE_BLAKE3 || USE_SHA3IUF
+#if USE_SSL || USE_BLAKE3
     extern void registerFunctionHashFixedStrings(FunctionFactory & factory);
 #endif
 #if USE_ULID
@@ -1146,6 +1148,7 @@ namespace DB
             &registerFunctionExtractAllGroupsHorizontal,
             &registerFunctionExtractAllGroupsVertical,
             &registerFunctionExtractGroups,
+            &registerFunctionExtractHTML,
             &registerFunctionExtractKeyValuePairs,
             &registerFunctionExtractTextFromHTML,
             &registerFunctionExtractURLParameter,
@@ -1178,6 +1181,7 @@ namespace DB
             &registerFunctionFromUnixTimestamp64Micro,
             &registerFunctionFromUnixTimestamp64Milli,
             &registerFunctionFromUnixTimestamp64Nano,
+            &registerFunctionFullMatch,
             &registerFunctionFunctionArrayExcept,
             &registerFunctionFunctionColorOKLABToSRGB,
             &registerFunctionFunctionColorOKLCHToSRGB,
@@ -1260,6 +1264,7 @@ namespace DB
             &registerFunctionIntDivOrZero,
             &registerFunctionIntExp10,
             &registerFunctionIntExp2,
+            &registerFunctionIntersectAggregations,
             &registerFunctionIsConstant,
             &registerFunctionIsDecimalOverflow,
             &registerFunctionIsDistinctFrom,
@@ -1397,6 +1402,7 @@ namespace DB
             &registerFunctionPgGetUserById,
             &registerFunctionPgTableIsVisible,
             &registerFunctionPi,
+            &registerFunctionPlanToASCII,
             &registerFunctionPlus,
             &registerFunctionPointInEllipses,
             &registerFunctionPointInPolygon,
@@ -1441,6 +1447,7 @@ namespace DB
             &registerFunctionRegexpPosition,
             &registerFunctionRegexpQuoteMeta,
             &registerFunctionReinterpretAs,
+            &registerFunctionRemoveGarbageParametersFromURL,
             &registerFunctionRepeat,
             &registerFunctionReplaceAll,
             &registerFunctionReplaceOne,
@@ -1756,16 +1763,12 @@ namespace DB
             &registerFunctionIdna,
             &registerFunctionPunycode,
 #endif
-#if USE_IPCRYPT
-            &registerFunctionIPCrypt,
-#endif
 #if USE_LIBSTEMMER
             &registerFunctionStem,
 #endif
 #if USE_NLP
             &registerFunctionDetectLanguage,
             &registerFunctionLemmatize,
-            &registerFunctionSynonyms,
 #endif
 #if USE_POCKETFFT
             &registerFunctionSeriesPeriodDetectFFT,
@@ -1804,9 +1807,10 @@ namespace DB
             &registerFunctionDecrypt,
             &registerFunctionEncrypt,
             &registerFunctionFunctionHMAC,
+            &registerFunctionIPCrypt,
             &registerFunctionTryDecrypt,
 #endif
-#if USE_SSL || USE_BLAKE3 || USE_SHA3IUF
+#if USE_SSL || USE_BLAKE3
             &registerFunctionHashFixedStrings,
 #endif
 #if USE_ULID

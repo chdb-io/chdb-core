@@ -31,6 +31,7 @@
 #include <set>
 #include <Access/AccessControl.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseFilesystem.h>
@@ -70,12 +71,17 @@
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/registerStorages.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <base/argsToConfig.h>
 #include <base/getMemoryAmount.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/program_options/options_description.hpp>
+#if !defined(OS_WINDOWS)
 #include <sys/resource.h>
+#endif
+#include <base/pathToString.h>
+#include <Common/getUserHomePath.h>
 #include <unistd.h>
 #include <Poco/Logger.h>
 #include <Poco/NullChannel.h>
@@ -90,6 +96,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #endif
 #include <Common/ErrorHandlers.h>
+#include <Common/escapeForFileName.h>
 #include <Common/EventNotifier.h>
 #include <Common/Exception.h>
 #include <Common/IMemoryReleasableCache.h>
@@ -104,6 +111,14 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/SignalHandlers.h>
+#include <Common/StackTrace.h>
+#if defined(OS_WINDOWS)
+#include <Poco/Net/Net.h>
+#include <mutex>
+#include <Databases/DatabaseOnDisk.h>
+#include <Databases/DatabasesCommon.h>
+#include <Parsers/ASTCreateQuery.h>
+#endif
 
 #include "config.h"
 
@@ -127,6 +142,9 @@ namespace DB
 namespace Setting
 {
 extern const SettingsBool allow_introspection_functions;
+#if defined(OS_WINDOWS)
+extern const SettingsBool fsync_metadata;
+#endif
 extern const SettingsBool implicit_select;
 extern const SettingsLocalFSReadMethod storage_file_read_method;
 }
@@ -211,9 +229,10 @@ extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
 extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
 extern const ServerSettingsString query_condition_cache_policy;
 extern const ServerSettingsString unique_key_bitmap_cache_policy;
+extern const ServerSettingsString unique_key_sst_reader_cache_policy;
 extern const ServerSettingsUInt64 query_condition_cache_size;
 extern const ServerSettingsDouble query_condition_cache_size_ratio;
-extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
+extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
 extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
 extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
 extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
@@ -265,12 +284,18 @@ void EmbeddedServer::initialize(Poco::Util::Application & self)
 {
     CHDB::markEngineInitialized();
     setShuttingDown(false);
+#if defined(OS_WINDOWS)
+    /// chdb_spec: Winsock needs WSAStartup before any socket call (gethostname included). The
+    /// executable does it in main(); the Python module never runs main(), so do it here, once.
+    /// It is reference-counted and never undone, which also keeps it alive through teardown.
+    static std::once_flag winsock_started;
+    std::call_once(winsock_started, [] { Poco::Net::initializeNetwork(); });
+#endif
 
     Poco::Util::Application::initialize(self);
 
-    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path_cstr)
-        home_path = home_path_cstr;
+    /// Not the raw `HOME`: on Windows the home directory lives in `USERPROFILE` (see getUserHomePath).
+    home_path = getUserHomePath();
 
     /// Load config files if exists
     std::string config_path;
@@ -284,10 +309,10 @@ void EmbeddedServer::initialize(Poco::Util::Application & self)
     else if (config_path.empty())
         config_path = getLocalConfigPath(home_path).value_or("");
 
-    if (fs::exists(config_path))
+    if (fs::exists(pathFromString(config_path)))
     {
         ConfigProcessor config_processor(config_path);
-        ConfigProcessor::setConfigPath(fs::path(config_path).parent_path());
+        ConfigProcessor::setConfigPath(pathToGenericString(pathFromString(config_path).parent_path()));
         auto loaded_config = config_processor.loadConfig();
         config().add(loaded_config.configuration.duplicate(), PRIO_DEFAULT, false);
     }
@@ -474,22 +499,127 @@ static DatabasePtr createMemoryDatabaseIfNotExists(ContextPtr context, const Str
     return system_database;
 }
 
+/// Whether the `system` database can be created with the `Atomic` engine in `path`, which has no `metadata/system.sql`.
+/// A `system` database of the `Memory` engine, used before on the path, keeps the data of the system log tables in real
+/// directories in `data/system`, and the `Atomic` engine refuses to load them (it expects symbolic links there). The
+/// directories of the configured logs go: their metadata is lost, and removeOrphanedSystemLogData would remove them
+/// anyway. Any other one may hold the history of a log configured under another name, so it is left alone, and the
+/// `system` database stays in memory, as before.
+static bool prepareForPersistentSystemDatabase(const fs::path & path, const Poco::Util::AbstractConfiguration & config, LoggerRawPtr log)
+{
+    const fs::path system_data_path = path / "data" / DatabaseCatalog::SYSTEM_DATABASE;
+    if (!fs::is_directory(system_data_path))
+        return true;
+
+    std::unordered_set<String> configured_tables;
+    for (const auto & table : getConfiguredSystemLogTables(config))
+        if (!table.empty())
+            configured_tables.insert(escapeForFileName(table));
+
+    std::vector<fs::path> orphaned_paths;
+    for (const auto & entry : fs::directory_iterator(system_data_path))
+    {
+        if (entry.is_symlink())
+            continue;
+
+        if (!configured_tables.contains(pathToString(entry.path().filename())))
+        {
+            LOG_WARNING(log,
+                "The system log tables are not kept between runs, because {} was left by an older version with a "
+                "non-persistent `system` database. Move it away to keep the system log tables",
+                pathToString(entry.path()));
+            return false;
+        }
+        orphaned_paths.push_back(entry.path());
+    }
+
+    for (const auto & orphaned_path : orphaned_paths)
+    {
+        LOG_INFO(log,
+            "Removing orphaned data directory {} left by a system log table of an older version: its metadata was not "
+            "kept, so the table has to be created anew",
+            pathToString(orphaned_path));
+
+        std::error_code ec;
+        fs::remove_all(orphaned_path, ec);
+        if (ec)
+        {
+            LOG_WARNING(log,
+                "The system log tables are not kept between runs, because {} cannot be removed: {}",
+                pathToString(orphaned_path), ec.message());
+            return false;
+        }
+    }
+    return true;
+}
+
+#if defined(OS_WINDOWS)
+/// chdb_spec: the default database's UUID is normally recovered on reopen from the metadata/default
+/// symlink DatabaseAtomic creates. On Windows creating a symbolic link needs Developer Mode or an
+/// elevated process; without it the link silently goes missing, and every reopen of a persistent path
+/// picked a new UUID - its tables then looked gone. So, as LocalServer does on every platform, record
+/// the database in metadata/<name>.sql and read the UUID back from there. Only on Windows for now, so
+/// that the layout of existing Linux and macOS paths does not change.
+
+/// The UUID from `metadata/<name>.sql` if it defines an `Atomic` database, otherwise Nil.
+static UUID tryReadAtomicDatabaseUUID(const String & name, ContextPtr context)
+{
+    auto db_disk = context->getDatabaseDisk();
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(name));
+    if (!db_disk->existsFile(metadata_file_path))
+        return UUIDHelpers::Nil;
+
+    auto ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, context, db_disk, metadata_file_path);
+    const auto & create = ast->as<const ASTCreateQuery &>();
+    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Atomic")
+        return UUIDHelpers::Nil;
+    return create.uuid;
+}
+
+/// Records the database like `CREATE DATABASE` does.
+static void writeMissingDatabaseMetadataFile(const IDatabase & database, ContextPtr context)
+{
+    auto db_disk = context->getDatabaseDisk();
+    const String database_name = database.getDatabaseName();
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(database_name));
+    if (db_disk->existsFile(metadata_file_path))
+        return;
+
+    String statement = fmt::format(
+        "ATTACH DATABASE {} UUID '{}'\nENGINE = Atomic\n", TABLE_WITH_UUID_NAME_PLACEHOLDER, toString(database.getUUID()));
+    auto metadata_tmp_file_path = pathToGenericString(DatabaseCatalog::getMetadataTmpFilePath(database_name));
+    db_disk->createDirectories(pathToGenericString(DatabaseCatalog::getMetadataDirPath()));
+    db_disk->removeFileIfExists(metadata_tmp_file_path);
+    writeMetadataFile(
+        db_disk,
+        /*file_path=*/metadata_tmp_file_path,
+        /*content=*/statement,
+        /*fsync_metadata=*/context->getSettingsRef()[Setting::fsync_metadata]);
+    db_disk->moveFile(metadata_tmp_file_path, metadata_file_path);
+}
+#endif
+
 static DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPtr context)
 {
     auto overlay = std::make_shared<DatabaseOverlay>(name_, context);
 
     UUID default_database_uuid;
 
-    fs::path existing_path_symlink = fs::weakly_canonical(context->getPath()) / "metadata" / "default";
+    const fs::path context_path = pathFromString(context->getPath());
+    fs::path existing_path_symlink = fs::weakly_canonical(context_path) / "metadata" / "default";
     if (FS::isSymlinkNoThrow(existing_path_symlink))
-        default_database_uuid = parse<UUID>(FS::readSymlink(existing_path_symlink).filename());
+        default_database_uuid = parse<UUID>(pathToGenericString(FS::readSymlink(existing_path_symlink).filename()));
+#if defined(OS_WINDOWS)
+    else if (UUID uuid_from_metadata_file = tryReadAtomicDatabaseUUID(name_, context); uuid_from_metadata_file != UUIDHelpers::Nil)
+        default_database_uuid = uuid_from_metadata_file;
+#endif
     else
         default_database_uuid = UUIDHelpers::generateV4();
 
     fs::path default_database_metadata_path
-        = fs::weakly_canonical(context->getPath()) / "store" / DatabaseCatalog::getPathForUUID(default_database_uuid);
+        = fs::weakly_canonical(context_path) / "store" / DatabaseCatalog::getPathForUUID(default_database_uuid);
 
-    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, default_database_metadata_path, default_database_uuid, context));
+    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, pathToGenericString(default_database_metadata_path), default_database_uuid, context));
     overlay->registerNextDatabase(std::make_shared<DatabaseFilesystem>(name_, "", context,
         /// v26.9 added this: true downgrades a missing path to a warning, for the server's own
         /// metadata replay. chdb is not replaying metadata, and v26.7 always threw, so keep that.
@@ -537,7 +667,7 @@ void EmbeddedServer::tryInitPath()
             parent_folder = std::filesystem::current_path();
 
             (void)std::filesystem::is_directory(parent_folder); // checks the path is accessible (may throw on I/O error)
-            LOG_DEBUG(log, "Will create working directory inside current directory: {}", parent_folder.string());
+            LOG_DEBUG(log, "Will create working directory inside current directory: {}", pathToString(parent_folder));
         }
 
         /// we can have another clickhouse-embedded running simultaneously, even with the same PID (for ex. - several dockers mounting the same folder)
@@ -551,21 +681,38 @@ void EmbeddedServer::tryInitPath()
             throw Exception(
                 ErrorCodes::FILE_ALREADY_EXISTS,
                 "Unsuccessful attempt to set up the working directory: {} already exists.",
-                default_path.string());
+                pathToString(default_path));
 
         /// The directory can be created lazily during the runtime.
         temporary_directory_to_delete = default_path;
 
-        path = default_path.string();
+        path = pathToGenericString(default_path);
 
         LOG_DEBUG(log, "Working directory will be created as needed: {}", path);
 
         config().setString("path", path);
     }
-    fs::create_directories(path);
+    fs::create_directories(pathFromString(path));
+
+    /// Lock the directory before anything touches its contents: setupInstancePaths() removes the
+    /// leftover `tmp*` files of the temporary storage, and setupUsers() may rewrite the access storage.
+    /// Another process that holds the directory may be spilling to those files right now, so an
+    /// instance that cannot lock it must fail here, with nothing changed.
+    try
+    {
+        status.emplace(pathToGenericString(pathFromString(path) / "status"), StatusFile::write_full_info);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "A directory can be used by one process at a time. To run concurrent queries on it,"
+            " open several connections or sessions with this path inside one process,"
+            " or give every process its own path");
+        throw;
+    }
 
     /// No limit on temporary data here, unlike clickhouse-local: the engine runs inside the caller's process.
-    setupInstancePaths(global_context, config(), path, 0);
+    setupInstancePaths(global_context, config(), pathFromString(path), 0);
 }
 
 
@@ -675,6 +822,9 @@ void EmbeddedServer::cleanup()
         if (global_context)
         {
             global_context->shutdown();
+            /// The tables and the ZooKeeper client are shut down by now, so nothing uses Keeper anymore.
+            if (embedded_keeper)
+                embedded_keeper->shutdown();
             global_context.reset();
             context_cleaned = true;
         }
@@ -697,11 +847,34 @@ void EmbeddedServer::cleanup()
     }
     last_cleanup_succeeded.store(context_cleaned, std::memory_order_release);
 
+    /// Also when the context failed to shut down: Keeper writes into the locked directory.
+    embedded_keeper.reset();
+
     try
     {
         status.reset();
     }
     catch (...) {}
+
+    /// The next engine may open another path.
+    UUID nil_uuid = UUIDHelpers::Nil;
+    ServerUUID::set(nil_uuid);
+
+#if defined(OS_WINDOWS)
+    /// chdb_spec: release the log files. The logger channels outlive the engine (the next start reuses
+    /// or rebuilds them, and a FileChannel reopens its file on the next message), so on POSIX the file
+    /// just stays open; Windows does not let anyone delete a file that is open, nor the directory that
+    /// holds it, which is often a temporary directory of the caller's. Nothing logs from here on:
+    /// setShuttingDown() above silences LOG_*.
+    if (config().has("logger.log") || config().has("logger.errorlog"))
+    {
+        try
+        {
+            closeLogs(logger());
+        }
+        catch (...) {}
+    }
+#endif
 
     // Delete the temporary directory if needed.
     try
@@ -761,6 +934,9 @@ void EmbeddedServer::setupUsers()
     auto & access_control = global_context->getAccessControl();
     access_control.setNoPasswordAllowed(config().getBool("allow_no_password", true));
     access_control.setPlaintextPasswordAllowed(config().getBool("allow_plaintext_password", true));
+    /// EXECUTE AS is opt-in: the same keys as AccessControl::setupFromMainConfig, but off unless the config enables it.
+    access_control.setImpersonateUserAllowed(config().getBool(
+        "access_control_improvements.allow_impersonate_user", config().getBool("allow_impersonate_user", false)));
 
     /// Before the users config is loaded: its settings profiles may set custom settings.
     /// Mirrors LocalServer::setupUsers (ClickHouse 6c99880936b7).
@@ -771,14 +947,15 @@ void EmbeddedServer::setupUsers()
     {
         String config_path = config().getString("config-file", "");
         bool has_user_directories = config().has("user_directories");
-        const auto config_dir = fs::path{config_path}.remove_filename().string();
+        const auto config_dir = pathToGenericString(pathFromString(config_path).remove_filename());
         String users_config_path = config().getString("users_config", "");
 
         if (users_config_path.empty() && has_user_directories)
         {
             users_config_path = config().getString("user_directories.users_xml.path");
-            if (fs::path(users_config_path).is_relative() && fs::exists(fs::path(config_dir) / users_config_path))
-                users_config_path = fs::path(config_dir) / users_config_path;
+            if (pathFromString(users_config_path).is_relative()
+                && fs::exists(pathFromString(config_dir) / pathFromString(users_config_path)))
+                users_config_path = pathToGenericString(pathFromString(config_dir) / pathFromString(users_config_path));
         }
 
         if (users_config_path.empty())
@@ -810,11 +987,13 @@ try
     std::cout << std::fixed << std::setprecision(3);
     std::cerr << std::fixed << std::setprecision(3);
 
+#if !defined(OS_WINDOWS)
     /// Re-install ClickHouse signal handlers (SA_SIGINFO) after Poco::Application::initialize()
     /// which overwrites them with its own non-SA_SIGINFO handlers.
+    /// None on Windows, where faults are reported through SEH (see Common/SignalHandlers.h).
     HandledSignals::instance().setupCommonDeadlySignalHandlers();
 
-    /// Try to increase limit on number of open files.
+    /// Try to increase limit on number of open files. Windows has no such per-process limit.
     {
         rlimit rlim;
         if (getrlimit(RLIMIT_NOFILE, &rlim))
@@ -833,6 +1012,7 @@ try
                           << '\n';
         }
     }
+#endif
 
     std::call_once(
         global_register_once_flag,
@@ -845,6 +1025,8 @@ try
             /// Don't initialize DateLUT
             registerFunctions();
             registerAggregateFunctions();
+            /// Window functions have a factory of their own (ClickHouse#131687), as in LocalServer.
+            registerWindowFunctions();
 
             registerTableFunctions();
             auto & table_function_factory = TableFunctionFactory::instance();
@@ -1226,6 +1408,9 @@ void EmbeddedServer::processConfig()
     /// Initialize a dummy UNIQUE KEY delete-bitmap cache.
     global_context->setDeleteBitmapCache(server_settings[ServerSetting::unique_key_bitmap_cache_policy], 0, 0);
 
+    /// The UNIQUE KEY SST reader cache, as LocalServer sets it up; size 0 leaves it off (its readers open the SST directly).
+    global_context->setUniqueKeySSTReaderCache(server_settings[ServerSetting::unique_key_sst_reader_cache_policy], 0, 0);
+
     /// Initialize a dummy encryption header cache (0 size disables it; still needed because
     /// system.server_settings dereferences its getter without a null check).
     global_context->setEncryptionHeaderCache(DEFAULT_ENCRYPTION_HEADER_CACHE_POLICY, 0, 0);
@@ -1276,32 +1461,74 @@ void EmbeddedServer::processConfig()
         /// If it is loaded from a user-specified path, we load it as usual. If not, we create it as a memory (ephemeral) database.
         bool attached_system_database = false;
 
+        /// The directory is locked by tryInitPath().
         String path = global_context->getPath();
 
-        /// Lock path directory before read
-        fs::create_directories(fs::path(path));
-        status.emplace(fs::path(path) / "status", StatusFile::write_full_info);
+        /// As in the server, and before Keeper and the tables: the ZooKeeper client names its session node after it,
+        /// and KeeperMap its table's replica. A temporary path gets a new one each time.
+        ServerUUID::load(pathFromString(path) / "uuid", log);
 
-        const bool metadata_exists = fs::exists(fs::path(path) / "metadata");
+#if defined(OS_WINDOWS)
+        /// See tryReadAtomicDatabaseUUID. With `only-system-tables` the directory is only inspected.
+        if (!server_default_database.empty() && !config().has("only-system-tables"))
+            writeMissingDatabaseMetadataFile(*DatabaseCatalog::instance().getDatabase(server_default_database), global_context);
+#endif
+
+        /// Under the directory lock, and before any table is loaded: KeeperMap tables, even the dropped ones
+        /// cleaned up below, need Keeper to have recovered.
+        if (EmbeddedKeeper::isRequested(config()))
+            embedded_keeper = EmbeddedKeeper::start(global_context, config(), path, !temporary_directory_to_delete);
+
+        /// As in the server: system.zookeeper* with a Keeper configured, system.keeper_* with the embedded Keeper.
+        const bool has_zookeeper = global_context->hasZooKeeper();
+        const bool has_keeper_server = embedded_keeper != nullptr;
+
+        const bool metadata_exists = fs::exists(pathFromString(path) / "metadata");
+        const bool has_system_database_metadata = metadata_exists && fs::exists(pathFromString(path) / "metadata" / "system.sql");
+
+        /// System log tables keep their data in this directory. In a `system` database with the `Memory` engine their
+        /// metadata, and with it their history, would be lost when the engine stops. So, as clickhouse-local does, when
+        /// system logs are enabled on a persistent path, make the `system` database persistent. Later engines on the
+        /// path load it even without system logs enabled, so the history stays queryable.
+        const bool persistent_system_database = !has_system_database_metadata && !temporary_directory_to_delete
+            && systemLogsRequested() && prepareForPersistentSystemDatabase(pathFromString(path), config(), log);
+
+        /// Before the other databases, like the server does.
+        if (has_system_database_metadata || persistent_system_database)
+        {
+            LoadTaskPtrs load_system_metadata_tasks
+                = loadMetadataSystem(global_context, /* async_load_system_database */ false, persistent_system_database);
+            waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
+
+            attachSystemTablesServer(
+                global_context,
+                *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE),
+                has_zookeeper,
+                has_keeper_server);
+            attached_system_database = true;
+        }
+
         if (metadata_exists)
         {
             LOG_DEBUG(log, "Loading metadata from {}", path);
-
-            if (fs::exists(std::filesystem::path(path) / "metadata" / "system.sql"))
-            {
-                LoadTaskPtrs load_system_metadata_tasks = loadMetadataSystem(global_context);
-                waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
-
-                attachSystemTablesServer(
-                    global_context, *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE), false, false);
-                attached_system_database = true;
-            }
 
             if (!config().has("only-system-tables"))
             {
                 DatabaseCatalog::instance().loadMarkedAsDroppedTables();
                 DatabaseCatalog::instance().createBackgroundTasks();
-                waitLoad(loadMetadata(global_context));
+                try
+                {
+                    waitLoad(loadMetadata(global_context));
+                }
+                catch (const Exception & e)
+                {
+                    /// The KeeperMap tables of a directory opened with embedded_keeper=1 do not load without it. The hint
+                    /// goes first: the message ends with the table's stack trace, which is cut off when it is shown.
+                    if (!embedded_keeper)
+                        if (String hint = EmbeddedKeeper::reopenHint(e.message(), path, has_zookeeper); !hint.empty())
+                            throw Exception(e.code(), "{}. {}", hint, e.message());
+                    throw;
+                }
                 DatabaseCatalog::instance().startupBackgroundTasks();
             }
 
@@ -1319,14 +1546,21 @@ void EmbeddedServer::processConfig()
 
         if (!attached_system_database)
             attachSystemTablesServer(
-                global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE), false, false);
+                global_context,
+                *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE),
+                has_zookeeper,
+                has_keeper_server);
 
-        if (fs::exists(fs::path(path) / "user_defined"))
+        if (fs::exists(pathFromString(path) / "user_defined"))
             global_context->getUserDefinedSQLObjectsStorage().loadObjects();
     }
     else if (!config().has("no-system-tables"))
     {
-        attachSystemTablesServer(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE), false, false);
+        attachSystemTablesServer(
+            global_context,
+            *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE),
+            global_context->hasZooKeeper(),
+            false);
         attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA));
         attachInformationSchema(
             global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE));
@@ -1364,15 +1598,18 @@ void EmbeddedServer::setupSystemLogs()
     /// and /etc/clickhouse-local/config.*, and spawning a background flush thread per log because
     /// a config file happens to sit in the host process' working directory is not a reasonable
     /// thing for an embedded engine to do.
-    if (config().has("no-system-tables") || config().has("only-system-tables"))
-        return;
-
-    if (!config_file_passed_explicitly || !hasAnySystemLogConfigured(config()))
+    if (!systemLogsRequested())
         return;
 
     removeOrphanedSystemLogData(global_context, config());
 
     global_context->initializeSystemLogs();
+}
+
+bool EmbeddedServer::systemLogsRequested() const
+{
+    return !config().has("no-system-tables") && !config().has("only-system-tables") && config_file_passed_explicitly
+        && hasAnySystemLogConfigured(config());
 }
 
 void EmbeddedServer::applyCmdOptions(ContextMutablePtr context)
@@ -1496,7 +1733,7 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
         if (key == "google_protos_path")
             return global_context->getGoogleProtosPath();
         if (key == "top_level_domains_path")
-            return config().getString(key, fs::path(global_context->getPath()) / "top_level_domains/");
+            return config().getString(key, pathToGenericString(pathFromString(global_context->getPath()) / "top_level_domains/"));
         return config().getString(key, "");
     };
 
@@ -1549,6 +1786,15 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
         /// An option given under a query setting's name applies to this connection's queries
         /// (ChdbClient::applyCmdSettings); only its server-level use keeps the running value.
         (query_setting_names.contains(String(name)) ? server_level_ignored : ignored).push_back(std::move(entry));
+    }
+
+    /// Keeper runs or not for the whole engine, and a connection that asks for it would otherwise fail on its
+    /// first KeeperMap query, or silently share another engine's coordination.
+    if (requested_config->has(EmbeddedKeeper::config_key))
+    {
+        const bool requested_keeper = EmbeddedKeeper::isRequested(*requested_config);
+        if (requested_keeper != static_cast<bool>(embedded_keeper))
+            refused.push_back(fmt::format("{}={} (running: {})", EmbeddedKeeper::config_key, requested_keeper, static_cast<bool>(embedded_keeper)));
     }
 
     if (!refused.empty())
@@ -1752,13 +1998,16 @@ void EmbeddedServer::initializeWithArgs(int argc, char ** argv)
         }
         argsToConfig(arg_vec, config(), 100);
         /// argsToConfig drops a value-less flag that appears last, so capture the
-        /// boolean `--stacktrace` flag explicitly to make it position-independent
-        /// (bare `--stacktrace` works like in clickhouse-local). Only fall back
-        /// when argsToConfig did not capture a usable value, so explicit forms
-        /// like `--stacktrace=0` or `--stacktrace 0` keep the user's value.
-        if (config().getString("stacktrace", "").empty()
-            && std::ranges::any_of(args, [](const auto & arg) { return arg == "--stacktrace"; }))
-            config().setBool("stacktrace", true);
+        /// boolean `--stacktrace` and `--embedded_keeper` flags explicitly to make them
+        /// position-independent (bare `--stacktrace` works like in clickhouse-local).
+        /// Only fall back when argsToConfig did not capture a usable value, so explicit
+        /// forms like `--stacktrace=0` or `--stacktrace 0` keep the user's value.
+        for (const std::string flag : {"stacktrace", EmbeddedKeeper::config_key})
+        {
+            if (config().getString(flag, "").empty()
+                && std::ranges::any_of(args, [&](const auto & arg) { return arg == "--" + flag; }))
+                config().setBool(flag, true);
+        }
 
         initialize(*this);
         int ret = main(args);

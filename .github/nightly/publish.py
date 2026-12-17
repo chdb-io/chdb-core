@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Finish a nightly build: the rolling `nightly` release and its pip index.
 
-The nightly is main's build of a merged ClickHouse sync pull request: the four
-wheel workflows build that push and upload their wheel to the `nightly` pre-release
+The nightly is main's build of a merged ClickHouse sync pull request: the wheel
+workflows build that push and upload their wheel to the `nightly` pre-release
 themselves (upload_wheel.sh). This runs after each of them finishes; for a sync's
-merge it waits until all four runs for the commit are done, and then:
+merge it waits until all of their runs for the commit are done, and then:
 
 - moves the `nightly` tag to that commit and keeps the wheels of the newest --keep
   nights, a night being one commit,
@@ -38,6 +38,7 @@ PLATFORMS = {
     "linux-aarch64": "build_linux_arm64_wheels-gh.yml",
     "macos-arm64": "build_macos_arm64_wheels.yml",
     "macos-x86_64": "build_macos_x86_wheels.yml",
+    "windows-x86_64": "build_windows_x86_wheels.yml",
 }
 # Distribution -> the prefix of its wheel names. chdb is chdb-io/chdb's pure-Python
 # package, built by chdb_nightly.py against the night's chdb-core.
@@ -96,7 +97,7 @@ def wheel_version(name: str) -> str:
 
 def wheel_platform(name: str) -> str:
     tag = name[: -len(".whl")].split("-")[-1]
-    system = "macos" if tag.startswith("macosx") else "linux"
+    system = "macos" if tag.startswith("macosx") else "windows" if tag.startswith("win") else "linux"
     arch = "aarch64" if "aarch64" in tag else "arm64" if "arm64" in tag else "x86_64"
     return f"{system}-{arch}"
 
@@ -267,7 +268,7 @@ def main(argv=None) -> int:
         gh("run", "download", str(run["id"]), "--repo", repo, "--name", f"junit-{platform}",
            "--dir", str(work / "junit" / platform), check=False)
 
-    # A platform whose build or tests failed uploaded no wheel; with all four
+    # A platform whose build or tests failed uploaded no wheel; with all of them
     # failing on the first night there is no release yet.
     release_id = gh("api", f"repos/{repo}/releases/tags/{TAG}", "--jq", ".id", check=False).strip()
     committed_at = gh("api", f"repos/{repo}/commits/{head_sha}", "--jq", ".commit.committer.date").strip()

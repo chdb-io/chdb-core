@@ -9,6 +9,7 @@ const PLATFORMS = [
   { id: "linux-aarch64", label: "Linux arm64", slot: 2 },
   { id: "macos-arm64", label: "macOS arm64", slot: 3 },
   { id: "macos-x86_64", label: "macOS x86_64", slot: 4 },
+  { id: "windows-x86_64", label: "Windows x86_64", slot: 5 },
 ];
 const STATUS = {
   success: { cls: "good", icon: "✓", label: "Passed" },

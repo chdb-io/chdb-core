@@ -28,11 +28,14 @@
 #include <base/move_extend.h>
 #include <base/scope_guard.h>
 #include <fmt/ranges.h>
+#if !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
@@ -49,6 +52,8 @@ namespace ProfileEvents
     extern const Event KeeperSnapshotCreationsFailed;
     extern const Event KeeperSnapshotApplys;
     extern const Event KeeperSnapshotApplysFailed;
+    extern const Event KeeperSnapshotApplyMicroseconds;
+    extern const Event KeeperSnapshotWriteMicroseconds;
     extern const Event KeeperReadSnapshot;
     extern const Event KeeperReadSnapshotObject;
     extern const Event KeeperReadSnapshotFailed;
@@ -345,9 +350,9 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
         case OpNum::Close:
             return false;
-        /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` must not
-        /// be called on them: it dereferences `data_watches[0]` without checking that the list is
-        /// non-empty). `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths
+        /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns
+        /// only the first data watch, or an empty string if there are no data watches).
+        /// `KeeperStorage::setWatches` resolves the data, child (list), and exist watch paths
         /// against the tree -- whether the node exists, its `mzxid` for a data watch and its `pzxid` for a
         /// child watch decide between an immediate `DELETED`/`CHANGED`/`CREATED` watch event and
         /// re-registering the watch -- so a watch on a pruned path would replay differently after orphan
@@ -1411,6 +1416,9 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
             return bad_request();
     }
 
+    if (!isValidClusterUpdate(config, updates, dispatcher.getLeaderID()))
+        return bad_request();
+
     auto response = std::make_shared<Coordination::ZooKeeperReconfigResponse>();
     response->xid = request.xid;
     response->zxid = zxid;
@@ -1543,6 +1551,9 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commit(const uint64_t log_idx, n
 
 bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
 {
+    Stopwatch watch;
+    SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotApplyMicroseconds, watch.elapsedMicroseconds()); });
+
     try
     {
         LOG_DEBUG(log, "Applying snapshot {}", s.get_last_log_idx());
@@ -1813,6 +1824,9 @@ void KeeperStateMachine::persistRepairedSnapshot()
 
 SnapshotFileInfoPtr KeeperStateMachine::writeSnapshotToDisk(const KeeperStorageSnapshot & snapshot)
 {
+    Stopwatch watch;
+    SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotWriteMicroseconds, watch.elapsedMicroseconds()); });
+
     /// Streaming serialization for local disks; buffer-then-write for remote disks.
     if (isLocalDisk(*keeper_context->getLatestSnapshotDisk()))
         return snapshot_manager.writeSnapshotFile(snapshot);
@@ -2374,6 +2388,7 @@ struct RemoteSnapshotLoader : public ISnapshotLoader
 namespace
 {
 
+#if !defined(OS_WINDOWS)
 /// Local disk loader: owns fd + mmap for a single follower, RAII cleanup on destruction.
 struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
 {
@@ -2452,6 +2467,7 @@ struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
     }
 
 };
+#endif
 
 /// Remote disk loader for `snapshot_transfer_remote_disk_streaming`: owned by one transfer, so followers
 /// never share a cursor or an error, and no copy of the whole snapshot is kept in memory.
@@ -2576,7 +2592,12 @@ int KeeperStateMachine::read_logical_snp_obj(
 
         std::shared_ptr<ISnapshotLoader> loader;
         if (is_local_disk)
+#if defined(OS_WINDOWS)
+            /// chdb_spec: no `mmap` on Windows, so a local snapshot is read through its disk like a remote one.
+            loader = std::make_shared<StreamingSnapshotLoader>();
+#else
             loader = std::make_shared<LocalSnapshotLoader>();
+#endif
         else if (streaming)
             loader = std::make_shared<StreamingSnapshotLoader>();
         else

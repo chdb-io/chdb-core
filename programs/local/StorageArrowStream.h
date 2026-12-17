@@ -17,7 +17,8 @@ class StorageArrowStream : public IStorage, public WithContext
 public:
     StorageArrowStream(
         const StorageID & storage_id_,
-        const CHDB::ArrowStreamRegistry::ArrowStreamInfo & stream_info_,
+        CHDB::ArrowRegistrationWeakPtr registration_,
+        String stream_name_,
         const ColumnsDescription & columns_,
         ContextPtr context_);
 
@@ -37,7 +38,8 @@ public:
     Block prepareSampleBlock(const Names & column_names, const StorageSnapshotPtr & storage_snapshot);
 
 private:
-    CHDB::ArrowStreamRegistry::ArrowStreamInfo stream_info;
+    CHDB::ArrowRegistrationWeakPtr registration;
+    String stream_name;
     Poco::Logger * logger = &Poco::Logger::get("StorageArrowStream");
 };
 

@@ -55,9 +55,27 @@ _chdb_version
 
 _chdb_arrow_scan
 _chdb_arrow_array_scan
+_chdb_arrow_register_table
 _chdb_arrow_unregister_table
 _chdb_insert_arrow_array
 _chdb_insert_arrow_stream
+_chdb_register_table
+_chdb_unregister_table
+_chdb_query_columns_n
+_chdb_query_columns_with_params_n
+_chdb_result_row_count
+_chdb_result_chunk_count
+_chdb_result_column
+_chdb_column_layout
+_chdb_column_type
+_chdb_column_row_count
+_chdb_column_value_width
+_chdb_column_values
+_chdb_column_offsets
+_chdb_column_null_map
+_chdb_column_child_count
+_chdb_column_child
+_chdb_column_child_name
 _chdb_query_arrow
 _chdb_query_arrow_n
 _chdb_stream_query_arrow
@@ -65,6 +83,8 @@ _chdb_stream_query_arrow_n
 _chdb_stream_query_arrow_with_params
 _chdb_stream_query_arrow_with_params_n
 _chdb_stream_fetch_arrow
+_chdb_create_scalar_function
+_chdb_drop_scalar_function
 _chdb_adbc_init
 _AdbcDriverInit
 

@@ -78,6 +78,47 @@ add_library(cxx-headers INTERFACE)
 add_dependencies(cxx-headers generate-cxx-headers)
 target_include_directories(cxx-headers INTERFACE ${LIBCXX_GENERATED_INCLUDE_DIR} ${LIBC_DIR})
 
+if (OS_WINDOWS)
+    # Windows-only pieces of libc++. `locale_win32.cpp` provides the `*_l` locale-aware CRT
+    # functions (`strtoll_l`, `snprintf_l`, ...) that the Windows CRT does not have, and
+    # `support.cpp` the `asprintf`/`vasprintf` used by `std::locale`'s number formatting.
+    # `thread_win32.cpp` is deliberately absent - see the threading backend selected below.
+    list (APPEND SRCS
+        "${LIBCXX_SOURCE_DIR}/src/support/win32/locale_win32.cpp"
+        "${LIBCXX_SOURCE_DIR}/src/support/win32/support.cpp"
+    )
+    # Like `text_encoding.cpp` above: it tests a `std::from_chars_result` as a `bool`, which is C++26.
+    set_source_files_properties("${LIBCXX_SOURCE_DIR}/src/support/win32/locale_win32.cpp" PROPERTIES COMPILE_OPTIONS "-std=c++26")
+
+    # chdb_spec: `std::filesystem::path` converts between `std::string` and the wide native form through
+    # the ANSI code page (`AreFileApisANSI() ? CP_ACP : CP_OEMCP`), while every narrow path in ClickHouse
+    # is UTF-8, as `pathFromString` and `pathToString` assume. A non-ASCII path then named another file,
+    # and under the double-byte code pages of Chinese, Japanese and Korean Windows many did not convert at
+    # all, so `import chdb` failed when %TEMP% held such a name. Build a copy of path.cpp that converts
+    # through UTF-8 both ways. The checks fail the configure when an upstream change moves the code.
+    file(READ "${LIBCXX_SOURCE_DIR}/src/filesystem/path.cpp" chdb_path_cpp)
+    set(chdb_code_page_expr "AreFileApisANSI\\(\\) \\? CP_ACP : CP_OEMCP")
+    set(chdb_wide_to_char "WideCharToMultiByte(codepage, 0, str.data(), str.size(), out, outlen, nullptr, &used_default)")
+    string(REGEX MATCHALL "${chdb_code_page_expr}" chdb_code_page_uses "${chdb_path_cpp}")
+    list(LENGTH chdb_code_page_uses chdb_code_page_count)
+    string(FIND "${chdb_path_cpp}" "${chdb_wide_to_char}" chdb_wide_to_char_at)
+    if (NOT chdb_code_page_count EQUAL 2 OR chdb_wide_to_char_at EQUAL -1)
+        message(FATAL_ERROR "libc++'s src/filesystem/path.cpp changed: update its UTF-8 copy in ${CMAKE_CURRENT_LIST_FILE}")
+    endif ()
+    string(REGEX REPLACE "${chdb_code_page_expr}" "CP_UTF8" chdb_path_cpp "${chdb_path_cpp}")
+    # CP_UTF8 takes no default character to report; WC_ERR_INVALID_CHARS rejects a lone surrogate instead.
+    string(REPLACE "${chdb_wide_to_char}"
+        "WideCharToMultiByte(codepage, WC_ERR_INVALID_CHARS, str.data(), str.size(), out, outlen, nullptr, nullptr)"
+        chdb_path_cpp "${chdb_path_cpp}")
+    set(chdb_path_utf8 "${CMAKE_CURRENT_BINARY_DIR}/path_utf8.cpp")
+    # Through a temporary, so that an unchanged copy keeps its timestamp and is not rebuilt.
+    file(WRITE "${chdb_path_utf8}.tmp" "${chdb_path_cpp}")
+    configure_file("${chdb_path_utf8}.tmp" "${chdb_path_utf8}" COPYONLY)
+    list(TRANSFORM SRCS REPLACE "^${LIBCXX_SOURCE_DIR}/src/filesystem/path\\.cpp$" "${chdb_path_utf8}")
+    # Its own headers (error.h, path_parser.h) sit next to the original.
+    set_source_files_properties("${chdb_path_utf8}" PROPERTIES INCLUDE_DIRECTORIES "${LIBCXX_SOURCE_DIR}/src/filesystem")
+endif ()
+
 add_library(cxx ${SRCS})
 set_target_properties(cxx PROPERTIES FOLDER "contrib/libcxx-cmake")
 
@@ -87,6 +128,20 @@ target_include_directories(cxx SYSTEM BEFORE PRIVATE $<BUILD_INTERFACE:${LIBCXX_
 target_include_directories(cxx SYSTEM BEFORE PUBLIC  $<$<COMPILE_LANGUAGE:CXX>:$<BUILD_INTERFACE:${LIBCXX_SOURCE_DIR}/include>>)
 target_compile_definitions(cxx PRIVATE -D_LIBCPP_BUILDING_LIBRARY -DLIBCXX_BUILDING_LIBCXXABI -DLIBC_NAMESPACE=${LIBC_NAMESPACE})
 target_compile_definitions(cxx PUBLIC -D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES=1)
+
+if (OS_WINDOWS)
+    # On Windows libc++ would otherwise default to its Win32 threading backend. Select the
+    # pthread one instead, implemented by mingw-w64's winpthreads: ClickHouse calls pthread
+    # interfaces directly in a number of places (thread naming, stack sizes,
+    # `pthread_getattr_np`, ...), and with this backend `std::thread::native_handle()` is a
+    # `pthread_t`, so those calls and the standard library agree on what a thread is. It also
+    # keeps `src/support/win32/thread_win32.cpp` out of the build.
+    #
+    # PUBLIC, and not a line in `__config_site`, because every translation unit that includes a
+    # libc++ header has to agree on the backend - it changes the layout of `std::thread` - and
+    # `__config_site` lives in the `llvm-project` submodule, which we keep at upstream.
+    target_compile_definitions(cxx PUBLIC -D_LIBCPP_HAS_THREAD_API_PTHREAD=1)
+endif ()
 
 # Enable capturing stack traces for all exceptions.
 target_compile_definitions(cxx PUBLIC -DSTD_EXCEPTION_HAS_STACK_TRACE=1)
@@ -126,4 +181,10 @@ endif ()
 if (HIDE_BUNDLED_RUNTIME)
     target_compile_definitions(cxx PRIVATE -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS=)
     hide_bundled_runtime(cxx)
+elseif (OS_WINDOWS)
+    # chdb_spec: on Windows the annotations are dllexport, so every DLL that links the runtime
+    # statically (_chdb.pyd and the pybind11 stub and shim DLLs) would export it, and a DLL linking
+    # another one's import library would then find each runtime symbol twice. Drop the annotations;
+    # there is no visibility to set on PE.
+    target_compile_definitions(cxx PRIVATE -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS=)
 endif ()

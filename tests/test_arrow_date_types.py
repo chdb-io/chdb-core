@@ -1,10 +1,12 @@
 #!python3
 
 import io
+import struct
 import unittest
 import shutil
 import pyarrow as pa
 from datetime import date
+import chdb
 from chdb import session
 
 
@@ -56,6 +58,15 @@ class TestArrowDataTypes(unittest.TestCase):
             if hasattr(actual, 'date'):
                 actual = actual.date()
             self.assertEqual(actual, expected, f"{col}: expected {expected}, got {actual}")
+
+    def test_date32_input_with_any_value_under_null(self):
+        # The slot under a null may hold any value. Here it holds the minimum Int32,
+        # which is far outside the Date32 range and used to fail the range check.
+        validity = pa.py_buffer(bytes([0b101]))
+        days = pa.py_buffer(struct.pack("<3i", 19723, -2**31, -25567))
+        dates = pa.Array.from_buffers(pa.date32(), 3, [validity, days], null_count=1)
+        tbl = pa.table({"d": dates})
+        self.assertEqual(str(chdb.query("SELECT d FROM Python(tbl)", "CSV")), '"2024-01-01"\n\\N\n"1900-01-01"\n')
 
 
 if __name__ == "__main__":
