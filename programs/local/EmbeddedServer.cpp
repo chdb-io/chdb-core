@@ -1814,6 +1814,40 @@ String normalizePath(const String & value)
     return result;
 }
 
+/// The `path` and `database` of the config file a connection passes with --config-file. A connection that names
+/// neither opens them, as clickhouse-local does and as the engine did when it ran on one path. The running engine
+/// read only the config file of the connection that started it.
+struct ConfigFileDefaults
+{
+    String path;
+    String database;
+};
+
+ConfigFileDefaults readConfigFileDefaults(int argc, char ** argv)
+{
+    String config_file;
+    for (const auto & [key, value] : EmbeddedServer::parseOptions(argc, argv))
+        if (key == "config-file")
+            config_file = value;
+    if (config_file.empty())
+        return {};
+
+    try
+    {
+        if (!fs::exists(pathFromString(config_file)))
+            return {};
+        ConfigProcessor config_processor(config_file);
+        auto loaded_config = config_processor.loadConfig();
+        return {loaded_config.configuration->getString("path", ""), loaded_config.configuration->getString("database", "")};
+    }
+    catch (...)
+    {
+        /// The engine reports a config file it cannot read when it starts with it.
+        tryLogCurrentException("EmbeddedServer", "Cannot read the path and database of " + config_file);
+        return {};
+    }
+}
+
 }
 
 std::string EmbeddedServer::takeConnectWarning()
@@ -2346,6 +2380,8 @@ EmbeddedDatabasePtr EmbeddedServer::openDatabase(
         else if (key == "path")
             has_path_option = true;
     }
+    if (requested_default_db.empty())
+        requested_default_db = readConfigFileDefaults(argc, argv).database;
 
     const bool is_memory = trimmed_path.empty() || trimmed_path == ":memory:";
 
@@ -2429,6 +2465,14 @@ EmbeddedDatabasePtr EmbeddedServer::openDatabaseFromArgs(int argc, char ** argv)
         else if (key == "readonly" && (value == "1" || value == "2"))
         {
             allow_ro_dir = true;
+        }
+    }
+    if (!explicit_path)
+    {
+        if (String config_path = readConfigFileDefaults(argc, argv).path; !config_path.empty())
+        {
+            path = config_path;
+            explicit_path = true;
         }
     }
     return openDatabase(
