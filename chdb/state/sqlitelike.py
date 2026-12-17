@@ -738,15 +738,17 @@ class Connection:
 
     def register(self, name: str, obj: Any) -> None:
         """Register a Python table object (DataFrame, PyArrow, Polars, PyReader, dict) as ``Python(name)``."""
-        if self._conn is None:
+        conn = self._conn
+        if conn is None:
             raise RuntimeError("Connection is closed")
-        self._conn.register(name, obj)
+        conn.register(name, obj)
 
     def unregister(self, name: str) -> None:
         """Unregister a previously registered ``Python(name)`` table from this connection."""
-        if self._conn is None:
+        conn = self._conn
+        if conn is None:
             raise RuntimeError("Connection is closed")
-        self._conn.unregister(name)
+        conn.unregister(name)
 
     def query(self, query: str, format: str = "CSV", params=None, tables=None) -> Any:
         """Execute a SQL query and return the complete results.

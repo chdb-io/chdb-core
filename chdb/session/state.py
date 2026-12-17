@@ -157,20 +157,24 @@ class Session:
 
     def interrupt(self):
         """Interrupt any in-flight queries or active streams on this session."""
-        if self._conn is not None:
-            self._conn.interrupt()
+        # One read of self._conn: close() may clear it from another thread.
+        conn = self._conn
+        if conn is not None:
+            conn.interrupt()
 
     def register(self, name: str, obj):
         """Register a Python table object (DataFrame, PyArrow, Polars, PyReader, dict) as ``Python(name)``."""
-        if self._conn is None:
+        conn = self._conn
+        if conn is None:
             raise RuntimeError("Session is closed.")
-        self._conn.register(name, obj)
+        conn.register(name, obj)
 
     def unregister(self, name: str):
         """Unregister a previously registered ``Python(name)`` table from this session."""
-        if self._conn is None:
+        conn = self._conn
+        if conn is None:
             raise RuntimeError("Session is closed.")
-        self._conn.unregister(name)
+        conn.unregister(name)
 
     def query(self, sql, fmt="CSV", udf_path="", params=None, tables=None):
         """Execute a SQL query and return the results.
