@@ -1221,7 +1221,7 @@ EmbeddedSession::EmbeddedSession(
     session_context->setCurrentDatabase(database->getDefaultDatabaseName());
 
     print_stack_trace = server.config().getBool("stacktrace", false);
-    if (database->isReadOnly() || force_read_only)
+    if (force_read_only)
         session_context->applySettingChange(SettingChange("readonly", Field(UInt64(2))));
     applyCmdSettings(argc, argv);
     EmbeddedServer::registerActiveSession();

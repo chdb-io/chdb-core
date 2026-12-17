@@ -2010,14 +2010,12 @@ EmbeddedDatabase::EmbeddedDatabase(
     ContextMutablePtr ns_context_,
     String default_database_name_,
     String logical_path_,
-    bool default_read_only_,
     std::unique_ptr<StatusFile> status_file_)
     : server(server_)
     , ns(std::move(ns_))
     , ns_context(std::move(ns_context_))
     , default_database_name(std::move(default_database_name_))
     , logical_path(std::move(logical_path_))
-    , default_read_only(default_read_only_)
     , status_file(std::move(status_file_))
 {
 }
@@ -2108,7 +2106,6 @@ void EmbeddedServer::onDatabaseUnmounted(const String & canonical_path) noexcept
 
 EmbeddedDatabasePtr EmbeddedServer::createMemoryDatabase(
     const String & default_db_name,
-    bool default_read_only,
     const std::vector<String> & backups_allowed_paths)
 {
     const uint64_t id = next_namespace_id.fetch_add(1, std::memory_order_relaxed);
@@ -2144,7 +2141,7 @@ EmbeddedDatabasePtr EmbeddedServer::createMemoryDatabase(
 
     mounted_ok = true;
     return std::make_shared<EmbeddedDatabase>(
-        *this, std::move(ns), std::move(ns_context), effective_default_db, ":memory:", default_read_only, nullptr);
+        *this, std::move(ns), std::move(ns_context), effective_default_db, ":memory:", nullptr);
 }
 
 EmbeddedDatabasePtr EmbeddedServer::mountPersistentDatabase(
@@ -2286,7 +2283,7 @@ EmbeddedDatabasePtr EmbeddedServer::mountPersistentDatabase(
 
     mounted_ok = true;
     return std::make_shared<EmbeddedDatabase>(
-        *this, std::move(ns), std::move(ns_context), effective_default_db, canonical_path, default_read_only, std::move(path_status));
+        *this, std::move(ns), std::move(ns_context), effective_default_db, canonical_path, std::move(path_status));
 }
 
 EmbeddedServer & EmbeddedServer::getInstance(int argc, char ** argv)
@@ -2411,7 +2408,7 @@ EmbeddedDatabasePtr EmbeddedServer::openDatabase(
     {
         if (isolated_memory)
         {
-            auto db = srv.createMemoryDatabase(requested_default_db, default_read_only, backups_allowed_paths);
+            auto db = srv.createMemoryDatabase(requested_default_db, backups_allowed_paths);
             pin_transferred = true;
             return db;
         }
@@ -2423,7 +2420,7 @@ EmbeddedDatabasePtr EmbeddedServer::openDatabase(
             return existing;
         }
 
-        auto db = srv.createMemoryDatabase(requested_default_db, /*default_read_only=*/false, backups_allowed_paths);
+        auto db = srv.createMemoryDatabase(requested_default_db, backups_allowed_paths);
         srv.shared_memory_db = db;
         pin_transferred = true;
         return db;

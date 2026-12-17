@@ -270,10 +270,14 @@ struct ChdbDatabaseState
 {
     chdb_database_ raw_db{nullptr};
     DB::EmbeddedDatabasePtr owned_db;
+    /// `chdb_open_options.read_only` of this handle: the connections made from it are read-only. Not a property of
+    /// the mount, which every handle opened on the same path shares.
+    bool read_only = false;
     bool closed = false;
 
-    explicit ChdbDatabaseState(DB::EmbeddedDatabasePtr db_)
+    ChdbDatabaseState(DB::EmbeddedDatabasePtr db_, bool read_only_)
         : owned_db(std::move(db_))
+        , read_only(read_only_)
     {
         raw_db.internal_data = owned_db.get();
     }
@@ -467,7 +471,7 @@ chdb_database open_chdb_database_with_exception(const char * path, const chdb_op
             /*explicit_path_arg=*/false,
             /*allow_readonly_os_dir=*/read_only);
 
-        auto state = std::make_shared<ChdbDatabaseState>(std::move(db));
+        auto state = std::make_shared<ChdbDatabaseState>(std::move(db), read_only);
         {
             auto & reg = DatabaseRegistry::instance();
             std::lock_guard<std::mutex> lock(reg.mutex);
@@ -509,6 +513,7 @@ chdb_connection createConnectionFromDatabaseImpl(
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "chdb_connect_options argv is NULL with positive argc");
 
     DB::EmbeddedDatabasePtr db_ptr;
+    bool db_read_only = false;
     {
         auto & reg = DatabaseRegistry::instance();
         std::lock_guard<std::mutex> lock(reg.mutex);
@@ -516,6 +521,7 @@ chdb_connection createConnectionFromDatabaseImpl(
         if (it == reg.by_handle.end() || !it->second || it->second->closed || !it->second->owned_db)
             throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Database handle is invalid or closed");
         db_ptr = it->second->owned_db;
+        db_read_only = it->second->read_only;
     }
 
     std::optional<DB::ThreadStatus> thread_status;
@@ -523,7 +529,7 @@ chdb_connection createConnectionFromDatabaseImpl(
         thread_status.emplace();
 
     auto norm = normalizeOptionArgv(opts ? opts->argc : 0, opts ? opts->argv : nullptr);
-    const bool force_ro = opts && opts->read_only != 0;
+    const bool force_ro = db_read_only || (opts && opts->read_only != 0);
 
     auto client = DB::EmbeddedSession::create(
         std::move(db_ptr),

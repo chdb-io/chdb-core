@@ -45,7 +45,6 @@ public:
         ContextMutablePtr ns_context_,
         String default_database_name_,
         String logical_path_,
-        bool default_read_only_,
         std::unique_ptr<StatusFile> status_file_);
 
     ~EmbeddedDatabase();
@@ -59,7 +58,6 @@ public:
     const String & getDefaultDatabaseName() const noexcept { return default_database_name; }
     const String & getPath() const noexcept { return logical_path; }
     bool isMemory() const noexcept { return ns ? ns->is_memory : true; }
-    bool isReadOnly() const noexcept { return default_read_only; }
 
     void addBackupsAllowedPaths(const std::vector<String> & paths);
 
@@ -71,7 +69,6 @@ private:
     ContextMutablePtr ns_context;
     String default_database_name;
     String logical_path;
-    bool default_read_only = false;
     std::unique_ptr<StatusFile> status_file;
     mutable std::mutex metadata_mutex;
 };
@@ -105,6 +102,8 @@ public:
     /// - `path` empty or `":memory:"`: creates a private zero-disk `DatabaseMemory` namespace when
     ///   `isolated_memory == true`, or joins the shared legacy `:memory:` namespace when `false`.
     /// - `path` naming a filesystem directory: mounts (or joins an already-mounted) persistent path.
+    /// `default_read_only` lets a new mount of a directory the process cannot write skip its `status` lock. The caller
+    /// makes the sessions of a read-only handle read-only: the mount is shared by every handle opened on the path.
     static EmbeddedDatabasePtr openDatabase(
         const std::string & path,
         int argc = 0,
@@ -159,7 +158,6 @@ private:
 
     EmbeddedDatabasePtr createMemoryDatabase(
         const String & default_db_name,
-        bool default_read_only,
         const std::vector<String> & backups_allowed_paths);
 
     EmbeddedDatabasePtr mountPersistentDatabase(
