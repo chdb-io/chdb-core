@@ -50,6 +50,7 @@ extern const SettingsUInt64 max_parser_depth;
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Disks/DiskLocal.h>
+#include <Disks/DiskSelector.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/StoragePolicy.h>
 #include <Disks/registerDisks.h>
@@ -2156,8 +2157,13 @@ EmbeddedDatabasePtr EmbeddedServer::mountPersistentDatabase(
     auto ns = std::make_shared<ChdbNamespace>();
     ns->catalog_prefix = fmt::format("__chdb_ns_{}__", id);
     ns->data_path = pathToGenericString(pathFromString(canonical_path) / "");
-    ns->disk_name = fmt::format("__chdb_disk_{}", id);
-    ns->policy_name = fmt::format("__chdb_policy_{}", id);
+    /// The engine's own path has the engine's `default` disk and storage policy over it already. A second disk over the
+    /// same directory would make MergeTree find each part of the path's tables also on a disk outside their policy.
+    if (!locked_by_engine)
+    {
+        ns->disk_name = fmt::format("__chdb_disk_{}", id);
+        ns->policy_name = fmt::format("__chdb_policy_{}", id);
+    }
     ns->is_memory = false;
     ns->backups_allowed_paths = backups_allowed_paths;
 
@@ -2173,21 +2179,29 @@ EmbeddedDatabasePtr EmbeddedServer::mountPersistentDatabase(
         }
     });
 
-    DiskPtr disk = global_context->getOrCreateDisk(ns->disk_name, [&](const DisksMap &) -> DiskPtr
+    DiskPtr disk;
+    if (locked_by_engine)
     {
-        auto d = std::make_shared<DiskLocal>(
-            ns->disk_name, ns->data_path, 0, global_context, config(), "storage_configuration.disks");
-        d->startup(/*skip_access_check=*/false);
-        return d;
-    });
-    ns->disk = disk;
+        disk = global_context->getDisk(DiskSelector::DEFAULT_DISK_NAME);
+        ns->storage_policy = global_context->getStoragePolicy("default");
+    }
+    else
+    {
+        disk = global_context->getOrCreateDisk(ns->disk_name, [&](const DisksMap &) -> DiskPtr
+        {
+            auto d = std::make_shared<DiskLocal>(
+                ns->disk_name, ns->data_path, 0, global_context, config(), "storage_configuration.disks");
+            d->startup(/*skip_access_check=*/false);
+            return d;
+        });
 
-    StoragePolicyPtr policy = global_context->getOrCreateStoragePolicy(ns->policy_name, [&](const StoragePoliciesMap &) -> StoragePolicyPtr
-    {
-        VolumePtr vol = std::make_shared<SingleDiskVolume>("_volume_" + ns->disk_name, disk);
-        return std::make_shared<StoragePolicy>(ns->policy_name, Volumes{vol}, 0.0);
-    });
-    ns->storage_policy = policy;
+        ns->storage_policy = global_context->getOrCreateStoragePolicy(ns->policy_name, [&](const StoragePoliciesMap &) -> StoragePolicyPtr
+        {
+            VolumePtr vol = std::make_shared<SingleDiskVolume>("_volume_" + ns->disk_name, disk);
+            return std::make_shared<StoragePolicy>(ns->policy_name, Volumes{vol}, 0.0);
+        });
+    }
+    ns->disk = disk;
 
     ns_context = Context::createCopy(global_context);
     ns_context->setChdbNamespace(ns);
