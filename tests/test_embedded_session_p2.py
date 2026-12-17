@@ -386,19 +386,21 @@ class TestExplicitPythonTableBindings(unittest.TestCase):
             self.assertEqual(out_tbl.column("k").to_pylist(), [20, 30])
             self.assertEqual(out_tbl.column("v").to_pylist(), ["y", "z"])
 
-            raw = conn._conn
-            stream_handle = raw.send_query_arrow(
+            stream_handle = conn.send_query_arrow(
                 "SELECT k FROM Python(arrow_stream_in) ORDER BY k",
                 tables={"arrow_stream_in": pa_tbl},
             )
             collected: list[int] = []
-            while True:
-                batch_reader = raw.streaming_fetch_arrow(stream_handle)
-                batches = list(batch_reader)
-                if not batches:
-                    break
-                for b in batches:
-                    collected.extend(b.column("k").to_pylist())
+            try:
+                while True:
+                    batch_reader = conn.streaming_fetch_arrow(stream_handle)
+                    batches = list(batch_reader)
+                    if not batches:
+                        break
+                    for b in batches:
+                        collected.extend(b.column("k").to_pylist())
+            finally:
+                conn.streaming_cancel_query(stream_handle)
             self.assertEqual(collected, [10, 20, 30])
         finally:
             conn.close()

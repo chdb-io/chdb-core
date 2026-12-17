@@ -852,13 +852,47 @@ class Connection:
             raise ChdbError(str(e)) from e.with_traceback(None)
 
     def send_query_arrow(self, query: str, params=None, options=None, tables=None):
-        """Begin an incremental Arrow C Data Interface streaming query."""
+        """Begin an incremental Arrow C Data Interface streaming query.
+
+        Returns a handle to pass to :meth:`streaming_fetch_arrow` for each chunk
+        and to :meth:`streaming_cancel_query` when done.
+        """
         if self._conn is None:
             raise RuntimeError("Connection is closed")
         try:
             return self._conn.send_query_arrow(
                 query, params=params, options=options, tables=tables
             )
+        except ChdbError:
+            raise
+        except RuntimeError as e:
+            raise ChdbError(str(e)) from e.with_traceback(None)
+
+    def streaming_fetch_arrow(self, handle) -> Any:
+        """Fetch the next chunk of a :meth:`send_query_arrow` query as a PyArrow RecordBatchReader.
+
+        At the end of the stream the reader has the query's schema and no batches.
+        """
+        conn = self._conn
+        if conn is None:
+            raise RuntimeError("Connection is closed")
+        try:
+            return conn.streaming_fetch_arrow(handle)
+        except ChdbError:
+            raise
+        except RuntimeError as e:
+            raise ChdbError(str(e)) from e.with_traceback(None)
+
+    def streaming_cancel_query(self, handle) -> None:
+        """Cancel a :meth:`send_query_arrow` query and release its resources.
+
+        Closing the connection cancels it as well, so this is a no-op then.
+        """
+        conn = self._conn
+        if conn is None:
+            return
+        try:
+            conn.streaming_cancel_query(handle)
         except ChdbError:
             raise
         except RuntimeError as e:
