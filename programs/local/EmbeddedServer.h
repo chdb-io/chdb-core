@@ -194,6 +194,8 @@ private:
     static std::atomic<uint64_t> next_namespace_id;
 
     mutable std::mutex mounts_mutex;
+    /// Notified when a path leaves `mounted_paths`: its last database handle closed, and its tables are detached.
+    std::condition_variable mounts_cv;
     std::weak_ptr<EmbeddedDatabase> shared_memory_db;
     std::unordered_map<std::string, std::weak_ptr<EmbeddedDatabase>> mounted_paths;
 

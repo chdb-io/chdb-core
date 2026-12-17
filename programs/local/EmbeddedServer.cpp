@@ -2048,9 +2048,6 @@ void EmbeddedDatabase::unmount() noexcept
 {
     try
     {
-        if (!isMemory() && !logical_path.empty())
-            server.onDatabaseUnmounted(logical_path);
-
         if (ns && DatabaseCatalog::isAvailable())
         {
             /// The namespace's tables shut down here, before the server's own shutdown would see them.
@@ -2088,6 +2085,11 @@ void EmbeddedDatabase::unmount() noexcept
     catch (...)
     {
     }
+
+    /// Last: a reopen of the path waits for it, and then finds the tables detached (their UUIDs free) and the path
+    /// unlocked.
+    if (!isMemory() && !logical_path.empty())
+        server.onDatabaseUnmounted(logical_path);
 }
 
 void EmbeddedServer::onDatabaseUnmounted(const String & canonical_path) noexcept
@@ -2098,6 +2100,7 @@ void EmbeddedServer::onDatabaseUnmounted(const String & canonical_path) noexcept
         auto it = mounted_paths.find(canonical_path);
         if (it != mounted_paths.end() && it->second.expired())
             mounted_paths.erase(it);
+        mounts_cv.notify_all();
     }
     catch (...)
     {
@@ -2428,15 +2431,20 @@ EmbeddedDatabasePtr EmbeddedServer::openDatabase(
 
     const String canonical_path = canonicalDatabasePath(trimmed_path);
 
-    std::lock_guard<std::mutex> mount_lock(srv.mounts_mutex);
-    if (auto it = srv.mounted_paths.find(canonical_path); it != srv.mounted_paths.end())
+    std::unique_lock<std::mutex> mount_lock(srv.mounts_mutex);
+    while (true)
     {
+        auto it = srv.mounted_paths.find(canonical_path);
+        if (it == srv.mounted_paths.end())
+            break;
         if (auto existing = it->second.lock())
         {
             existing->addBackupsAllowedPaths(backups_allowed_paths);
             return existing;
         }
-        srv.mounted_paths.erase(it);
+        /// The last handle of the path is closing. Mounting it again before its tables are detached would attach
+        /// databases whose UUIDs are still taken, and the path may still be locked by the closing mount.
+        srv.mounts_cv.wait(mount_lock);
     }
 
     auto db = srv.mountPersistentDatabase(
