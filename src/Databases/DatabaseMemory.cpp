@@ -60,6 +60,9 @@ DatabaseMemory::DatabaseMemory(const String & name_, UUID uuid, ContextPtr conte
                   : name_)
           / ""))
     , db_uuid(uuid)
+    , data_paths_by_uuid(
+          name_ != DatabaseCatalog::TEMPORARY_DATABASE && context_ && context_->getChdbNamespace()
+          && context_->getChdbNamespace()->is_memory)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseMemory::DatabaseMemory");
     /// Temporary database should not have any data at the moment of its creation.
@@ -119,7 +122,7 @@ void DatabaseMemory::dropTable(
         if (table->storesDataOnDisk())
         {
             auto metdata_disk = getDisk();
-            metdata_disk->removeRecursive(getTableDataPath(table_name));
+            metdata_disk->removeRecursive(tableDataPath(table_name, table->getStorageID().uuid));
         }
     }
     catch (...)
@@ -171,6 +174,9 @@ void DatabaseMemory::renameTable(
     if (other_table && other_table->storesDataOnDisk())
         other_table_lock = other_table->lockExclusively(local_context->getCurrentQueryId(), lock_timeout);
 
+    /// A table whose data is under its UUID keeps its directory when renamed.
+    auto keepsDataPath = [this](const StoragePtr & storage) { return data_paths_by_uuid && storage->getStorageID().hasUUID(); };
+
     auto renamed_id = [](const StoragePtr & storage, const String & name)
     {
         StorageID id = storage->getStorageID();
@@ -192,7 +198,10 @@ void DatabaseMemory::renameTable(
             throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} already exists", backQuote(database_name), backQuote(to_table_name));
         checkMetadataFilenameAvailabilityUnlocked(to_table_name);
 
-        table->rename(getTableDataPath(to_table_name), renamed_id(table, to_table_name));
+        if (keepsDataPath(table))
+            table->renameInMemory(renamed_id(table, to_table_name));
+        else
+            table->rename(tableDataPath(to_table_name, UUIDHelpers::Nil), renamed_id(table, to_table_name));
         tables.erase(it);
         tables.emplace(to_table_name, table);
         create_queries.erase(table_name);
@@ -210,11 +219,26 @@ void DatabaseMemory::renameTable(
     ASTPtr other_query
         = (other_query_it != create_queries.end() && !other_query_it->second.empty()) ? parseCreateQuery(other_query_it->second) : nullptr;
 
-    /// The data directories trade places, so move the first one out of the way.
-    const String scratch_path = getTableDataPath("_exchange_" + toString(UUIDHelpers::generateV4()));
-    table->rename(scratch_path, renamed_id(table, to_table_name));
-    other_table->rename(getTableDataPath(table_name), renamed_id(other_table, table_name));
-    table->rename(getTableDataPath(to_table_name), renamed_id(table, to_table_name));
+    if (!keepsDataPath(table) && !keepsDataPath(other_table))
+    {
+        /// The data directories trade places, so move the first one out of the way.
+        const String scratch_path = tableDataPath("_exchange_" + toString(UUIDHelpers::generateV4()), UUIDHelpers::Nil);
+        table->rename(scratch_path, renamed_id(table, to_table_name));
+        other_table->rename(tableDataPath(table_name, UUIDHelpers::Nil), renamed_id(other_table, table_name));
+        table->rename(tableDataPath(to_table_name, UUIDHelpers::Nil), renamed_id(table, to_table_name));
+    }
+    else
+    {
+        /// A table that keeps its directory does not hold the other's name path.
+        if (keepsDataPath(table))
+            table->renameInMemory(renamed_id(table, to_table_name));
+        else
+            table->rename(tableDataPath(to_table_name, UUIDHelpers::Nil), renamed_id(table, to_table_name));
+        if (keepsDataPath(other_table))
+            other_table->renameInMemory(renamed_id(other_table, table_name));
+        else
+            other_table->rename(tableDataPath(table_name, UUIDHelpers::Nil), renamed_id(other_table, table_name));
+    }
 
     std::swap(it->second, other_it->second);
     if (query)
@@ -268,6 +292,18 @@ void DatabaseMemory::checkMetadataFilenameAvailabilityUnlocked(const String & ta
     if (snapshot_detached_tables.contains(table_name))
         throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} already exists (detached)",
                         backQuote(database_name), backQuote(table_name));
+}
+
+String DatabaseMemory::getTableDataPath(const String & table_name) const
+{
+    return tableDataPath(table_name, data_paths_by_uuid ? tryGetTableUUID(table_name) : UUIDHelpers::Nil);
+}
+
+String DatabaseMemory::tableDataPath(const String & table_name, const UUID & table_uuid) const
+{
+    if (data_paths_by_uuid && table_uuid != UUIDHelpers::Nil)
+        return pathToGenericString(DatabaseCatalog::getStoreDirPath(table_uuid) / "");
+    return data_path + escapeForFileName(table_name) + "/";
 }
 
 UUID DatabaseMemory::tryGetTableUUID(const String & table_name) const
