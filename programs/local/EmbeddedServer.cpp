@@ -2443,6 +2443,9 @@ EmbeddedDatabasePtr EmbeddedServer::openDatabaseFromArgs(int argc, char ** argv)
 
 void EmbeddedServer::registerActiveSession() noexcept
 {
+    /// Under instance_mutex, like cancelPythonQueriesIfExclusive(): a session that it did not count cannot start a
+    /// query before it has cancelled the counted ones. A session that goes away may do so at any time.
+    std::lock_guard<std::mutex> lock(instance_mutex);
     active_session_count.fetch_add(1, std::memory_order_relaxed);
 }
 
