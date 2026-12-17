@@ -623,7 +623,8 @@ print(conn.query("SELECT query_duration_ms, read_rows, memory_usage FROM system.
 ```
 
 - On a persistent path the `system` database is then kept in the directory, as in the server, so the flushed rows
-  survive closing the connection and restarting the process. Opened later without the config file, the path still
+  survive closing the connection and restarting the process. The engine keeps the logs in the path of the connection
+  that starts it, also for queries on other paths opened while it runs. Opened later without the config file, the path still
   has the tables to query, and nothing new is logged. With `:memory:` the logs last as long as the engine.
 - Rows are written in the background every `flush_interval_milliseconds` (7.5 s by default), by `SYSTEM FLUSH LOGS`
   and when the engine closes. Rows not flushed yet are lost if the process crashes, so this is not an audit log.
