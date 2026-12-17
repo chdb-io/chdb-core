@@ -8,8 +8,10 @@
  *      fork(): child exits cleanly via exit(0) (both without touching chDB and
  *      after calling chdb_close_conn()) without deadlocking in teardown/atexit.
  *   3. Parent has initialized engine -> fork(): child calls chdb_connect(),
- *      chdb_query(), chdb_stream_query(), chdb_query_cmdline(), chdb_shutdown()
- *      and fails fast with a descriptive fork error instead of hanging.
+ *      chdb_query(), chdb_stream_query(), chdb_query_cmdline(),
+ *      chdb_query_columns_n(), chdb_register_table(),
+ *      chdb_create_scalar_function(), chdb_shutdown() and fails fast with a
+ *      descriptive fork error instead of hanging.
  *   4. Parent background thread actively executes a query across fork():
  *      child fails fast on chdb_query()/chdb_connect(), returns cleanly from
  *      chdb_close_conn(), and exits cleanly without deadlocking on inherited
@@ -273,6 +275,30 @@ int main(void)
             exit(23);
         }
         chdb_destroy_query_result(r3);
+
+        chdb_result * r4 = chdb_query_columns_n(*conn, "SELECT 1", strlen("SELECT 1"));
+        if (!r4 || !chdb_result_error(r4) || !strstr(chdb_result_error(r4), "fork")) {
+            fprintf(stderr, "  child3: chdb_query_columns_n missing fork error: %s\n",
+                    r4 && chdb_result_error(r4) ? chdb_result_error(r4) : "(none)");
+            exit(25);
+        }
+        chdb_destroy_query_result(r4);
+
+        chdb_result * r5 = chdb_register_table(*conn, "fork_host_table", NULL, 0, 0, NULL, NULL);
+        if (!r5 || !chdb_result_error(r5) || !strstr(chdb_result_error(r5), "fork")) {
+            fprintf(stderr, "  child3: chdb_register_table missing fork error: %s\n",
+                    r5 && chdb_result_error(r5) ? chdb_result_error(r5) : "(none)");
+            exit(26);
+        }
+        chdb_destroy_query_result(r5);
+
+        chdb_result * r6 = chdb_create_scalar_function(*conn, "fork_scalar_udf", NULL);
+        if (!r6 || !chdb_result_error(r6) || !strstr(chdb_result_error(r6), "fork")) {
+            fprintf(stderr, "  child3: chdb_create_scalar_function missing fork error: %s\n",
+                    r6 && chdb_result_error(r6) ? chdb_result_error(r6) : "(none)");
+            exit(27);
+        }
+        chdb_destroy_query_result(r6);
 
         if (chdb_shutdown() != CHDBError) {
             fprintf(stderr, "  child3: chdb_shutdown unexpectedly succeeded\n");
