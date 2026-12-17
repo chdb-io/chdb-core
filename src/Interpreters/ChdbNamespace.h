@@ -4,6 +4,7 @@
 #include <Interpreters/Context_fwd.h>
 
 #include <memory>
+#include <mutex>
 #include <string_view>
 #include <vector>
 
@@ -35,7 +36,16 @@ struct ChdbNamespace
     std::shared_ptr<IDisk> disk;
     std::shared_ptr<const IStoragePolicy> storage_policy;
     std::shared_ptr<IUserDefinedSQLObjectsStorage> sql_objects_storage;
+    /// Directories BACKUP and RESTORE may use besides `backups.allowed_path` of the config. A connection that joins
+    /// the open database may add its own, so read them with getBackupsAllowedPaths().
     std::vector<String> backups_allowed_paths;
+    mutable std::mutex backups_allowed_paths_mutex;
+
+    std::vector<String> getBackupsAllowedPaths() const
+    {
+        std::lock_guard lock(backups_allowed_paths_mutex);
+        return backups_allowed_paths;
+    }
 
     static bool isInternalCatalogName(std::string_view name) noexcept
     {

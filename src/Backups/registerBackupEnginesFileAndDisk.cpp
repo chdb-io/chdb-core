@@ -161,8 +161,8 @@ namespace
 
             location.path = pathFromString(args[0].safeGet<String>());
             const auto & chdb_ns = context->getChdbNamespace();
-            const std::vector<String> * ns_paths
-                = (chdb_ns && !chdb_ns->backups_allowed_paths.empty()) ? &chdb_ns->backups_allowed_paths : nullptr;
+            const std::vector<String> chdb_ns_paths = chdb_ns ? chdb_ns->getBackupsAllowedPaths() : std::vector<String>{};
+            const std::vector<String> * ns_paths = chdb_ns_paths.empty() ? nullptr : &chdb_ns_paths;
             location.allowed_path = checkPath(location.path, context->getConfigRef(), fs::absolute(pathFromString(context->getPath())), ns_paths);
         }
         else if (engine_name == "Disk")

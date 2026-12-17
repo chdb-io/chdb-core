@@ -70,7 +70,6 @@ private:
     String default_database_name;
     String logical_path;
     std::unique_ptr<StatusFile> status_file;
-    mutable std::mutex metadata_mutex;
 };
 
 using EmbeddedDatabasePtr = std::shared_ptr<EmbeddedDatabase>;

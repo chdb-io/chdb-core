@@ -2036,7 +2036,7 @@ void EmbeddedDatabase::addBackupsAllowedPaths(const std::vector<String> & paths)
 {
     if (paths.empty() || !ns)
         return;
-    std::lock_guard<std::mutex> lock(metadata_mutex);
+    std::lock_guard lock(ns->backups_allowed_paths_mutex);
     for (const auto & p : paths)
     {
         if (std::ranges::find(ns->backups_allowed_paths, p) == ns->backups_allowed_paths.end())
