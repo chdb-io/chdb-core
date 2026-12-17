@@ -22,6 +22,10 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+/* macOS hides mkdtemp() once _POSIX_C_SOURCE is defined. */
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <dirent.h>
 #include <pthread.h>
