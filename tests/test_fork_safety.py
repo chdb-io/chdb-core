@@ -144,14 +144,14 @@ errors = []
 def run_conn_query():
     started_conn.set()
     try:
-        conn.query("SELECT sleepEachRow(0.2) FROM numbers(10)", "CSV")
+        conn.query("SELECT sleepEachRow(0.2) FROM numbers(10) /* fork_active_conn */", "CSV")
     except Exception as exc:
         errors.append(exc)
 
 def run_global_query():
     started_global.set()
     try:
-        chdb.query("SELECT sleepEachRow(0.2) FROM numbers(10)", "CSV")
+        chdb.query("SELECT sleepEachRow(0.2) FROM numbers(10) /* fork_active_global */", "CSV")
     except Exception as exc:
         errors.append(exc)
 
@@ -161,7 +161,20 @@ t1.start()
 t2.start()
 started_conn.wait(5)
 started_global.wait(5)
-time.sleep(0.2)
+
+# Fork only once both queries are executing (holding their connections' locks), not after a guess.
+# concat() keeps the observer's own query from matching.
+observer = chdb.connect(":memory:")
+deadline = time.monotonic() + 10
+active = 0
+while time.monotonic() < deadline and t1.is_alive() and t2.is_alive():
+    active = int(str(observer.query(
+        "SELECT count() FROM system.processes "
+        "WHERE position(query, concat('fork_', 'active_')) > 0", "CSV")).strip())
+    if active >= 2:
+        break
+    time.sleep(0.01)
+assert active >= 2, f"background queries not observed running before fork (active={active})"
 
 pid = os.fork()
 if pid == 0:
@@ -188,6 +201,7 @@ t2.join(timeout=15)
 assert not t1.is_alive() and not t2.is_alive(), "background threads did not finish"
 assert not errors, f"parent background errors: {errors}"
 assert str(conn.query("SELECT 99", "CSV")).strip() == "99"
+observer.close()
 conn.close()
 """
         proc = _run_script(code)
