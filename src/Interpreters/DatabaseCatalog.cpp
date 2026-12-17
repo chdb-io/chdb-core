@@ -901,6 +901,17 @@ void DatabaseCatalog::attachDatabase(const String & database_name, const Databas
     const String catalog_db_name = resolveCatalogDatabaseName(database_name, ChdbNamespaceScope::tryGetActive());
     std::lock_guard lock{databases_mutex};
     assertDatabaseDoesntExistUnlocked(catalog_db_name);
+
+    /// chDB: a database of another directory open in this process may have the same UUID, if one directory is a copy of
+    /// the other. Refuse it here: once the database is published, failing to map its UUID would terminate the process.
+    const UUID db_uuid = database->getUUID();
+    if (db_uuid != UUIDHelpers::Nil && tryGetByUUID(db_uuid).first)
+        throw Exception(
+            ErrorCodes::DATABASE_ALREADY_EXISTS,
+            "Cannot attach database {}: its UUID {} is taken by another database or table (a copy of a directory that is "
+            "open already has the same UUIDs)",
+            backQuoteIfNeed(database_name), db_uuid);
+
     databases.emplace(catalog_db_name, database);
     if (!database->isDatalakeCatalog())
         databases_without_datalake_catalogs.emplace(catalog_db_name, database);
@@ -908,7 +919,6 @@ void DatabaseCatalog::attachDatabase(const String & database_name, const Databas
         databases_without_remote.emplace(catalog_db_name, database);
 
     NOEXCEPT_SCOPE({
-        UUID db_uuid = database->getUUID();
         if (db_uuid != UUIDHelpers::Nil)
             addUUIDMapping(db_uuid, database, nullptr);
     });
