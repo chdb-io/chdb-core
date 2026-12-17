@@ -31,11 +31,13 @@ namespace
         new_context->setCurrentQueryId({});
 
 #if USE_PYTHON
-        /// chdb: the copy starts from the global context, which lacks the Python state that LocalConnection puts on
+        /// chdb: the copy starts from the global context, which lacks the Python state that the connection puts on
         /// the caller's query context. Without the table cache, `Python(df)` in the wrapped statement crashes.
         new_context->setJSONSupport(context->isJSONSupported());
         new_context->setPythonTableCache(context->getPythonTableCachePtr());
 #endif
+        /// chdb: nor the connection's `arrowstream()` registrations.
+        new_context->setArrowStreamRegistry(context->getArrowStreamRegistryPtr());
 
         /// The wrapped statement is part of the same query the caller sent, so its query parameters
         /// (`{name:Type}`) travel with it. Without this, any parameterized statement under `EXECUTE AS` -

@@ -1034,6 +1034,7 @@ public:
     void setPythonTableCache(const std::shared_ptr<CHDB::PythonTableCache> & cache) { this->py_table_cache = cache; }
 #endif
     CHDB::ArrowStreamRegistry * getArrowStreamRegistry() const { return arrow_stream_registry.get(); }
+    const std::shared_ptr<CHDB::ArrowStreamRegistry> & getArrowStreamRegistryPtr() const { return arrow_stream_registry; }
     void setArrowStreamRegistry(const std::shared_ptr<CHDB::ArrowStreamRegistry> & registry) { this->arrow_stream_registry = registry; }
     const ChdbNamespacePtr & getChdbNamespace() const { return chdb_namespace; }
     void setChdbNamespace(ChdbNamespacePtr ns) { this->chdb_namespace = std::move(ns); }
