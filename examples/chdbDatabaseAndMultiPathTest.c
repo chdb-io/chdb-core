@@ -25,6 +25,7 @@
 
 #include <dirent.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,7 +36,12 @@
 
 #include "chdb.h"
 
+extern char ** environ;
+
 static int g_failures = 0;
+/* argv[0]: the checks that need a second process run this binary again. The engine does not
+ * survive fork(), so a forked child of a process that started it cannot use chDB. */
+static const char * g_self = NULL;
 
 #define CHECK(cond, msg)                                                           \
     do {                                                                           \
@@ -86,6 +92,48 @@ static size_t count_embedded_temp_dirs(const char * tmp_root)
     }
     closedir(dir);
     return count;
+}
+
+/* Exit code 0 when `path` cannot be opened, 2 when it can. */
+static int child_open_locked(const char * path)
+{
+    chdb_database child_db = NULL;
+    if (chdb_open(path, NULL, &child_db) == CHDBSuccess && child_db != NULL)
+    {
+        chdb_close_database(&child_db);
+        return 2; /* Unexpected success on locked path */
+    }
+    return 0;
+}
+
+/* Exit code 0 when `path` opens and its default.events holds the row dir_a was given. */
+static int child_read_events(const char * path)
+{
+    chdb_database child_db = NULL;
+    if (chdb_open(path, NULL, &child_db) != CHDBSuccess || !child_db)
+        return 3;
+    chdb_connection child_conn = NULL;
+    if (chdb_connect_database(child_db, NULL, &child_conn) != CHDBSuccess || !child_conn)
+        return 4;
+    char cbuf[128];
+    int rc = (run_scalar(child_conn, "SELECT sum(id) FROM events", cbuf, sizeof(cbuf)) == 0 && strcmp(cbuf, "10") == 0) ? 0 : 5;
+    chdb_close_conn(&child_conn);
+    chdb_close_database(&child_db);
+    return rc;
+}
+
+/* Runs this binary as a fresh process with `mode` and `path`, and returns its exit code (-1 if it did not exit). */
+static int run_child(const char * mode, const char * path)
+{
+    fflush(stdout);
+    char * child_argv[] = {(char *)g_self, (char *)mode, (char *)path, NULL};
+    pid_t child = 0;
+    if (posix_spawn(&child, g_self, NULL, NULL, child_argv, environ) != 0)
+        return -1;
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
 }
 
 static void test_abi_argument_validation(void)
@@ -247,51 +295,14 @@ static void test_multipath_coexistence_and_status_lock(void)
           ":memory: reads sum(id) == 30");
 
     /* Cross-process lock check: while dir_a is open, another process cannot acquire dir_a/status */
-    fflush(stdout);
-    pid_t child = fork();
-    if (child == 0)
-    {
-        chdb_database child_db = NULL;
-        chdb_state s = chdb_open(dir_a, NULL, &child_db);
-        if (s == CHDBSuccess && child_db != NULL)
-        {
-            chdb_close_database(&child_db);
-            _exit(2); /* Unexpected success on locked path */
-        }
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(child, &status, 0);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-          "cross-process StatusFile lock refuses concurrent process on dir_a");
+    CHECK(run_child("--open-locked", dir_a) == 0, "cross-process StatusFile lock refuses concurrent process on dir_a");
 
     /* Close dir_a while dir_b and db_mem remain open! */
     chdb_close_conn(&ca);
     chdb_close_database(&db_a);
 
     /* Now a child process (and parent reopen) CAN open dir_a and read persisted MergeTree data */
-    fflush(stdout);
-    child = fork();
-    if (child == 0)
-    {
-        chdb_database child_db = NULL;
-        if (chdb_open(dir_a, NULL, &child_db) != CHDBSuccess || !child_db)
-            _exit(3);
-        chdb_connection child_conn = NULL;
-        if (chdb_connect_database(child_db, NULL, &child_conn) != CHDBSuccess || !child_conn)
-            _exit(4);
-        char cbuf[128];
-        int rc = (run_scalar(child_conn, "SELECT sum(id) FROM events", cbuf, sizeof(cbuf)) == 0
-                  && strcmp(cbuf, "10") == 0)
-            ? 0
-            : 5;
-        chdb_close_conn(&child_conn);
-        chdb_close_database(&child_db);
-        _exit(rc);
-    }
-    status = 0;
-    waitpid(child, &status, 0);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+    CHECK(run_child("--read-events", dir_a) == 0,
           "closing dir_a releases dir_a/status while dir_b stays open; child reads persisted rows");
 
     /* dir_b and :memory: are completely unaffected */
@@ -310,8 +321,14 @@ static void test_multipath_coexistence_and_status_lock(void)
     (void)!system(cmd);
 }
 
-int main(void)
+int main(int argc, char ** argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--open-locked") == 0)
+        return child_open_locked(argv[2]);
+    if (argc == 3 && strcmp(argv[1], "--read-events") == 0)
+        return child_read_events(argv[2]);
+    g_self = argv[0];
+
     test_abi_argument_validation();
     test_zero_disk_isolated_memory_databases();
     test_multipath_coexistence_and_status_lock();
