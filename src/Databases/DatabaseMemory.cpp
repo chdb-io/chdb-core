@@ -143,7 +143,7 @@ void DatabaseMemory::dropTable(
 
 /// A Memory database has a UUID, so `CREATE TABLE ... AS SELECT` and `CREATE OR REPLACE TABLE` populate a
 /// temporary table and publish it under the final name with RENAME or EXCHANGE. Only renames inside the
-/// same database are supported. Tables that keep data on disk move it with the name.
+/// same database are supported. Tables that keep data on disk under their name move it with the name.
 void DatabaseMemory::renameTable(
     ContextPtr local_context,
     const String & table_name,
@@ -174,14 +174,33 @@ void DatabaseMemory::renameTable(
     if (other_table && other_table->storesDataOnDisk())
         other_table_lock = other_table->lockExclusively(local_context->getCurrentQueryId(), lock_timeout);
 
-    /// A table whose data is under its UUID keeps its directory when renamed.
-    auto keepsDataPath = [this](const StoragePtr & storage) { return data_paths_by_uuid && storage->getStorageID().hasUUID(); };
+    /// A table keeps its directory when renamed if its data is under its UUID, or if it keeps no data of its own to move
+    /// (a `File` table over a file of the user's could not move that file).
+    auto keepsDataPath = [this](const StoragePtr & storage)
+    {
+        return (data_paths_by_uuid && storage->getStorageID().hasUUID()) || !storage->storesDataOnDisk();
+    };
 
     auto renamed_id = [](const StoragePtr & storage, const String & name)
     {
         StorageID id = storage->getStorageID();
         id.table_name = name;
         return id;
+    };
+
+    /// Gives `storage` the name `name`, and moves its data to `path` unless it keeps its directory. A table with a UUID
+    /// does not clear the caches keyed by data path when it moves (MergeTreeData::rename): in an Atomic database its
+    /// path is never used again. A name path here is, by the other table of an exchange or by a new table of the old
+    /// name, so clear them after every move.
+    auto move_to = [&](const StoragePtr & storage, const String & name, const String & path)
+    {
+        if (keepsDataPath(storage))
+        {
+            storage->renameInMemory(renamed_id(storage, name));
+            return;
+        }
+        storage->rename(path, renamed_id(storage, name));
+        getContext()->clearCaches();
     };
 
     std::lock_guard lock{mutex};
@@ -198,10 +217,7 @@ void DatabaseMemory::renameTable(
             throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} already exists", backQuote(database_name), backQuote(to_table_name));
         checkMetadataFilenameAvailabilityUnlocked(to_table_name);
 
-        if (keepsDataPath(table))
-            table->renameInMemory(renamed_id(table, to_table_name));
-        else
-            table->rename(tableDataPath(to_table_name, UUIDHelpers::Nil), renamed_id(table, to_table_name));
+        move_to(table, to_table_name, tableDataPath(to_table_name, UUIDHelpers::Nil));
         tables.erase(it);
         tables.emplace(to_table_name, table);
         create_queries.erase(table_name);
@@ -219,25 +235,45 @@ void DatabaseMemory::renameTable(
     ASTPtr other_query
         = (other_query_it != create_queries.end() && !other_query_it->second.empty()) ? parseCreateQuery(other_query_it->second) : nullptr;
 
-    if (!keepsDataPath(table) && !keepsDataPath(other_table))
+    const String table_path = tableDataPath(table_name, UUIDHelpers::Nil);
+    const String to_table_path = tableDataPath(to_table_name, UUIDHelpers::Nil);
+    /// When both tables move their data, the directories trade places, so the first one moves out of the way first. A
+    /// table that keeps its directory does not hold the other's name path.
+    const bool trade_directories = !keepsDataPath(table) && !keepsDataPath(other_table);
+
+    /// The moves done so far, undone in reverse if a later one fails: the catalog changes only after all of them, and
+    /// must still find the tables as they were.
+    std::vector<std::function<void()>> undo;
+    try
     {
-        /// The data directories trade places, so move the first one out of the way.
-        const String scratch_path = tableDataPath("_exchange_" + toString(UUIDHelpers::generateV4()), UUIDHelpers::Nil);
-        table->rename(scratch_path, renamed_id(table, to_table_name));
-        other_table->rename(tableDataPath(table_name, UUIDHelpers::Nil), renamed_id(other_table, table_name));
-        table->rename(tableDataPath(to_table_name, UUIDHelpers::Nil), renamed_id(table, to_table_name));
+        if (trade_directories)
+            move_to(table, to_table_name, tableDataPath("_exchange_" + toString(UUIDHelpers::generateV4()), UUIDHelpers::Nil));
+        else
+            move_to(table, to_table_name, to_table_path);
+        undo.emplace_back([&] { move_to(table, table_name, table_path); });
+
+        move_to(other_table, table_name, table_path);
+        undo.emplace_back([&] { move_to(other_table, to_table_name, to_table_path); });
+
+        if (trade_directories)
+            move_to(table, to_table_name, to_table_path);
     }
-    else
+    catch (...)
     {
-        /// A table that keeps its directory does not hold the other's name path.
-        if (keepsDataPath(table))
-            table->renameInMemory(renamed_id(table, to_table_name));
-        else
-            table->rename(tableDataPath(to_table_name, UUIDHelpers::Nil), renamed_id(table, to_table_name));
-        if (keepsDataPath(other_table))
-            other_table->renameInMemory(renamed_id(other_table, table_name));
-        else
-            other_table->rename(tableDataPath(table_name, UUIDHelpers::Nil), renamed_id(other_table, table_name));
+        for (auto step = undo.rbegin(); step != undo.rend(); ++step)
+        {
+            try
+            {
+                (*step)();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(
+                    log,
+                    fmt::format("While undoing the exchange of {} and {}", backQuoteIfNeed(table_name), backQuoteIfNeed(to_table_name)));
+            }
+        }
+        throw;
     }
 
     std::swap(it->second, other_it->second);
