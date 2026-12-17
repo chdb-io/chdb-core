@@ -629,6 +629,8 @@ class Connection:
             self._conn = _chdb.connect(connection_string)
         self._auto_progress = False
         self._user_progress_callback = False
+        # The callback last set on the native connection, by a query of this wrapper or by the user.
+        self._installed_progress_callback = None
         self._notebook_display = None
         self._notebook_replace_output = None
         self._progress_mode = progress_mode
@@ -702,13 +704,21 @@ class Connection:
         )
         if progress_callback is not None:
             self._conn.set_progress_callback(progress_callback)
+            self._installed_progress_callback = progress_callback
         return progress_callback
 
     def _cleanup_auto_progress_callback(self, progress_callback):
         if progress_callback is None:
             return
         progress_callback.close()
-        self._conn.set_progress_callback(None)
+        # A stream collected long after it was abandoned must not clear the callback
+        # that a newer query or the user has set since.
+        if self._installed_progress_callback is not progress_callback:
+            return
+        self._installed_progress_callback = None
+        conn = self._conn
+        if conn is not None:
+            conn.set_progress_callback(None)
 
     def set_progress_callback(self, callback) -> None:
         """Set a user-defined progress callback.
@@ -717,6 +727,7 @@ class Connection:
         for this connection until the callback is cleared with None.
         """
         self._conn.set_progress_callback(callback)
+        self._installed_progress_callback = callback
         self._user_progress_callback = callback is not None
 
     def interrupt(self) -> None:
