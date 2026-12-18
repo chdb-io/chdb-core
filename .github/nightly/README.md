@@ -21,9 +21,8 @@ They stay off until their repository variables are set (below).
      stable release (`vX.Y.N.M-stable`, or `-lts`) if upstream has published one,
      and else stops at the branch point.
    - At a branch point it waits, opening no pull request, until the line's first
-     stable release comes out, then goes to the newest one: a pull request of the
-     release's backports only. Should none come out within 14 days of the branch
-     point, it goes back to master.
+     stable release comes out, however long that takes, then goes to the newest
+     one: a pull request of the release's backports only.
    - From a release it goes back to master.
 
    So `main` gets a commit synced to exactly a stable release of each line, which

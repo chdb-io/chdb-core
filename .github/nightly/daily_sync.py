@@ -269,12 +269,6 @@ def next_branch_point(work: Path, base: str, target: str) -> tuple[str, str] | N
     return None
 
 
-# A line's first stable release has come out within ten days of its branch point
-# (0 to 9 days in 2026). With none after this long something is off upstream, and
-# main goes back to master rather than stand still.
-RELEASE_WAIT_DAYS = 14
-
-
 def line_of(branch_point: str) -> str:
     """The release line a branch point forks: v27.1.1.1-new forks 26.12, v26.12.1.1-new forks 26.11."""
     year, month = version_key(branch_point)[:2]
@@ -305,8 +299,8 @@ def choose_target(work: Path, base: str, green) -> tuple[str, str, str]:
     - On its way past a release branch point the sync goes to the line's newest
       stable release if upstream has published one, else to the branch point.
     - At a branch point it waits (the target is UPSTREAM_COMMIT itself) until the
-      line's first stable release comes out, then goes to the newest one. Should
-      none come out within RELEASE_WAIT_DAYS, it goes back to master.
+      line's first stable release comes out, however long that takes, then goes
+      to the newest one.
     - From a release it goes back to master.
 
     chDB's release of the line is tagged on the main commit synced to the release.
@@ -318,13 +312,8 @@ def choose_target(work: Path, base: str, green) -> tuple[str, str, str]:
         release = newest_release(work, line, base, base)
         if release:
             return release[1], f"the newest stable release of {line}, {release[0]}", release[0]
-        days = (time.time() - int(ugit(work, "log", "-1", "--format=%ct", base).strip())) / 86400
-        if days < RELEASE_WAIT_DAYS:
-            return base, f"waiting at the branch point tagged {here} for the first stable release of {line}", ""
-        target, reason = green()
-        reason = f"no stable release of {line} {int(days)} days after its branch point, so back to master: {reason}"
-    else:
-        target, reason = green()
+        return base, f"waiting at the branch point tagged {here} for the first stable release of {line}", ""
+    target, reason = green()
     point = next_branch_point(work, base, target)
     if not point:
         return target, reason, ""

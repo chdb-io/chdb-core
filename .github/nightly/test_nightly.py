@@ -239,9 +239,7 @@ class ReleaseTargets(unittest.TestCase):
         target, reason, tag = self.choose(self.point)
         self.assertEqual((target, tag), (self.point, ""))  # waits: nothing to do
         self.assertIn("waiting at the branch point tagged v27.1.1.1-new", reason)
-        target, reason, tag = self.choose(self.point, days=sync.RELEASE_WAIT_DAYS + 1)
-        self.assertEqual((target, tag), (self.after, ""))  # gives up waiting
-        self.assertIn("no stable release of 26.12", reason)
+        self.assertEqual(self.choose(self.point, days=60)[0], self.point)  # and keeps waiting, however long
 
     def test_after_the_release(self):
         self.git("tag", "v26.12.1.5-stable", self.first)
