@@ -7,6 +7,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <arrow/c/abi.h>
 
@@ -45,8 +46,21 @@ void TableFunctionArrowStream::parseArguments(const ASTPtr & ast_function, Conte
                           [](char c) { return c == '\'' || c == '\"' || c == '`'; }),
             stream_name.end());
 
-        registration = CHDB::ArrowStreamRegistry::instance().get(stream_name);
-        if (registration.expired())
+        /// The connection's own registrations first, then the process-wide ones.
+        CHDB::ArrowStreamRegistry * session_registry = context->getArrowStreamRegistry();
+        if (!session_registry && context->hasQueryContext())
+            session_registry = context->getQueryContext()->getArrowStreamRegistry();
+        if (!session_registry && context->hasSessionContext())
+            session_registry = context->getSessionContext()->getArrowStreamRegistry();
+
+        CHDB::ArrowRegistrationPtr registered;
+        if (session_registry)
+            registered = session_registry->get(stream_name);
+        if (!registered)
+            registered = CHDB::ArrowStreamRegistry::instance().get(stream_name);
+        registration = registered;
+
+        if (!registered)
         {
             throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                            "ArrowStream '{}' not found in registry. "

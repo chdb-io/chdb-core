@@ -18,8 +18,9 @@ conn.query("INSERT INTO leases SETTINGS keeper_map_strict_mode = 1 VALUES ('job-
 - Pass `embedded_keeper=1` in the connection string, `--embedded_keeper=1` (or a bare `--embedded_keeper`) as a
   `chdb_connect` argument, or `<embedded_keeper>1</embedded_keeper>` in `config.xml`.
 - It needs a persistent path. `:memory:` and other temporary paths are refused.
-- It applies to the whole engine and is decided by the connection that starts it. Later connections to the same path
-  may leave the option out. A connection that passes a different value is refused while the engine runs.
+- It applies to the whole engine and is decided by the connection that starts it, whose path keeps Keeper's state.
+  Later connections may leave the option out, and KeeperMap tables of other paths opened while the engine runs use
+  the same Keeper. A connection that passes a different value is refused while the engine runs.
 - Once a directory has KeeperMap tables, open it with the option every time: without it those tables fail to load and
   `connect` raises, with an error that points to `coordination/` and suggests `embedded_keeper=1`. Nothing in
   `coordination/` changes, and a directory whose Keeper state has no KeeperMap tables still opens without the option.

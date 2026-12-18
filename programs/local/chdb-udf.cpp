@@ -126,8 +126,9 @@ chdb_result * chdb_create_scalar_function(
 {
     if (CHDB::isForkedAfterEngineInit())
         return makeErrorResult(CHDB::forkedAfterEngineInitError());
-    auto * connection = reinterpret_cast<chdb_conn *>(conn);
-    if (!checkConnectionValidity(connection))
+    /// Looked up in the registry of live connections: a closed handle may already be freed.
+    auto lease = CHDB::acquireConnectionLease(conn);
+    if (!lease)
         return makeErrorResult("Invalid or closed connection");
     if (!name || !*name)
         return makeErrorResult("Scalar function name must not be empty");

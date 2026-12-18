@@ -117,7 +117,7 @@ static void loadDatabase(
 
     String database_attach_query;
 
-    auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
+    auto default_db_disk = context->getDatabaseDisk();
     if (default_db_disk->existsFile(pathToGenericString(metadata_file_path)))
     {
         /// There is .sql file with database creation statement.
@@ -141,9 +141,9 @@ static void loadDatabase(
     }
 }
 
-static void checkUnsupportedVersion(ContextMutablePtr, const String & database_name)
+static void checkUnsupportedVersion(ContextMutablePtr context, const String & database_name)
 {
-    auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
+    auto default_db_disk = context->getDatabaseDisk();
     /// Produce better exception message
     auto metadata_dir_path = DatabaseCatalog::getMetadataDirPath(database_name);
     if (default_db_disk->existsDirectory(pathToGenericString(metadata_dir_path)))
@@ -237,7 +237,7 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
     recoverInterruptedTableExchanges();
 #endif
     auto component_guard = Coordination::setCurrentComponent("loadMetadata");
-    auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
+    auto default_db_disk = context->getDatabaseDisk();
 
     LoggerPtr log = getLogger("loadMetadata");
 
@@ -375,7 +375,7 @@ static void loadSystemDatabaseImpl(ContextMutablePtr context, const String & dat
     if (DatabaseCatalog::instance().isDatabaseExist(database_name))
         return;
 
-    auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
+    auto default_db_disk = context->getDatabaseDisk();
     auto metadata_file = DatabaseCatalog::getMetadataFilePath(database_name);
     auto metadata_tmp_file = DatabaseCatalog::getMetadataTmpFilePath(database_name);
     default_db_disk->removeFileIfExists(pathToGenericString(metadata_tmp_file));

@@ -9,10 +9,16 @@
 #include <Common/logger_useful.h>
 #include <Common/ErrnoException.h>
 
+#include <mutex>
+
 namespace DB
 {
 
 UUID ServerUUID::server_uuid = UUIDHelpers::Nil;
+
+/// chDB: the embedded engine sets the UUID again when it mounts its first persistent path, while other connections
+/// may be running queries that read it.
+static std::mutex server_uuid_mutex;
 
 namespace ErrorCodes
 {
@@ -22,21 +28,24 @@ namespace ErrorCodes
 
 UUID ServerUUID::get()
 {
-    if (server_uuid == UUIDHelpers::Nil &&
+    const UUID uuid = tryGet();
+    if (uuid == UUIDHelpers::Nil &&
         (Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER ||
          Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::KEEPER))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ServerUUID is not initialized yet");
-    return server_uuid;
+    return uuid;
 }
 
 UUID ServerUUID::tryGet()
 {
+    std::lock_guard lock(server_uuid_mutex);
     return server_uuid;
 }
 
 void ServerUUID::load(const fs::path & server_uuid_file, Poco::Logger * log)
 {
-    server_uuid = loadServerUUID(server_uuid_file, log);
+    UUID uuid = loadServerUUID(server_uuid_file, log);
+    set(uuid);
 }
 
 UUID loadServerUUID(const fs::path & server_uuid_file, Poco::Logger * log)
@@ -84,12 +93,14 @@ UUID loadServerUUID(const fs::path & server_uuid_file, Poco::Logger * log)
 
 void ServerUUID::set(UUID & uuid)
 {
+    std::lock_guard lock(server_uuid_mutex);
     server_uuid = uuid;
 }
 
 void ServerUUID::setRandomForUnitTests()
 {
-    server_uuid = UUIDHelpers::generateV4();
+    UUID uuid = UUIDHelpers::generateV4();
+    set(uuid);
 }
 
 }

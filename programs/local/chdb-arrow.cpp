@@ -1,6 +1,7 @@
 #include "chdb.h"
 #include "chdb-internal.h"
 #include "ArrowStreamRegistry.h"
+#include "EmbeddedSession.h"
 #include "ForkGuard.h"
 
 #include <arrow/c/abi.h>
@@ -8,9 +9,18 @@
 #include <memory>
 #include <vector>
 
-static bool canRegister(chdb_connection conn, const char * table_name)
+/// Holds the connection open while it registers, and gives its registry: names are scoped to the connection.
+static CHDB::ChdbConnectionLease leaseToRegister(chdb_connection conn, const char * table_name)
 {
-    return !CHDB::isForkedAfterEngineInit() && table_name && checkConnectionValidity(reinterpret_cast<chdb_conn *>(conn));
+    if (CHDB::isForkedAfterEngineInit() || !table_name)
+        return {};
+    return CHDB::acquireConnectionLease(conn);
+}
+
+static CHDB::ArrowStreamRegistry & registryOf(const CHDB::ChdbConnectionLease & lease)
+{
+    auto * registry = lease.getClient()->getArrowStreamRegistry();
+    return registry ? *registry : CHDB::ArrowStreamRegistry::instance();
 }
 
 /// Registers batches the caller keeps in memory. A failed registration never calls destroy.
@@ -22,7 +32,8 @@ static chdb_state chdb_register_arrow_batches(
     void * user_data,
     void (*destroy)(void *))
 {
-    if (!canRegister(conn, table_name) || !schema || !schema->release)
+    auto lease = leaseToRegister(conn, table_name);
+    if (!lease || !schema || !schema->release)
         return CHDBError;
     for (const auto * batch : batches)
         if (!batch || !batch->release || batch->n_children != schema->n_children)
@@ -32,7 +43,7 @@ static chdb_state chdb_register_arrow_batches(
     try
     {
         registration = std::make_shared<CHDB::ArrowBatchesRegistration>(schema, std::move(batches), user_data, destroy);
-        if (CHDB::ArrowStreamRegistry::instance().add(String(table_name), registration))
+        if (registryOf(lease).add(String(table_name), registration))
             return CHDBSuccess;
     }
     catch (...)
@@ -49,7 +60,8 @@ chdb_state chdb_arrow_scan(
     chdb_connection conn, const char * table_name,
     chdb_arrow_stream arrow_stream)
 {
-    if (!canRegister(conn, table_name) || !arrow_stream)
+    auto lease = leaseToRegister(conn, table_name);
+    if (!lease || !arrow_stream)
         return CHDBError;
 
     auto * stream = reinterpret_cast<ArrowArrayStream *>(arrow_stream);
@@ -66,7 +78,7 @@ chdb_state chdb_arrow_scan(
 
     try
     {
-        return CHDB::ArrowStreamRegistry::instance().add(String(table_name), std::make_shared<CHDB::ArrowStreamRegistration>(stream))
+        return registryOf(lease).add(String(table_name), std::make_shared<CHDB::ArrowStreamRegistration>(stream))
             ? CHDBSuccess : CHDBError;
     }
     catch (...)
@@ -122,12 +134,13 @@ chdb_state chdb_arrow_register_table(
 
 chdb_state chdb_arrow_unregister_table(chdb_connection conn, const char * table_name)
 {
-    if (!canRegister(conn, table_name))
+    auto lease = leaseToRegister(conn, table_name);
+    if (!lease)
         return CHDBError;
 
     try
     {
-        CHDB::ArrowStreamRegistry::instance().remove(String(table_name));
+        registryOf(lease).remove(String(table_name));
         return CHDBSuccess;
     }
     catch (...)

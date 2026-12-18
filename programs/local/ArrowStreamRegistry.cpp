@@ -32,26 +32,28 @@ struct StreamScan
     std::shared_ptr<ArrowStreamRegistration> registration;
 };
 
-ArrowArrayStream * scannedStream(ArrowArrayStream * scan)
+ArrowStreamRegistration & scannedRegistration(ArrowArrayStream * scan)
 {
-    return static_cast<StreamScan *>(scan->private_data)->registration->stream;
+    return *static_cast<StreamScan *>(scan->private_data)->registration;
 }
 
 int streamScanGetSchema(ArrowArrayStream * scan, ArrowSchema * out)
 {
-    auto * stream = scannedStream(scan);
-    return stream->get_schema(stream, out);
+    return scannedRegistration(scan).getSchema(*out);
 }
 
 int streamScanGetNext(ArrowArrayStream * scan, ArrowArray * out)
 {
-    auto * stream = scannedStream(scan);
-    return stream->get_next(stream, out);
+    auto & registration = scannedRegistration(scan);
+    std::lock_guard lock(registration.stream_mutex);
+    return registration.stream->get_next(registration.stream, out);
 }
 
 const char * streamScanGetLastError(ArrowArrayStream * scan)
 {
-    auto * stream = scannedStream(scan);
+    auto & registration = scannedRegistration(scan);
+    std::lock_guard lock(registration.stream_mutex);
+    auto * stream = registration.stream;
     return stream->get_last_error ? stream->get_last_error(stream) : nullptr;
 }
 
@@ -119,6 +121,7 @@ void cursorRelease(ArrowArrayStream * stream)
 
 int ArrowStreamRegistration::getSchema(ArrowSchema & out)
 {
+    std::lock_guard lock(stream_mutex);
     return stream->get_schema(stream, &out);
 }
 
@@ -193,6 +196,16 @@ bool ArrowStreamRegistry::remove(const String & name)
     }
     /// Dropping the last reference may run the caller's destroy, so it happens unlocked.
     return true;
+}
+
+void ArrowStreamRegistry::clear()
+{
+    std::unordered_map<String, ArrowRegistrationPtr> removed;
+    {
+        std::unique_lock lock(mutex);
+        removed.swap(registrations);
+    }
+    /// Dropping the last references may run the callers' destroy, so it happens unlocked.
 }
 
 }

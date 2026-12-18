@@ -1191,6 +1191,80 @@ void test_arrow_insert(chdb_connection conn)
     if (stream.release) stream.release(&stream);
 }
 
+void test_arrow_session_isolation(chdb_connection conn1)
+{
+    char * argv[] = {"clickhouse", "--multiquery"};
+    chdb_connection * conn2_ptr;
+    chdb_connection conn2;
+    struct ArrowSchema schema1;
+    struct ArrowArray array1;
+    struct ArrowSchema schema2;
+    struct ArrowArray array2;
+    const char * shared_name = "isolated_arrow_tbl";
+    chdb_state state;
+    chdb_result * res1;
+    chdb_result * res2;
+    const char * err;
+
+    printf("\n=== Testing Multi-Connection ArrowStream Isolation ===\n");
+
+    conn2_ptr = chdb_connect(2, argv);
+    test_assert_not_null(conn2_ptr, "Open second connection for Arrow isolation");
+    conn2 = *conn2_ptr;
+
+    create_schema(&schema1);
+    memset(&array1, 0, sizeof(array1));
+    create_arrow_array(&array1, 100);
+
+    create_schema(&schema2);
+    memset(&array2, 0, sizeof(array2));
+    create_arrow_array(&array2, 250);
+
+    /* Both connections register the exact same table name independently. */
+    state = chdb_arrow_array_scan(conn1, shared_name, (chdb_arrow_schema)&schema1, (chdb_arrow_array)&array1);
+    test_assert_chdb_state(state, "Register shared_name on conn1 (100 rows)");
+
+    state = chdb_arrow_array_scan(conn2, shared_name, (chdb_arrow_schema)&schema2, (chdb_arrow_array)&array2);
+    test_assert_chdb_state(state, "Register shared_name on conn2 (250 rows)");
+
+    res1 = chdb_query(conn1, "SELECT COUNT(*) FROM arrowstream(isolated_arrow_tbl)", "CSV");
+    test_assert_row_count(res1, 100, "conn1 reads its own 100-row Arrow table");
+    chdb_destroy_query_result(res1);
+
+    res2 = chdb_query(conn2, "SELECT COUNT(*) FROM arrowstream(isolated_arrow_tbl)", "CSV");
+    test_assert_row_count(res2, 250, "conn2 reads its own 250-row Arrow table");
+    chdb_destroy_query_result(res2);
+
+    /* Closing conn2 auto-releases conn2's registration without disturbing conn1. */
+    chdb_close_conn(conn2_ptr);
+
+    state = chdb_arrow_unregister_table(conn1, shared_name);
+    test_assert_chdb_state(state, "Unregister shared_name on conn1");
+    state = chdb_arrow_array_scan(conn1, shared_name, (chdb_arrow_schema)&schema1, (chdb_arrow_array)&array1);
+    test_assert_chdb_state(state, "Re-register shared_name on conn1 after conn2 closed");
+
+    res1 = chdb_query(conn1, "SELECT COUNT(*) FROM arrowstream(isolated_arrow_tbl)", "CSV");
+    test_assert_row_count(res1, 100, "conn1 still queries isolated_arrow_tbl after conn2 closed");
+    chdb_destroy_query_result(res1);
+
+    /* A third connection cannot see conn1's session-scoped Arrow table. */
+    conn2_ptr = chdb_connect(2, argv);
+    test_assert_not_null(conn2_ptr, "Open third connection to verify invisibility");
+    res2 = chdb_query(*conn2_ptr, "SELECT COUNT(*) FROM arrowstream(isolated_arrow_tbl)", "CSV");
+    err = chdb_result_error(res2);
+    test_assert(err != NULL, "Third connection cannot read conn1's private ArrowStream", err ? err : "no error");
+    chdb_destroy_query_result(res2);
+    chdb_close_conn(conn2_ptr);
+
+    state = chdb_arrow_unregister_table(conn1, shared_name);
+    test_assert_chdb_state(state, "Final unregister of shared_name on conn1");
+
+    if (array1.release) array1.release(&array1);
+    if (schema1.release) schema1.release(&schema1);
+    if (array2.release) array2.release(&array2);
+    if (schema2.release) schema2.release(&schema2);
+}
+
 //===--------------------------------------------------------------------===//
 // Scanning a registration more than once
 //===--------------------------------------------------------------------===//
@@ -1265,9 +1339,7 @@ void test_arrow_array_scan_rescan(chdb_connection conn)
 
 void test_arrow_scan_one_scan_at_a_time(chdb_connection conn)
 {
-    char * argv[] = {"clickhouse", "--multiquery"};
     struct ArrowArrayStream stream;
-    chdb_connection * other_ptr;
     chdb_result * result;
     chdb_result * streaming;
     chdb_result * chunk;
@@ -1292,10 +1364,8 @@ void test_arrow_scan_one_scan_at_a_time(chdb_connection conn)
     test_assert_row_count(result, 1000, "A rewound stream can be queried again");
     chdb_destroy_query_result(result);
 
-    /* A second query while a streaming one still reads the stream is refused too. */
-    other_ptr = chdb_connect(sizeof(argv) / sizeof(argv[0]), argv);
-    test_assert(other_ptr && *other_ptr, "Open a second connection", NULL);
-
+    /* A second query while a streaming one still reads the stream is refused too. The name belongs
+     * to the connection, so the second query runs on it, next to the open stream. */
     reset_arrow_stream(&stream);
     streaming = chdb_stream_query(conn, "SELECT id FROM arrowstream(one_scan_stream) SETTINGS max_block_size = 100", "CSV");
     test_assert_no_error(streaming, "Start a streaming scan");
@@ -1303,7 +1373,7 @@ void test_arrow_scan_one_scan_at_a_time(chdb_connection conn)
     test_assert_no_error(chunk, "Fetch the first chunk");
     chdb_destroy_query_result(chunk);
 
-    result = chdb_query(*other_ptr, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
     test_assert_query_error_contains(result, "is already being read", "A concurrent scan of the stream fails");
     chdb_destroy_query_result(result);
 
@@ -1311,11 +1381,10 @@ void test_arrow_scan_one_scan_at_a_time(chdb_connection conn)
     chdb_destroy_query_result(streaming);
 
     reset_arrow_stream(&stream);
-    result = chdb_query(*other_ptr, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
+    result = chdb_query(conn, "SELECT count() FROM arrowstream(one_scan_stream)", "CSV");
     test_assert_row_count(result, 1000, "The stream can be scanned once the streaming query is gone");
     chdb_destroy_query_result(result);
 
-    chdb_close_conn(other_ptr);
     test_assert_chdb_state(chdb_arrow_unregister_table(conn, "one_scan_stream"), "Unregister stream");
     stream.release(&stream);
 }
@@ -1459,6 +1528,7 @@ int main(void)
     test_arrow_scan_one_scan_at_a_time(conn);
     test_arrow_register_table(conn);
     test_arrow_insert(conn);
+    test_arrow_session_isolation(conn);
 
     /* Clean up */
     chdb_close_conn(conn_ptr);

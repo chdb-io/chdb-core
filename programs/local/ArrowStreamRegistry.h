@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>
@@ -53,6 +54,9 @@ public:
 
     ArrowArrayStream * const stream;
     std::atomic<bool> scanning{false};
+    /// Serializes the calls into the caller's stream: a query on the connection may read the
+    /// schema while another one is scanning it.
+    std::mutex stream_mutex;
 };
 
 /// chdb_arrow_array_scan and chdb_arrow_register_table: batches the caller keeps in memory.
@@ -85,9 +89,19 @@ private:
     Destroy destroy;
 };
 
+/// Each connection (EmbeddedSession) owns a registry, so its names are visible only to its own
+/// queries and are dropped when it closes. The process-wide instance() serves callers without a
+/// session.
 class ArrowStreamRegistry
 {
 public:
+    ArrowStreamRegistry() = default;
+    ArrowStreamRegistry(const ArrowStreamRegistry &) = delete;
+    ArrowStreamRegistry & operator=(const ArrowStreamRegistry &) = delete;
+
+    /// Drops every name; registrations a running scan still reads go when it finishes.
+    ~ArrowStreamRegistry() = default;
+
     /// Never destroyed, so no caller's destroy runs during static destruction at exit.
     static ArrowStreamRegistry & instance()
     {
@@ -102,6 +116,9 @@ public:
 
     /// Drops the name. Scans that are still reading keep the data until they finish.
     bool remove(const String & name);
+
+    /// Drops every name, as remove() does: when the owning connection closes.
+    void clear();
 
 private:
     std::unordered_map<String, ArrowRegistrationPtr> registrations;

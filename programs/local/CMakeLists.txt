@@ -14,7 +14,7 @@ if (OS_WASM)
         EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
-        ChdbClient.cpp
+        EmbeddedSession.cpp
         QueryClassifier.cpp
     )
 else()
@@ -31,7 +31,7 @@ else()
         EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
-        ChdbClient.cpp
+        EmbeddedSession.cpp
         QueryClassifier.cpp
     )
 
@@ -80,7 +80,7 @@ if (USE_PYTHON)
         EmbeddedKeeper.cpp
         InstancePaths.cpp
         LocalFilesystemRestriction.cpp
-        ChdbClient.cpp
+        EmbeddedSession.cpp
         NumpyArray.cpp
         NumpyNestedTypes.cpp
         NumpyType.cpp

@@ -102,6 +102,34 @@ class TestTableExchange(TableExchangeTestCase):
         finally:
             conn.close()
 
+    @unittest.skipIf(
+        sys.platform == "win32", "moves table directories by name, which Windows refuses while a file in them is open"
+    )
+    def test_file_table_in_a_memory_database(self):
+        # A Memory database on a path keeps the data of each table in a directory named after the table. A File table
+        # moves only its data file to its new name, and a MergeTree table its whole directory.
+        conn = self.connect()
+        try:
+            conn.query("CREATE DATABASE mem ENGINE = Memory")
+            conn.query("CREATE TABLE mem.mt (v String) ENGINE = MergeTree ORDER BY v")
+            conn.query("CREATE TABLE mem.f (v String) ENGINE = File(TSV)")
+            conn.query("INSERT INTO mem.mt VALUES ('from mt')")
+            conn.query("INSERT INTO mem.f VALUES ('from f')")
+            for mt, f in (("from f", "from mt"), ("from mt", "from f")):
+                conn.query("EXCHANGE TABLES mem.mt AND mem.f")
+                self.assertEqual(scalar(conn, "SELECT v FROM mem.mt"), mt)
+                self.assertEqual(scalar(conn, "SELECT v FROM mem.f"), f)
+
+            # The directory that a File table leaves is not in the way of a new table of its old name.
+            conn.query("RENAME TABLE mem.f TO mem.g")
+            conn.query("CREATE TABLE mem.f (v String) ENGINE = MergeTree ORDER BY v")
+            self.assertEqual(scalar(conn, "SELECT v FROM mem.g"), "from f")
+            conn.query("CREATE OR REPLACE TABLE mem.g (v String) ENGINE = MergeTree ORDER BY v")
+            conn.query("INSERT INTO mem.g VALUES ('replaced')")
+            self.assertEqual(scalar(conn, "SELECT v FROM mem.g"), "replaced")
+        finally:
+            conn.close()
+
 
 CHILD_EXCHANGE_WITH_FAIL_POINT = """
 import sys, chdb

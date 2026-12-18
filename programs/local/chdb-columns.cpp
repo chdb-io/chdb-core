@@ -3,7 +3,7 @@
 
 #include "chdb.h"
 #include "chdb-internal.h"
-#include "ChdbClient.h"
+#include "EmbeddedSession.h"
 #include "ColumnsResult.h"
 #include "ForkGuard.h"
 #include "HostColumns.h"
@@ -72,18 +72,18 @@ chdb_result * runColumnsQuery(chdb_connection conn, const char * query, size_t q
         return errorResult(CHDB::forkedAfterEngineInitError());
     if (!conn)
         return errorResult("Unexpected null connection");
-    auto * connection = reinterpret_cast<chdb_conn *>(conn);
-    if (!checkConnectionValidity(connection))
+    auto lease = CHDB::acquireConnectionLease(conn);
+    if (!lease)
         return errorResult("Invalid or closed connection");
     if (!query)
         return errorResult("Unexpected null query");
 
     try
     {
-        auto * client = static_cast<DB::ChdbClient *>(connection->server);
+        auto * client = lease.getClient();
         CHDB::CApiQueryParameterGuard guard(client, params);
         auto query_result = client->executeMaterializedQuery(
-            query, query_len, CHUNK_COLLECT_FORMAT_NAME, std::strlen(CHUNK_COLLECT_FORMAT_NAME));
+            query, query_len, CHDB::kChunkCollectFormatName, std::strlen(CHDB::kChunkCollectFormatName));
         if (!query_result)
             return errorResult("Query processing failed");
         if (!query_result->getError().empty())
@@ -113,8 +113,8 @@ chdb_result * chdb_register_table(
         return errorResult(CHDB::forkedAfterEngineInitError());
     if (!conn)
         return errorResult("Unexpected null connection");
-    auto * connection = reinterpret_cast<chdb_conn *>(conn);
-    if (!checkConnectionValidity(connection))
+    auto lease = CHDB::acquireConnectionLease(conn);
+    if (!lease)
         return errorResult("Invalid or closed connection");
     if (!table_name || !*table_name)
         return errorResult("The table needs a name");
@@ -144,7 +144,7 @@ chdb_result * chdb_register_table(
         }
 
         table = std::make_shared<CHDB::HostTable>(std::move(host_columns), row_count, user_data, destroy);
-        static_cast<DB::ChdbClient *>(connection->server)->addTemporaryTable(
+        lease.getClient()->addTemporaryTable(
             table_name, [&](const StorageID & table_id) { return std::make_shared<StorageHostColumns>(table_id, table); });
         return successResult();
     }
@@ -163,15 +163,15 @@ chdb_result * chdb_unregister_table(chdb_connection conn, const char * table_nam
         return errorResult(CHDB::forkedAfterEngineInitError());
     if (!conn)
         return errorResult("Unexpected null connection");
-    auto * connection = reinterpret_cast<chdb_conn *>(conn);
-    if (!checkConnectionValidity(connection))
+    auto lease = CHDB::acquireConnectionLease(conn);
+    if (!lease)
         return errorResult("Invalid or closed connection");
     if (!table_name)
         return errorResult("Unexpected null table name");
 
     try
     {
-        auto holder = static_cast<DB::ChdbClient *>(connection->server)->takeTemporaryTable(
+        auto holder = lease.getClient()->takeTemporaryTable(
             table_name, [](const IStorage & storage) { return dynamic_cast<const StorageHostColumns *>(&storage) != nullptr; });
         if (!holder)
             return errorResult(fmt::format("No table {} is registered on this connection", table_name));

@@ -57,8 +57,10 @@ class TestSamePathLock(unittest.TestCase):
         try:
             self.assertEqual(holder.stdout.readline().strip(), "READY", holder.stderr.read() if holder.poll() is not None else "")
 
-            # Stands for the spill file of a query that runs in the holder.
+            # Stands for the spill file of a query that runs in the holder. The engine of a path without system
+            # logs or the embedded Keeper spills elsewhere, so the directory may not exist yet.
             spill = os.path.join(self.path, "tmp", "tmp_spill_of_the_holder")
+            os.makedirs(os.path.dirname(spill), exist_ok=True)
             with open(spill, "w") as f:
                 f.write("data")
             status_before = _read(os.path.join(self.path, "status"))

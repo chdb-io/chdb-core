@@ -363,10 +363,21 @@ OwnedRefreshTask RefreshTask::create(
 
     auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
 
+    /// chdb_spec: the tasks run on schedule pool threads, where nothing makes the view's chdb namespace active, so the
+    /// names of its databases would not resolve (StorageMaterializedView::exchangeTargetTable looks them up outside a
+    /// query scope).
     task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
-        [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
+        [self = task.get(), ns = context->getChdbNamespace()]
+        {
+            ChdbNamespaceScope ns_scope(ns);
+            self->doScheduling(/*is_shutdown=*/ false);
+        });
     task->execution_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshExec",
-        [self = task.get()] { self->executeRefresh(); });
+        [self = task.get(), ns = context->getChdbNamespace()]
+        {
+            ChdbNamespaceScope ns_scope(ns);
+            self->executeRefresh();
+        });
 
     task->watch_callback = std::make_shared<Coordination::WatchCallback>([w = task->coordination.watches, task_waker = task->scheduling_task->getWatchCallback()](const Coordination::WatchResponse & response)
     {

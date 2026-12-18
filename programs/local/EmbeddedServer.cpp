@@ -5,6 +5,15 @@
 #include <Core/Settings.h>
 #include "ChdbSettingsOverrides.h"
 
+namespace DB
+{
+namespace Setting
+{
+extern const SettingsUInt64 max_parser_backtracks;
+extern const SettingsUInt64 max_parser_depth;
+}
+}
+
 #include "ChunkCollectorOutputFormat.h"
 #if USE_PYTHON
 #include "TableFunctionPython.h"
@@ -34,15 +43,22 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseAtomic.h>
+#include <Databases/DatabasesCommon.h>
 #include <Databases/DatabaseFilesystem.h>
 #include <Databases/DatabaseMemory.h>
 #include <Databases/DatabaseOverlay.h>
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
+#include <Disks/DiskLocal.h>
+#include <Disks/DiskSelector.h>
+#include <Disks/SingleDiskVolume.h>
+#include <Disks/StoragePolicy.h>
 #include <Disks/registerDisks.h>
 #include <Formats/registerFormats.h>
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
 #include <Functions/UserDefined/IUserDefinedSQLObjectsStorage.h>
+#include <Functions/UserDefined/UserDefinedSQLObjectsDiskStorage.h>
+#include <Functions/UserDefined/UserDefinedSQLObjectsStorageBase.h>
 #include <Functions/registerFunctions.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromString.h>
@@ -62,7 +78,11 @@
 #include <Loggers/OwnSplitChannel.h>
 #include <Parsers/registerParsers.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ParserCreateQuery.h>
+#include <Parsers/parseQuery.h>
+#include <base/scope_guard.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeList.h>
@@ -75,6 +95,7 @@
 #include <WindowFunctions/registerWindowFunctions.h>
 #include <base/argsToConfig.h>
 #include <base/getMemoryAmount.h>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/program_options/options_description.hpp>
@@ -127,7 +148,7 @@
 #    include <azure/storage/common/internal/xml_wrapper.hpp>
 #endif
 
-bool chdb_embedded_server_initialized = false;
+std::atomic<bool> chdb_embedded_server_initialized{false};
 extern std::atomic<bool> g_memory_tracking_disabled;
 
 namespace fs = std::filesystem;
@@ -562,23 +583,8 @@ static bool prepareForPersistentSystemDatabase(const fs::path & path, const Poco
 /// symlink DatabaseAtomic creates. On Windows creating a symbolic link needs Developer Mode or an
 /// elevated process; without it the link silently goes missing, and every reopen of a persistent path
 /// picked a new UUID - its tables then looked gone. So, as LocalServer does on every platform, record
-/// the database in metadata/<name>.sql and read the UUID back from there. Only on Windows for now, so
-/// that the layout of existing Linux and macOS paths does not change.
-
-/// The UUID from `metadata/<name>.sql` if it defines an `Atomic` database, otherwise Nil.
-static UUID tryReadAtomicDatabaseUUID(const String & name, ContextPtr context)
-{
-    auto db_disk = context->getDatabaseDisk();
-    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(name));
-    if (!db_disk->existsFile(metadata_file_path))
-        return UUIDHelpers::Nil;
-
-    auto ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, context, db_disk, metadata_file_path);
-    const auto & create = ast->as<const ASTCreateQuery &>();
-    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Atomic")
-        return UUIDHelpers::Nil;
-    return create.uuid;
-}
+/// the database in metadata/<name>.sql, where tryReadAtomicDatabaseUUIDFromDisk reads the UUID back.
+/// Only on Windows for now, so that the layout of existing Linux and macOS paths does not change.
 
 /// Records the database like `CREATE DATABASE` does.
 static void writeMissingDatabaseMetadataFile(const IDatabase & database, ContextPtr context)
@@ -603,46 +609,167 @@ static void writeMissingDatabaseMetadataFile(const IDatabase & database, Context
 }
 #endif
 
-static DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPtr context)
+static void deferDatabaseTables(IDatabase & database, std::function<void(IDatabase &)> populate)
 {
-    auto overlay = std::make_shared<DatabaseOverlay>(name_, context);
+    dynamic_cast<DatabaseWithOwnTablesBase &>(database).setDeferredPopulation(std::move(populate));
+}
 
-    UUID default_database_uuid;
+static void createMemoryDatabaseWithDeferredTables(ContextPtr context, const String & database_name, std::function<void(IDatabase &)> populate)
+{
+    deferDatabaseTables(*createMemoryDatabaseIfNotExists(context, database_name), std::move(populate));
+}
 
-    const fs::path context_path = pathFromString(context->getPath());
-    fs::path existing_path_symlink = fs::weakly_canonical(context_path) / "metadata" / "default";
+static void deferSystemDatabaseTables(ContextPtr context, IDatabase & system_database, bool has_zookeeper, bool has_keeper_server)
+{
+    validateSystemUserQueryLog(context, system_database);
+
+    deferDatabaseTables(
+        system_database,
+        [context, has_zookeeper, has_keeper_server](IDatabase & database)
+        { attachSystemTablesServerExceptOne(context, database, has_zookeeper, has_keeper_server); });
+
+    attachSystemTableOne(context, system_database);
+}
+
+namespace
+{
+
+class UserDefinedSQLObjectsMemoryStorage final : public UserDefinedSQLObjectsStorageBase
+{
+public:
+    explicit UserDefinedSQLObjectsMemoryStorage(const ContextPtr & global_context_)
+        : UserDefinedSQLObjectsStorageBase(global_context_)
+    {
+    }
+
+    void loadObjects() override {}
+    void reloadObjects() override {}
+    void reloadObject(UserDefinedSQLObjectType, const String &) override {}
+
+protected:
+    bool storeObjectImpl(
+        const ContextPtr &,
+        UserDefinedSQLObjectType,
+        const String &,
+        ASTPtr,
+        bool,
+        bool,
+        const Settings &) override
+    {
+        return true;
+    }
+
+    bool removeObjectImpl(
+        const ContextPtr &,
+        UserDefinedSQLObjectType,
+        const String &,
+        bool) override
+    {
+        return true;
+    }
+};
+
+UUID tryReadAtomicDatabaseUUIDFromDisk(const String & name_, const DiskPtr & db_disk, const ContextPtr & context)
+{
+    const String metadata_file = pathToGenericString(DatabaseCatalog::getMetadataFilePath(name_));
+    if (!db_disk || !db_disk->existsFile(metadata_file))
+        return UUIDHelpers::Nil;
+
+    try
+    {
+        const String query = readMetadataFile(db_disk, metadata_file);
+        ParserCreateQuery parser;
+        ASTPtr ast = parseQuery(
+            parser,
+            query.data(),
+            query.data() + query.size(),
+            "in file " + metadata_file,
+            0,
+            context->getSettingsRef()[Setting::max_parser_depth],
+            context->getSettingsRef()[Setting::max_parser_backtracks]);
+        if (const auto * create = ast ? ast->as<ASTCreateQuery>() : nullptr)
+            return create->uuid;
+    }
+    catch (...)
+    {
+    }
+    return UUIDHelpers::Nil;
+}
+
+DatabasePtr createPersistentDatabaseOverlay(const String & name_, const ContextPtr & ns_context)
+{
+    auto overlay = std::make_shared<DatabaseOverlay>(name_, ns_context);
+    auto db_disk = ns_context->getDatabaseDisk();
+
+    UUID default_database_uuid = UUIDHelpers::Nil;
+    const fs::path existing_path_symlink = pathFromString(ns_context->getPath()) / DatabaseCatalog::getMetadataDirPath(name_);
     if (FS::isSymlinkNoThrow(existing_path_symlink))
-        default_database_uuid = parse<UUID>(pathToGenericString(FS::readSymlink(existing_path_symlink).filename()));
-#if defined(OS_WINDOWS)
-    else if (UUID uuid_from_metadata_file = tryReadAtomicDatabaseUUID(name_, context); uuid_from_metadata_file != UUIDHelpers::Nil)
-        default_database_uuid = uuid_from_metadata_file;
-#endif
-    else
+    {
+        auto symlink_path = FS::readSymlink(existing_path_symlink);
+        if (!symlink_path.has_filename() && symlink_path.has_parent_path())
+            symlink_path = symlink_path.parent_path();
+        tryParse(default_database_uuid, pathToGenericString(symlink_path.filename()));
+    }
+    if (default_database_uuid == UUIDHelpers::Nil)
+        default_database_uuid = tryReadAtomicDatabaseUUIDFromDisk(name_, db_disk, ns_context);
+    if (default_database_uuid == UUIDHelpers::Nil)
         default_database_uuid = UUIDHelpers::generateV4();
 
-    fs::path default_database_metadata_path
-        = fs::weakly_canonical(context_path) / "store" / DatabaseCatalog::getPathForUUID(default_database_uuid);
-
-    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, pathToGenericString(default_database_metadata_path), default_database_uuid, context));
-    overlay->registerNextDatabase(std::make_shared<DatabaseFilesystem>(name_, "", context,
-        /// v26.9 added this: true downgrades a missing path to a warning, for the server's own
-        /// metadata replay. chdb is not replaying metadata, and v26.7 always threw, so keep that.
-        /*is_internal_metadata_replay=*/ false));
+    const String default_database_metadata_path = pathToGenericString(DatabaseCatalog::getStoreDirPath(default_database_uuid));
+    overlay->registerNextDatabase(
+        std::make_shared<DatabaseAtomic>(name_, default_database_metadata_path, default_database_uuid, ns_context));
+    overlay->registerNextDatabase(std::make_shared<DatabaseFilesystem>(
+        name_,
+        "",
+        ns_context,
+        /*is_internal_metadata_replay=*/false));
     return overlay;
 }
 
-/// If path is specified and not empty, will try to setup server environment and load existing metadata
+DatabasePtr createMemoryDatabaseOverlay(const String & name_, const ContextPtr & ns_context)
+{
+    auto overlay = std::make_shared<DatabaseOverlay>(name_, ns_context);
+    overlay->registerNextDatabase(std::make_shared<DatabaseMemory>(name_, ns_context));
+    overlay->registerNextDatabase(std::make_shared<DatabaseFilesystem>(
+        name_,
+        "",
+        ns_context,
+        /*is_internal_metadata_replay=*/false));
+    return overlay;
+}
+
+} // namespace
+
+/// A persistent database path in the form `mounted_paths` is keyed by: absolute, normalized, without a trailing slash.
+static String canonicalDatabasePath(const String & path)
+{
+    fs::path resolved = pathFromString(path);
+    if (!resolved.is_absolute())
+    {
+        std::error_code ec;
+        auto absolute_path = fs::absolute(resolved, ec);
+        if (ec)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failed to resolve database path '{}': {}", path, ec.message());
+        resolved = std::move(absolute_path);
+    }
+
+    std::error_code ec;
+    auto canonical = fs::weakly_canonical(resolved, ec);
+    String result = pathToString((ec ? resolved : canonical).lexically_normal());
+    while (result.size() > 1 && result.ends_with('/'))
+        result.pop_back();
+    return result;
+}
+
 void EmbeddedServer::tryInitPath()
 {
-    std::string path;
-
+    boot_explicit_path.clear();
     if (config().has("path"))
     {
-        /// User-supplied path.
-        path = config().getString("path");
-        Poco::trimInPlace(path);
+        boot_explicit_path = config().getString("path");
+        Poco::trimInPlace(boot_explicit_path);
 
-        if (path.empty())
+        if (boot_explicit_path.empty())
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -651,72 +778,72 @@ void EmbeddedServer::tryInitPath()
                 " correct the --path.");
         }
     }
-    else
-    {
-        /// The user requested to use a temporary path - use a unique path in the system temporary directory
-        /// (or in the current dir if a temporary doesn't exist)
-        LoggerRawPtr log = &logger();
-        std::filesystem::path parent_folder;
-        std::filesystem::path default_path;
 
+    /// The engine keeps data of its own in the booting connection's persistent path when that connection enables
+    /// system logs or the embedded Keeper, or when the path already has a persistent `system` database whose log
+    /// history stays readable. Otherwise its path is a temporary one, created only if something writes there.
+    LoggerRawPtr log = &logger();
+    const bool persistent_root = !boot_explicit_path.empty() && boot_explicit_path != ":memory:"
+        && (systemLogsRequested() || EmbeddedKeeper::isRequested(config())
+            || fs::exists(pathFromString(boot_explicit_path) / "metadata" / "system.sql"));
+    if (persistent_root)
+    {
+        persistent_root_path = canonicalDatabasePath(boot_explicit_path);
+        fs::create_directories(pathFromString(persistent_root_path));
+
+        /// Lock the directory before anything touches its contents: setupInstancePaths() removes the
+        /// leftover `tmp*` files of the temporary storage, and setupUsers() may rewrite the access storage.
+        /// Another process that holds the directory may be spilling to those files right now, so an
+        /// instance that cannot lock it must fail here, with nothing changed. The engine holds the lock until
+        /// it stops, and mountPersistentDatabase() does not lock the path again.
         try
         {
-            /// Try to guess a tmp folder name, and check if it's a directory (throw an exception otherwise).
-            parent_folder = std::filesystem::temp_directory_path();
+            status.emplace(pathToGenericString(pathFromString(persistent_root_path) / "status"), StatusFile::write_full_info);
         }
-        catch (const fs::filesystem_error & e)
+        catch (Exception & e)
         {
-            // The tmp folder doesn't exist? Is it a misconfiguration? Or chroot?
-            LOG_DEBUG(log, "Can not get temporary folder: {}", e.what());
-            parent_folder = std::filesystem::current_path();
-
-            (void)std::filesystem::is_directory(parent_folder); // checks the path is accessible (may throw on I/O error)
-            LOG_DEBUG(log, "Will create working directory inside current directory: {}", pathToString(parent_folder));
+            e.addMessage(
+                "A directory can be used by one process at a time. To run concurrent queries on it,"
+                " open several connections or sessions with this path inside one process,"
+                " or give every process its own path");
+            throw;
         }
 
-        /// we can have another clickhouse-embedded running simultaneously, even with the same PID (for ex. - several dockers mounting the same folder)
-        /// or it can be some leftovers from other clickhouse-embedded runs
-        /// as we can't accurately distinguish those situations we don't touch any existent folders
-        /// we just try to pick some free name for our working folder
-
-        default_path = parent_folder / fmt::format("clickhouse-embedded-{}", UUIDHelpers::generateV4());
-
-        if (fs::exists(default_path))
-            throw Exception(
-                ErrorCodes::FILE_ALREADY_EXISTS,
-                "Unsuccessful attempt to set up the working directory: {} already exists.",
-                pathToString(default_path));
-
-        /// The directory can be created lazily during the runtime.
-        temporary_directory_to_delete = default_path;
-
-        path = pathToGenericString(default_path);
-
-        LOG_DEBUG(log, "Working directory will be created as needed: {}", path);
-
-        config().setString("path", path);
+        /// No limit on temporary data here, unlike clickhouse-local: the engine runs inside the caller's process.
+        setupInstancePaths(global_context, config(), pathFromString(persistent_root_path), 0);
+        return;
     }
-    fs::create_directories(pathFromString(path));
 
-    /// Lock the directory before anything touches its contents: setupInstancePaths() removes the
-    /// leftover `tmp*` files of the temporary storage, and setupUsers() may rewrite the access storage.
-    /// Another process that holds the directory may be spilling to those files right now, so an
-    /// instance that cannot lock it must fail here, with nothing changed.
+    /// Reserve a lazy scratch path name without creating any directory on disk:
+    /// `:memory:` namespaces use `DatabaseMemory` and never materialize `/tmp/clickhouse-embedded-*`
+    /// unless an explicit external spill or `:memory:` MergeTree table writes to the fallback disk.
+    std::filesystem::path parent_folder;
     try
     {
-        status.emplace(pathToGenericString(pathFromString(path) / "status"), StatusFile::write_full_info);
+        parent_folder = std::filesystem::temp_directory_path();
     }
-    catch (Exception & e)
+    catch (const fs::filesystem_error & e)
     {
-        e.addMessage(
-            "A directory can be used by one process at a time. To run concurrent queries on it,"
-            " open several connections or sessions with this path inside one process,"
-            " or give every process its own path");
-        throw;
+        LOG_DEBUG(log, "Can not get temporary folder: {}", e.what());
+        std::error_code cwd_ec;
+        parent_folder = std::filesystem::current_path(cwd_ec);
+        if (cwd_ec || parent_folder.empty())
+            parent_folder = "/tmp";
     }
 
+    std::filesystem::path default_path = parent_folder / fmt::format("clickhouse-embedded-{}", UUIDHelpers::generateV4());
+    if (fs::exists(default_path))
+        throw Exception(
+            ErrorCodes::FILE_ALREADY_EXISTS,
+            "Unsuccessful attempt to set up the working directory: {} already exists.",
+            pathToString(default_path));
+
+    temporary_directory_to_delete = default_path;
+    config().setString("path", pathToGenericString(default_path));
+
     /// No limit on temporary data here, unlike clickhouse-local: the engine runs inside the caller's process.
-    setupInstancePaths(global_context, config(), pathFromString(path), 0);
+    /// `default_path` is NOT created here — zero `/tmp/clickhouse-embedded-*` directories for `:memory:`.
+    setupInstancePaths(global_context, config(), default_path, 0);
 }
 
 
@@ -816,10 +943,15 @@ void EmbeddedServer::cleanup()
     }
     catch (...) {}
 
-    /// The columns cache goes away with the context; stop resizing it.
+    /// The columns cache goes away with the context; stop resizing it, and stop the
+    /// MemoryWorker before shutting down Context/SharedContextHolder so its background
+    /// thread never races cache or tracker teardown.
     setMemoryReleasableCache(nullptr);
     if (memory_worker)
+    {
         memory_worker->setReleasableCache(nullptr);
+        memory_worker.reset();
+    }
 
     try
     {
@@ -833,15 +965,36 @@ void EmbeddedServer::cleanup()
             global_context->getRefreshSet().joinBackgroundTasks(
                 std::chrono::steady_clock::now() + std::chrono::seconds(server_settings[ServerSetting::shutdown_wait_unfinished]));
             global_context->shutdown();
-            /// The tables and the ZooKeeper client are shut down by now, so nothing uses Keeper anymore.
+            /// The tables and the ZooKeeper client are shut down by now, so nothing uses Keeper anymore. It holds the
+            /// context too, so it goes before the ownership check below.
             if (embedded_keeper)
+            {
                 embedded_keeper->shutdown();
+                embedded_keeper.reset();
+            }
+            /// On normal last-connection close every Session is already gone so
+            /// global_context has a single owner here and ContextSharedPart can be
+            /// destroyed cleanly. At process exit with an unclosed C/C++ connection,
+            /// its Session still holds a ContextPtr referencing shared_context; release
+            /// ownership instead of freeing ContextSharedPart beneath late destructors.
+            const bool sole_owner = (global_context.use_count() == 1);
             global_context.reset();
+            if (sole_owner)
+                shared_context.reset();
+            else
+                (void)shared_context.release();
             context_cleaned = true;
+        }
+        else
+        {
+            shared_context.reset();
         }
     }
     catch (const std::exception & e)
     {
+        /// If Context/DatabaseCatalog shutdown threw, keep ContextSharedPart alive
+        /// rather than freeing it out from under a still-live DatabaseCatalog.
+        (void)shared_context.release();
         /// chdb_spec: A failed Context shutdown can leave the catalog alive.
         /// Never hide it as a benign mutex error before the pool teardown.
         /// Use raw stderr: the C++ logger/iostream statics might be gone.
@@ -853,6 +1006,7 @@ void EmbeddedServer::cleanup()
     }
     catch (...)
     {
+        (void)shared_context.release();
         static constexpr char message[] = "Unknown exception in global_context->shutdown()\n";
         (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
     }
@@ -870,6 +1024,7 @@ void EmbeddedServer::cleanup()
     /// The next engine may open another path.
     UUID nil_uuid = UUIDHelpers::Nil;
     ServerUUID::set(nil_uuid);
+    server_uuid_from_path = false;
 
 #if defined(OS_WINDOWS)
     /// chdb_spec: release the log files. The logger channels outlive the engine (the next start reuses
@@ -887,12 +1042,14 @@ void EmbeddedServer::cleanup()
     }
 #endif
 
-    // Delete the temporary directory if needed.
+    // Delete the temporary directory if it was lazily materialized.
     try
     {
         if (temporary_directory_to_delete)
         {
-            fs::remove_all(*temporary_directory_to_delete);
+            std::error_code ec;
+            if (fs::exists(*temporary_directory_to_delete, ec))
+                fs::remove_all(*temporary_directory_to_delete, ec);
             temporary_directory_to_delete.reset();
         }
     }
@@ -1029,7 +1186,7 @@ try
         global_register_once_flag,
         []()
         {
-            chdb_embedded_server_initialized = true;
+            chdb_embedded_server_initialized.store(true, std::memory_order_relaxed);
 
             registerInterpreters();
             registerParsers();
@@ -1131,7 +1288,7 @@ void EmbeddedServer::processConfig()
     memory_worker->start();
 #endif
 
-    shared_context = Context::createSharedHolder();
+    shared_context = Context::createShared();
     global_context = Context::createGlobal(shared_context.get());
     global_context->makeGlobalContext();
     global_context->setApplicationType(Context::ApplicationType::LOCAL);
@@ -1464,59 +1621,50 @@ void EmbeddedServer::processConfig()
     DatabaseCatalog::instance().initializeAndLoadTemporaryDatabase();
 
     std::string server_default_database = server_settings[ServerSetting::default_database];
-    if (!server_default_database.empty())
+    if (server_default_database.empty())
+        server_default_database = DatabaseCatalog::DEFAULT_DATABASE;
+
+    /// Attach a zero-disk internal `DatabaseMemory` placeholder on the un-namespaced global catalog
+    /// for engine-internal tasks; every user `chdb_database` / `chdb_connection` mounts its own
+    /// isolated `DatabaseMemory` or path-backed `DatabaseAtomic` namespace via `openDatabase()`.
+    createMemoryDatabaseIfNotExists(global_context, server_default_database);
+    global_context->setCurrentDatabase(server_default_database);
+
+    /// As in the server, and before Keeper and the tables: the ZooKeeper client names its session node after it,
+    /// and KeeperMap its table's replica. A persistent path keeps its own in `<path>/uuid`; when the engine's path is
+    /// temporary, the first persistent path mounted gives it (mountPersistentDatabase). Until then, and for a
+    /// temporary path only, it is a new one each time.
+    if (!persistent_root_path.empty())
     {
-        DatabasePtr database = createClickHouseLocalDatabaseOverlay(server_default_database, global_context);
-        if (UUID uuid = database->getUUID(); uuid != UUIDHelpers::Nil)
-            DatabaseCatalog::instance().addUUIDMapping(uuid);
-        DatabaseCatalog::instance().attachDatabase(server_default_database, database);
-        global_context->setCurrentDatabase(server_default_database);
+        loadServerUUIDFromPath(persistent_root_path);
+    }
+    else
+    {
+        UUID temporary_uuid = UUIDHelpers::generateV4();
+        ServerUUID::set(temporary_uuid);
     }
 
-    if (config().has("path"))
+    /// Under the directory lock, and before any table is loaded: KeeperMap tables, even the dropped ones
+    /// cleaned up when a path is mounted, need Keeper to have recovered. It keeps its state in the engine's path.
+    if (EmbeddedKeeper::isRequested(config()))
+        embedded_keeper = EmbeddedKeeper::start(global_context, config(), global_context->getPath(), !persistent_root_path.empty());
+
+    /// As in the server: system.zookeeper* with a Keeper configured, system.keeper_* with the embedded Keeper.
+    const bool has_zookeeper = global_context->hasZooKeeper();
+    const bool has_keeper_server = embedded_keeper != nullptr;
+
+    if (!config().has("no-system-tables"))
     {
-        attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA));
-        attachInformationSchema(
-            global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE));
+        /// System log tables keep their data in the engine's path. In a `system` database with the `Memory` engine
+        /// their metadata, and with it their history, would be lost when the engine stops. So, as clickhouse-local
+        /// does, when system logs are enabled on a persistent path, make the `system` database persistent. Later
+        /// engines on the path load it even without system logs enabled, so the history stays queryable.
+        const fs::path root_path = pathFromString(persistent_root_path);
+        const bool has_system_database_metadata
+            = !persistent_root_path.empty() && fs::exists(root_path / "metadata" / "system.sql");
+        const bool persistent_system_database = !persistent_root_path.empty() && !has_system_database_metadata
+            && systemLogsRequested() && prepareForPersistentSystemDatabase(root_path, config(), log);
 
-        /// Attaching "automatic" tables in the system database is done after attaching the system database.
-        /// Consequently, it depends on whether we load it from the path.
-        /// If it is loaded from a user-specified path, we load it as usual. If not, we create it as a memory (ephemeral) database.
-        bool attached_system_database = false;
-
-        /// The directory is locked by tryInitPath().
-        String path = global_context->getPath();
-
-        /// As in the server, and before Keeper and the tables: the ZooKeeper client names its session node after it,
-        /// and KeeperMap its table's replica. A temporary path gets a new one each time.
-        ServerUUID::load(pathFromString(path) / "uuid", log);
-
-#if defined(OS_WINDOWS)
-        /// See tryReadAtomicDatabaseUUID. With `only-system-tables` the directory is only inspected.
-        if (!server_default_database.empty() && !config().has("only-system-tables"))
-            writeMissingDatabaseMetadataFile(*DatabaseCatalog::instance().getDatabase(server_default_database), global_context);
-#endif
-
-        /// Under the directory lock, and before any table is loaded: KeeperMap tables, even the dropped ones
-        /// cleaned up below, need Keeper to have recovered.
-        if (EmbeddedKeeper::isRequested(config()))
-            embedded_keeper = EmbeddedKeeper::start(global_context, config(), path, !temporary_directory_to_delete);
-
-        /// As in the server: system.zookeeper* with a Keeper configured, system.keeper_* with the embedded Keeper.
-        const bool has_zookeeper = global_context->hasZooKeeper();
-        const bool has_keeper_server = embedded_keeper != nullptr;
-
-        const bool metadata_exists = fs::exists(pathFromString(path) / "metadata");
-        const bool has_system_database_metadata = metadata_exists && fs::exists(pathFromString(path) / "metadata" / "system.sql");
-
-        /// System log tables keep their data in this directory. In a `system` database with the `Memory` engine their
-        /// metadata, and with it their history, would be lost when the engine stops. So, as clickhouse-local does, when
-        /// system logs are enabled on a persistent path, make the `system` database persistent. Later engines on the
-        /// path load it even without system logs enabled, so the history stays queryable.
-        const bool persistent_system_database = !has_system_database_metadata && !temporary_directory_to_delete
-            && systemLogsRequested() && prepareForPersistentSystemDatabase(pathFromString(path), config(), log);
-
-        /// Before the other databases, like the server does.
         if (has_system_database_metadata || persistent_system_database)
         {
             LoadTaskPtrs load_system_metadata_tasks
@@ -1528,85 +1676,28 @@ void EmbeddedServer::processConfig()
                 *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE),
                 has_zookeeper,
                 has_keeper_server);
-            attached_system_database = true;
         }
-
-        if (metadata_exists)
+        else
         {
-            LOG_DEBUG(log, "Loading metadata from {}", path);
-
-            if (!config().has("only-system-tables"))
-            {
-                DatabaseCatalog::instance().loadMarkedAsDroppedTables();
-                DatabaseCatalog::instance().createBackgroundTasks();
-                try
-                {
-                    waitLoad(loadMetadata(global_context));
-                }
-                catch (const Exception & e)
-                {
-                    /// The KeeperMap tables of a directory opened with embedded_keeper=1 do not load without it. The hint
-                    /// goes first: the message ends with the table's stack trace, which is cut off when it is shown.
-                    if (!embedded_keeper)
-                        if (String hint = EmbeddedKeeper::reopenHint(e.message(), path, has_zookeeper); !hint.empty())
-                            throw Exception(e.code(), "{}. {}", hint, e.message());
-                    throw;
-                }
-                DatabaseCatalog::instance().startupBackgroundTasks();
-            }
-
-            LOG_DEBUG(log, "Loaded metadata.");
-        }
-
-        /// A fresh persistent path has no metadata directory yet. DDL executed by
-        /// the first session can create it, so start the cleanup tasks even when
-        /// there was no metadata to load. Otherwise DROP ... SYNC waits forever.
-        if (!metadata_exists && !config().has("only-system-tables"))
-        {
-            DatabaseCatalog::instance().createBackgroundTasks();
-            DatabaseCatalog::instance().startupBackgroundTasks();
-        }
-
-        if (!attached_system_database)
-            attachSystemTablesServer(
+            deferSystemDatabaseTables(
                 global_context,
                 *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE),
                 has_zookeeper,
                 has_keeper_server);
-
-        if (fs::exists(pathFromString(path) / "user_defined"))
-            global_context->getUserDefinedSQLObjectsStorage().loadObjects();
+        }
+        createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA,
+            [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+        createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE,
+            [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
     }
-    else if (!config().has("no-system-tables"))
-    {
-        attachSystemTablesServer(
-            global_context,
-            *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE),
-            global_context->hasZooKeeper(),
-            false);
-        attachInformationSchema(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA));
-        attachInformationSchema(
-            global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE));
 
-        /// Create background tasks necessary for DDL operations like DROP VIEW SYNC,
-        /// even in temporary mode (--path not set) without persistent storage
-        DatabaseCatalog::instance().createBackgroundTasks();
-        DatabaseCatalog::instance().startupBackgroundTasks();
-    }
-    else
+    if (!config().has("only-system-tables"))
     {
-        /// Similarly, for other cases, create background tasks for DDL operations like
-        /// DROP VIEW SYNC in temporaty mode (--path not set) without persistent storage
         DatabaseCatalog::instance().createBackgroundTasks();
         DatabaseCatalog::instance().startupBackgroundTasks();
     }
 
     setupSystemLogs();
-
-    std::string default_database = config().getString("database", server_default_database);
-    if (default_database.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_database cannot be empty");
-    global_context->setCurrentDatabase(default_database);
 }
 
 void EmbeddedServer::setupSystemLogs()
@@ -1635,6 +1726,14 @@ bool EmbeddedServer::systemLogsRequested() const
         && hasAnySystemLogConfigured(config());
 }
 
+void EmbeddedServer::loadServerUUIDFromPath(const String & path)
+{
+    if (server_uuid_from_path)
+        return;
+    ServerUUID::load(pathFromString(path) / "uuid", &logger());
+    server_uuid_from_path = true;
+}
+
 void EmbeddedServer::applyCmdOptions(ContextMutablePtr context)
 {
     context->setDefaultFormat(
@@ -1645,8 +1744,11 @@ void EmbeddedServer::applyCmdOptions(ContextMutablePtr context)
 std::unique_ptr<EmbeddedServer> EmbeddedServer::global_instance;
 std::mutex EmbeddedServer::instance_mutex;
 size_t EmbeddedServer::client_ref_count = 0;
+std::atomic<size_t> EmbeddedServer::active_session_count{0};
+bool EmbeddedServer::local_server_active = false;
 bool EmbeddedServer::engine_stopped = false;
 std::atomic<bool> EmbeddedServer::last_cleanup_succeeded{true};
+std::atomic<uint64_t> EmbeddedServer::next_namespace_id{1};
 
 std::vector<std::pair<std::string, std::string>> EmbeddedServer::parseOptions(int argc, char ** argv)
 {
@@ -1734,6 +1836,40 @@ String normalizePath(const String & value)
     return result;
 }
 
+/// The `path` and `database` of the config file a connection passes with --config-file. A connection that names
+/// neither opens them, as clickhouse-local does and as the engine did when it ran on one path. The running engine
+/// read only the config file of the connection that started it.
+struct ConfigFileDefaults
+{
+    String path;
+    String database;
+};
+
+ConfigFileDefaults readConfigFileDefaults(int argc, char ** argv)
+{
+    String config_file;
+    for (const auto & [key, value] : EmbeddedServer::parseOptions(argc, argv))
+        if (key == "config-file")
+            config_file = value;
+    if (config_file.empty())
+        return {};
+
+    try
+    {
+        if (!fs::exists(pathFromString(config_file)))
+            return {};
+        ConfigProcessor config_processor(config_file);
+        auto loaded_config = config_processor.loadConfig();
+        return {loaded_config.configuration->getString("path", ""), loaded_config.configuration->getString("database", "")};
+    }
+    catch (...)
+    {
+        /// The engine reports a config file it cannot read when it starts with it.
+        tryLogCurrentException("EmbeddedServer", "Cannot read the path and database of " + config_file);
+        return {};
+    }
+}
+
 }
 
 std::string EmbeddedServer::takeConnectWarning()
@@ -1769,6 +1905,10 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
 
     for (const auto & [key, value] : parseOptions(argc, argv))
     {
+        if (key == "path" || key == "backups.allowed_path" || key == "shared" || key == "isolated" || key == "database"
+            || key == CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION)
+            continue;
+
         const bool is_path = std::ranges::find(instance_path_options, key) != std::end(instance_path_options);
         if (is_path)
         {
@@ -1807,7 +1947,7 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
         auto entry = fmt::format(
             "{}={} (running: {})", name, applyVisitor(FieldVisitorToString(), value), applyVisitor(FieldVisitorToString(), running));
         /// An option given under a query setting's name applies to this connection's queries
-        /// (ChdbClient::applyCmdSettings); only its server-level use keeps the running value.
+        /// (EmbeddedSession::applyCmdSettings); only its server-level use keeps the running value.
         (query_setting_names.contains(String(name)) ? server_level_ignored : ignored).push_back(std::move(entry));
     }
 
@@ -1830,6 +1970,7 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
     if (!function_paths.empty())
     {
         /// The functions are shared by every connection: a connection that is going to fail must not replace them.
+        (void)CHDB::parseRestrictLocalFilesystemAccess(argc, argv);
         if (auto changes = parseQuerySettingChanges(argc, argv); !changes.empty())
             global_context->getSettingsCopy().applyChanges(changes);
 
@@ -1867,46 +2008,333 @@ void EmbeddedServer::reconcileStartupOptions(int argc, char ** argv)
     }
 }
 
+EmbeddedServer::LocalServerGuard::LocalServerGuard()
+{
+    std::lock_guard<std::mutex> lock(instance_mutex);
+    if (engine_stopped)
+        throw DB::Exception(ErrorCodes::BAD_ARGUMENTS, "chDB has been shut down and cannot be used again in this process");
+    if (client_ref_count != 0 || global_instance != nullptr || local_server_active || DatabaseCatalog::isAvailable())
+        throw DB::Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot run one-shot LocalServer query while a chDB connection is open; "
+            "execute the query on a connection or close all open connections first");
+    local_server_active = true;
+}
+
+EmbeddedServer::LocalServerGuard::~LocalServerGuard()
+{
+    std::lock_guard<std::mutex> lock(instance_mutex);
+    local_server_active = false;
+}
+
+EmbeddedDatabase::EmbeddedDatabase(
+    EmbeddedServer & server_,
+    ChdbNamespacePtr ns_,
+    ContextMutablePtr ns_context_,
+    String default_database_name_,
+    String logical_path_,
+    std::unique_ptr<StatusFile> status_file_)
+    : server(server_)
+    , ns(std::move(ns_))
+    , ns_context(std::move(ns_context_))
+    , default_database_name(std::move(default_database_name_))
+    , logical_path(std::move(logical_path_))
+    , status_file(std::move(status_file_))
+{
+}
+
+EmbeddedDatabase::~EmbeddedDatabase()
+{
+    /// A fork child must not unmount the parent's tables or unlink its status file.
+    if (CHDB::isForkedAfterEngineInit())
+    {
+        (void)status_file.release();
+        return;
+    }
+    unmount();
+    EmbeddedServer::releaseInstance();
+}
+
+void EmbeddedDatabase::addBackupsAllowedPaths(const std::vector<String> & paths)
+{
+    if (paths.empty() || !ns)
+        return;
+    std::lock_guard lock(ns->backups_allowed_paths_mutex);
+    for (const auto & p : paths)
+    {
+        if (std::ranges::find(ns->backups_allowed_paths, p) == ns->backups_allowed_paths.end())
+            ns->backups_allowed_paths.push_back(p);
+    }
+}
+
+void EmbeddedDatabase::unmount() noexcept
+{
+    try
+    {
+        if (ns && DatabaseCatalog::isAvailable())
+        {
+            /// The namespace's tables shut down here, before the server's own shutdown would see them.
+            try
+            {
+                ChdbNamespaceScope ns_scope(ns);
+                server.logMergeTreeStateAtShutdown();
+            }
+            catch (...)
+            {
+            }
+            DatabaseCatalog::instance().cleanupChdbNamespace(ns, ns_context);
+        }
+
+        if (ns && (!ns->disk_name.empty() || !ns->policy_name.empty()) && server.getGlobalContext())
+            server.getGlobalContext()->removeChdbDiskAndStoragePolicy(ns->disk_name, ns->policy_name);
+
+        if (ns)
+        {
+            ns->sql_objects_storage.reset();
+            ns->storage_policy.reset();
+            ns->disk.reset();
+        }
+        ns_context.reset();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+
+    try
+    {
+        status_file.reset();
+    }
+    catch (...)
+    {
+    }
+
+    /// Last: a reopen of the path waits for it, and then finds the tables detached (their UUIDs free) and the path
+    /// unlocked.
+    if (!isMemory() && !logical_path.empty())
+        server.onDatabaseUnmounted(logical_path);
+}
+
+void EmbeddedServer::onDatabaseUnmounted(const String & canonical_path) noexcept
+{
+    try
+    {
+        std::lock_guard<std::mutex> lock(mounts_mutex);
+        auto it = mounted_paths.find(canonical_path);
+        if (it != mounted_paths.end() && it->second.expired())
+            mounted_paths.erase(it);
+        mounts_cv.notify_all();
+    }
+    catch (...)
+    {
+    }
+}
+
+EmbeddedDatabasePtr EmbeddedServer::createMemoryDatabase(
+    const String & default_db_name,
+    const std::vector<String> & backups_allowed_paths)
+{
+    const uint64_t id = next_namespace_id.fetch_add(1, std::memory_order_relaxed);
+    auto ns = std::make_shared<ChdbNamespace>();
+    ns->catalog_prefix = fmt::format("__chdb_ns_{}__", id);
+    ns->is_memory = true;
+    ns->backups_allowed_paths = backups_allowed_paths;
+
+    ContextMutablePtr ns_context = Context::createCopy(global_context);
+    ns_context->setChdbNamespace(ns);
+    ns_context->markAsNamespaceGlobalContext();
+    ns->sql_objects_storage = std::make_shared<UserDefinedSQLObjectsMemoryStorage>(ns_context);
+
+    String server_default_db = server_settings[ServerSetting::default_database];
+    if (server_default_db.empty())
+        server_default_db = DatabaseCatalog::DEFAULT_DATABASE;
+    const String effective_default_db = default_db_name.empty() ? server_default_db : default_db_name;
+
+    bool mounted_ok = false;
+    SCOPE_EXIT({
+        if (!mounted_ok && DatabaseCatalog::isAvailable())
+            DatabaseCatalog::instance().cleanupChdbNamespace(ns, ns_context);
+    });
+
+    {
+        ChdbNamespaceScope ns_scope(ns);
+        DatabasePtr default_db = createMemoryDatabaseOverlay(server_default_db, ns_context);
+        if (UUID u = default_db->getUUID(); u != UUIDHelpers::Nil && !DatabaseCatalog::instance().hasUUIDMapping(u))
+            DatabaseCatalog::instance().addUUIDMapping(u);
+        DatabaseCatalog::instance().attachDatabase(server_default_db, default_db);
+        ns_context->setCurrentDatabase(effective_default_db);
+    }
+
+    mounted_ok = true;
+    return std::make_shared<EmbeddedDatabase>(
+        *this, std::move(ns), std::move(ns_context), effective_default_db, ":memory:", nullptr);
+}
+
+EmbeddedDatabasePtr EmbeddedServer::mountPersistentDatabase(
+    const String & canonical_path,
+    const String & default_db_name,
+    bool default_read_only,
+    bool allow_readonly_os_dir,
+    const std::vector<String> & backups_allowed_paths)
+{
+    fs::create_directories(pathFromString(canonical_path));
+
+    /// Acquire `<path>/status` flock BEFORE touching any files inside `<path>`, so a second
+    /// process attempting to open a locked directory fails immediately without disturbing spill
+    /// or metadata files owned by the lock holder. The engine's own path is locked by the engine.
+    std::unique_ptr<StatusFile> path_status;
+    const bool locked_by_engine = canonical_path == persistent_root_path && status;
+    if (!locked_by_engine
+        && (!(default_read_only || allow_readonly_os_dir) || FS::canWrite(canonical_path, /*allow_throw=*/false)))
+    {
+        try
+        {
+            path_status = std::make_unique<StatusFile>(
+                pathToGenericString(pathFromString(canonical_path) / "status"), StatusFile::write_full_info);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage(
+                "A directory can be used by one process at a time. To run concurrent queries on it,"
+                " open several connections or sessions with this path inside one process,"
+                " or give every process its own path");
+            throw;
+        }
+    }
+
+    /// A temporary engine takes the server UUID of the first persistent path it mounts, as if it had started there.
+    if (locked_by_engine || path_status)
+        loadServerUUIDFromPath(canonical_path);
+
+    const uint64_t id = next_namespace_id.fetch_add(1, std::memory_order_relaxed);
+    auto ns = std::make_shared<ChdbNamespace>();
+    ns->catalog_prefix = fmt::format("__chdb_ns_{}__", id);
+    ns->data_path = pathToGenericString(pathFromString(canonical_path) / "");
+    /// The engine's own path has the engine's `default` disk and storage policy over it already. A second disk over the
+    /// same directory would make MergeTree find each part of the path's tables also on a disk outside their policy.
+    if (!locked_by_engine)
+    {
+        ns->disk_name = fmt::format("__chdb_disk_{}", id);
+        ns->policy_name = fmt::format("__chdb_policy_{}", id);
+    }
+    ns->is_memory = false;
+    ns->backups_allowed_paths = backups_allowed_paths;
+
+    ContextMutablePtr ns_context;
+    bool mounted_ok = false;
+    SCOPE_EXIT({
+        if (!mounted_ok)
+        {
+            if (DatabaseCatalog::isAvailable())
+                DatabaseCatalog::instance().cleanupChdbNamespace(ns, ns_context);
+            if (global_context)
+                global_context->removeChdbDiskAndStoragePolicy(ns->disk_name, ns->policy_name);
+        }
+    });
+
+    DiskPtr disk;
+    if (locked_by_engine)
+    {
+        disk = global_context->getDisk(DiskSelector::DEFAULT_DISK_NAME);
+        ns->storage_policy = global_context->getStoragePolicy("default");
+    }
+    else
+    {
+        disk = global_context->getOrCreateDisk(ns->disk_name, [&](const DisksMap &) -> DiskPtr
+        {
+            auto d = std::make_shared<DiskLocal>(
+                ns->disk_name, ns->data_path, 0, global_context, config(), "storage_configuration.disks");
+            d->startup(/*skip_access_check=*/false);
+            return d;
+        });
+
+        ns->storage_policy = global_context->getOrCreateStoragePolicy(ns->policy_name, [&](const StoragePoliciesMap &) -> StoragePolicyPtr
+        {
+            VolumePtr vol = std::make_shared<SingleDiskVolume>("_volume_" + ns->disk_name, disk);
+            return std::make_shared<StoragePolicy>(ns->policy_name, Volumes{vol}, 0.0);
+        });
+    }
+    ns->disk = disk;
+
+    ns_context = Context::createCopy(global_context);
+    ns_context->setChdbNamespace(ns);
+    ns_context->markAsNamespaceGlobalContext();
+
+    auto udf_storage = std::make_shared<UserDefinedSQLObjectsDiskStorage>(
+        ns_context, pathToGenericString(pathFromString(canonical_path) / "user_defined" / ""));
+    ns->sql_objects_storage = udf_storage;
+
+    String server_default_db = server_settings[ServerSetting::default_database];
+    if (server_default_db.empty())
+        server_default_db = DatabaseCatalog::DEFAULT_DATABASE;
+    const String effective_default_db = default_db_name.empty() ? server_default_db : default_db_name;
+
+    {
+        ChdbNamespaceScope ns_scope(ns);
+        DatabasePtr default_db = createPersistentDatabaseOverlay(server_default_db, ns_context);
+        if (UUID u = default_db->getUUID(); u != UUIDHelpers::Nil && !DatabaseCatalog::instance().hasUUIDMapping(u))
+            DatabaseCatalog::instance().addUUIDMapping(u);
+        DatabaseCatalog::instance().attachDatabase(server_default_db, default_db);
+
+#if defined(OS_WINDOWS)
+        /// See writeMissingDatabaseMetadataFile. With `only-system-tables` the directory is only inspected.
+        if (!config().has("only-system-tables") && (path_status || locked_by_engine))
+            writeMissingDatabaseMetadataFile(*default_db, ns_context);
+#endif
+
+        if (fs::exists(pathFromString(canonical_path) / "metadata") && !config().has("only-system-tables"))
+        {
+            DatabaseCatalog::instance().loadMarkedAsDroppedTablesForDisk(disk, ns_context);
+            try
+            {
+                waitLoad(loadMetadata(ns_context));
+            }
+            catch (const Exception & e)
+            {
+                /// The KeeperMap tables of a directory opened with embedded_keeper=1 do not load without it. The hint
+                /// goes first: the message ends with the table's stack trace, which is cut off when it is shown.
+                if (!embedded_keeper)
+                    if (String hint = EmbeddedKeeper::reopenHint(e.message(), canonical_path, global_context->hasZooKeeper());
+                        !hint.empty())
+                        throw Exception(e.code(), "{}. {}", hint, e.message());
+                throw;
+            }
+        }
+
+        if (fs::exists(pathFromString(canonical_path) / "user_defined"))
+            udf_storage->loadObjects();
+
+        ns_context->setCurrentDatabase(effective_default_db);
+    }
+
+    mounted_ok = true;
+    return std::make_shared<EmbeddedDatabase>(
+        *this, std::move(ns), std::move(ns_context), effective_default_db, canonical_path, std::move(path_status));
+}
+
 EmbeddedServer & EmbeddedServer::getInstance(int argc, char ** argv)
 {
     if (CHDB::isForkedAfterEngineInit())
         throw DB::Exception(ErrorCodes::BAD_ARGUMENTS, "{}", CHDB::forkedAfterEngineInitError());
 
     std::lock_guard<std::mutex> lock(instance_mutex);
+    /// A one-shot LocalServer call (pyEntryClickHouseLocal) owns the global Context and DatabaseCatalog until it
+    /// returns. Fail rather than wait for it: a callback of that query (a PyReader, a Python UDF) that connects would
+    /// wait for itself. A one-shot call fails the same way while a connection is open (LocalServerGuard).
+    if (local_server_active)
+        throw DB::Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Cannot open a chDB connection while a one-shot LocalServer query is active");
+
     /// A warning belongs to the connection that is being made, not to an earlier one that failed after leaving it.
     connect_warning.clear();
 
-    /// The pools this instance needs have been joined and cannot be rebuilt, so a
-    /// new client would run on a dead engine. Refusing here is also what makes the
-    /// shutdown refusal contract hold under a concurrent connect: whichever of the
-    /// two takes this lock first, the other sees a decided state.
     if (engine_stopped)
         throw DB::Exception(ErrorCodes::BAD_ARGUMENTS, "chDB has been shut down and cannot be used again in this process");
 
     if (global_instance)
     {
         if (argc > 0 && argv)
-        {
-            std::string path = ":memory:"; // Default path
-            for (int i = 1; i < argc; i++)
-            {
-                if (strncmp(argv[i], "--path=", 7) == 0)
-                {
-                    path = argv[i] + 7;
-                    break;
-                }
-            }
-            if (!global_instance->db_path.empty() && global_instance->db_path != path)
-            {
-                throw DB::Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "EmbeddedServer already initialized with path '{}', cannot connect with different path '{}'",
-                    global_instance->db_path,
-                    path);
-            }
-
             global_instance->reconcileStartupOptions(argc, argv);
-        }
         ++client_ref_count;
         return *global_instance;
     }
@@ -1936,6 +2364,167 @@ EmbeddedServer & EmbeddedServer::getInstance(int argc, char ** argv)
     return *global_instance;
 }
 
+EmbeddedDatabasePtr EmbeddedServer::openDatabase(
+    const std::string & path,
+    int argc,
+    char ** argv,
+    bool isolated_memory,
+    bool default_read_only,
+    bool explicit_path_arg,
+    bool allow_readonly_os_dir)
+{
+    String trimmed_path = path;
+    Poco::trimInPlace(trimmed_path);
+    if (explicit_path_arg && trimmed_path.empty())
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot work with empty storage path that is explicitly specified"
+            " by the --path option. Please check the program options and"
+            " correct the --path.");
+    }
+
+    String requested_default_db;
+    std::vector<String> backups_allowed_paths;
+    bool has_path_option = false;
+    for (const auto & [key, value] : parseOptions(argc, argv))
+    {
+        if (key == "database")
+            requested_default_db = value;
+        else if (key == "backups.allowed_path" && !value.empty())
+            backups_allowed_paths.push_back(value);
+        else if (key == "shared")
+            isolated_memory = (value == "0" || boost::iequals(value, "false") || boost::iequals(value, "no"));
+        else if (key == "isolated")
+            isolated_memory = !(value == "0" || boost::iequals(value, "false") || boost::iequals(value, "no"));
+        else if (key == "readonly" && (value == "1" || value == "2"))
+            allow_readonly_os_dir = true;
+        else if (key == "path")
+            has_path_option = true;
+    }
+    if (requested_default_db.empty())
+        requested_default_db = readConfigFileDefaults(argc, argv).database;
+
+    const bool is_memory = trimmed_path.empty() || trimmed_path == ":memory:";
+
+    /// The engine reads `--path` when it starts (tryInitPath). A database opened by path without it (chdb_open) starts
+    /// the engine there, as chdb_connect(--path=...) does, so system logs and the embedded Keeper keep their data in it.
+    std::vector<std::string> boot_args;
+    std::vector<char *> boot_argv;
+    if (!is_memory && !has_path_option)
+    {
+        boot_args.emplace_back(argc > 0 && argv && argv[0] ? argv[0] : "chdb");
+        for (int i = 1; i < argc && argv; ++i)
+            if (argv[i])
+                boot_args.emplace_back(argv[i]);
+        boot_args.push_back("--path=" + trimmed_path);
+        for (auto & arg : boot_args)
+            boot_argv.push_back(arg.data());
+        argc = static_cast<int>(boot_argv.size());
+        argv = boot_argv.data();
+    }
+
+    EmbeddedServer & srv = getInstance(argc, argv);
+    bool pin_transferred = false;
+    SCOPE_EXIT({
+        if (!pin_transferred)
+            releaseInstance();
+    });
+    if (is_memory)
+    {
+        if (isolated_memory)
+        {
+            auto db = srv.createMemoryDatabase(requested_default_db, backups_allowed_paths);
+            pin_transferred = true;
+            return db;
+        }
+
+        std::lock_guard<std::mutex> mount_lock(srv.mounts_mutex);
+        if (auto existing = srv.shared_memory_db.lock())
+        {
+            existing->addBackupsAllowedPaths(backups_allowed_paths);
+            return existing;
+        }
+
+        auto db = srv.createMemoryDatabase(requested_default_db, backups_allowed_paths);
+        srv.shared_memory_db = db;
+        pin_transferred = true;
+        return db;
+    }
+
+    const String canonical_path = canonicalDatabasePath(trimmed_path);
+
+    std::unique_lock<std::mutex> mount_lock(srv.mounts_mutex);
+    while (true)
+    {
+        auto it = srv.mounted_paths.find(canonical_path);
+        if (it == srv.mounted_paths.end())
+            break;
+        if (auto existing = it->second.lock())
+        {
+            existing->addBackupsAllowedPaths(backups_allowed_paths);
+            return existing;
+        }
+        /// The last handle of the path is closing. Mounting it again before its tables are detached would attach
+        /// databases whose UUIDs are still taken, and the path may still be locked by the closing mount.
+        srv.mounts_cv.wait(mount_lock);
+    }
+
+    auto db = srv.mountPersistentDatabase(
+        canonical_path, requested_default_db, default_read_only, allow_readonly_os_dir, backups_allowed_paths);
+    srv.mounted_paths[canonical_path] = db;
+    pin_transferred = true;
+    return db;
+}
+
+EmbeddedDatabasePtr EmbeddedServer::openDatabaseFromArgs(int argc, char ** argv)
+{
+    std::string path = ":memory:";
+    bool explicit_path = false;
+    bool allow_ro_dir = false;
+    for (const auto & [key, value] : parseOptions(argc, argv))
+    {
+        if (key == "path")
+        {
+            path = value;
+            explicit_path = true;
+        }
+        else if (key == "readonly" && (value == "1" || value == "2"))
+        {
+            allow_ro_dir = true;
+        }
+    }
+    if (!explicit_path)
+    {
+        if (String config_path = readConfigFileDefaults(argc, argv).path; !config_path.empty())
+        {
+            path = config_path;
+            explicit_path = true;
+        }
+    }
+    return openDatabase(
+        path,
+        argc,
+        argv,
+        /*isolated_memory=*/false,
+        /*default_read_only=*/false,
+        explicit_path,
+        allow_ro_dir);
+}
+
+void EmbeddedServer::registerActiveSession() noexcept
+{
+    /// Under instance_mutex, like cancelPythonQueriesIfExclusive(): a session that it did not count cannot start a
+    /// query before it has cancelled the counted ones. A session that goes away may do so at any time.
+    std::lock_guard<std::mutex> lock(instance_mutex);
+    active_session_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+void EmbeddedServer::unregisterActiveSession() noexcept
+{
+    active_session_count.fetch_sub(1, std::memory_order_relaxed);
+}
+
 void EmbeddedServer::releaseInstance()
 {
     if (CHDB::isForkedAfterEngineInit())
@@ -1960,7 +2549,7 @@ bool EmbeddedServer::beginShutdown()
 
     std::lock_guard<std::mutex> lock(instance_mutex);
 
-    if (client_ref_count != 0)
+    if (client_ref_count != 0 || local_server_active)
         return false;
 
     engine_stopped = true;
@@ -1989,7 +2578,8 @@ void EmbeddedServer::cancelPythonQueriesIfExclusive(size_t python_clients)
     std::lock_guard<std::mutex> lock(instance_mutex);
     /// chdb_spec: Do not cancel a C/Go host's query when its connection shares
     /// this embedded server with a finalizing Python interpreter.
-    if (python_clients && client_ref_count == python_clients && global_instance && global_instance->global_context)
+    const size_t current_sessions = active_session_count.load(std::memory_order_acquire);
+    if (python_clients && current_sessions == python_clients && global_instance && global_instance->global_context)
         global_instance->global_context->getProcessList().killAllQueries();
     /// chdb_spec: end Python-only exit cancellation.
 }
