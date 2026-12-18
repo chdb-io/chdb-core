@@ -234,6 +234,14 @@ class TestDatabaseHandleOptions(unittest.TestCase):
             with rw.connect() as c:
                 c.query("INSERT INTO t VALUES (2)")
                 self.assertEqual(str(c.query("SELECT count() FROM t", "TSVRaw")).strip(), "2")
+            # No option of the connection lifts the readonly of the handle or of the connection.
+            with chdb.open(self.dir_a, read_only=True) as ro:
+                with self.assertRaises(RuntimeError):
+                    ro.connect(readonly=0)
+                with ro.connect(readonly=1) as rc:
+                    self.assertEqual(str(rc.query("SELECT getSetting('readonly')", "TSVRaw")).strip(), "1")
+            with self.assertRaises(RuntimeError):
+                rw.connect("readonly=0", read_only=True)
 
         # A writable handle on a path that is mounted read-only already.
         with chdb.open(self.dir_b) as setup, setup.connect() as c:

@@ -194,7 +194,7 @@ typedef struct chdb_connection_
 typedef struct chdb_open_options
 {
 	uint32_t struct_size;
-	int read_only;             // non-zero defaults connections on this database to readonly=2
+	int read_only;             // non-zero makes every connection on this handle read-only (readonly=2)
 	int argc;                  // optional startup/config options count
 	const char * const * argv; // optional CLI-style "--key=value" arguments
 } chdb_open_options;
@@ -204,7 +204,7 @@ typedef struct chdb_open_options
 typedef struct chdb_connect_options
 {
 	uint32_t struct_size;
-	int read_only;             // non-zero sets readonly=2 on this connection
+	int read_only;             // non-zero sets readonly=2 on this connection; argv cannot lift it
 	int argc;                  // optional per-connection query-setting options count
 	const char * const * argv; // optional CLI-style "--<setting>=<value>" arguments
 } chdb_connect_options;

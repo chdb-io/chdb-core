@@ -243,6 +243,7 @@ extern const int INVALID_USAGE_OF_INPUT;
 extern const int LOGICAL_ERROR;
 extern const int NO_DATA_TO_INSERT;
 extern const int QUERY_WAS_CANCELLED;
+extern const int READONLY;
 extern const int SUPPORT_IS_DISABLED;
 extern const int SYNTAX_ERROR;
 extern const int TABLE_ALREADY_EXISTS;
@@ -283,6 +284,7 @@ extern const SettingsString polyglot_dialect;
 extern const SettingsString promql_database;
 extern const SettingsDoubleAuto promql_evaluation_time;
 extern const SettingsString promql_table;
+extern const SettingsUInt64 readonly;
 extern const SettingsSnappyMode snappy_mode;
 extern const SettingsBool throw_if_no_data_to_insert;
 }
@@ -1224,6 +1226,9 @@ EmbeddedSession::EmbeddedSession(
     if (force_read_only)
         session_context->applySettingChange(SettingChange("readonly", Field(UInt64(2))));
     applyCmdSettings(argc, argv);
+    /// The options of a connection without credentials are applied unchecked, so they could lift the forced readonly.
+    if (force_read_only && session_context->getSettingsRef()[Setting::readonly] == 0)
+        throw Exception(ErrorCodes::READONLY, "Cannot set readonly=0 on a read-only connection");
     EmbeddedServer::registerActiveSession();
 }
 
