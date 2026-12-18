@@ -459,7 +459,12 @@ static void test_concurrent_close_and_stale_handle(void)
         chdb_connection stale_copy = *victim;
         struct close_race_ctx ctx = {stale_copy, 0};
         pthread_t worker;
-        pthread_create(&worker, NULL, close_race_query_worker, &ctx);
+        if (pthread_create(&worker, NULL, close_race_query_worker, &ctx) != 0)
+        {
+            CHECK(0, "query worker thread starts");
+            chdb_close_conn(victim);
+            break;
+        }
         while (!__atomic_load_n(&ctx.started, __ATOMIC_ACQUIRE))
         {
         }
