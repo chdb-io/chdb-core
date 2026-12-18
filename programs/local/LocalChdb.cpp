@@ -15,6 +15,7 @@
 #include "StoragePython.h"
 #include "EmbeddedSession.h"
 #include "EmbeddedServer.h"
+#include "LocalFilesystemRestriction.h"
 #include "PyDateTimeHelper.h"
 #include "chdb.h"
 
@@ -81,6 +82,21 @@ struct PythonConnectionRegistry
         return *registry;
     }
 };
+
+/// Registers a new handle unless the exit drain has begun. If it has, the caller closes the handle after this returns,
+/// outside the lock: closing releases the GIL, and a thread that holds the GIL may be waiting for this lock.
+template <typename Handle>
+bool registerPythonHandle(std::vector<std::weak_ptr<Handle>> & handles, const std::shared_ptr<Handle> & handle)
+{
+    auto & registry = PythonConnectionRegistry::instance();
+    std::lock_guard lock(registry.mutex);
+    if (registry.exiting)
+        return false;
+    if (handles.size() >= 64)
+        std::erase_if(handles, [](const auto & item) { return item.expired(); });
+    handles.push_back(handle);
+    return true;
+}
 
 /// Diagnostic deadline only: the monitor never releases an object that an
 /// operation still uses. The embedding process' watchdog owns the hard limit.
@@ -512,6 +528,11 @@ database_wrapper::database_wrapper(const std::string & conn_str, bool read_only)
         {
             option_args.push_back("--");
         }
+        else if (key == CHDB::RESTRICT_LOCAL_FILESYSTEM_ACCESS_OPTION)
+        {
+            /// A per-connection option, which chdb_open refuses: only the connections made from this database get it.
+            default_conn_params[key] = value;
+        }
         else if (value.empty() && key != "user" && key != "password")
         {
             /// A bare --password would read as "1", not as an empty password.
@@ -575,17 +596,10 @@ std::shared_ptr<database_wrapper> database_wrapper::createPython(const std::stri
     auto result = std::make_shared<database_wrapper>(conn_str, read_only);
     std::string warning = DB::EmbeddedServer::takeConnectWarning();
 
+    if (!registerPythonHandle(PythonConnectionRegistry::instance().databases, result))
     {
-        auto & registry = PythonConnectionRegistry::instance();
-        std::lock_guard lock(registry.mutex);
-        if (registry.exiting)
-        {
-            result->close();
-            throw std::runtime_error("chDB is shutting down");
-        }
-        if (registry.databases.size() >= 64)
-            std::erase_if(registry.databases, [](const auto & item) { return item.expired(); });
-        registry.databases.push_back(result);
+        result->close();
+        throw std::runtime_error("chDB is shutting down");
     }
 
     if (!warning.empty() && PyErr_WarnEx(PyExc_RuntimeWarning, warning.c_str(), 1) != 0)
@@ -760,17 +774,10 @@ std::shared_ptr<connection_wrapper> connection_wrapper::createPython(const std::
 
     auto result = std::make_shared<connection_wrapper>(conn_str);
     std::string warning = DB::EmbeddedServer::takeConnectWarning();
+    if (!registerPythonHandle(PythonConnectionRegistry::instance().connections, result))
     {
-        auto & registry = PythonConnectionRegistry::instance();
-        std::lock_guard lock(registry.mutex);
-        if (registry.exiting)
-        {
-            result->close();
-            throw std::runtime_error("chDB is shutting down");
-        }
-        if (registry.connections.size() >= 64)
-            std::erase_if(registry.connections, [](const auto & item) { return item.expired(); });
-        registry.connections.push_back(result);
+        result->close();
+        throw std::runtime_error("chDB is shutting down");
     }
     /// Outside the registry lock: a warning filter may run Python code that connects again.
     if (!warning.empty() && PyErr_WarnEx(PyExc_RuntimeWarning, warning.c_str(), 1) != 0)
@@ -781,6 +788,10 @@ std::shared_ptr<connection_wrapper> connection_wrapper::createPython(const std::
 std::shared_ptr<connection_wrapper> connection_wrapper::createFromDatabase(
     const database_wrapper & db_owner, const std::string & options_str, bool read_only)
 {
+    /// Before the registry lock: a thread that held it at the fork never releases it in the child.
+    if (CHDB::isForkedAfterEngineInit())
+        throw std::runtime_error(CHDB::forkedAfterEngineInitError());
+
     {
         auto & registry = PythonConnectionRegistry::instance();
         std::lock_guard lock(registry.mutex);
@@ -789,17 +800,10 @@ std::shared_ptr<connection_wrapper> connection_wrapper::createFromDatabase(
     }
 
     auto result = std::make_shared<connection_wrapper>(db_owner, options_str, read_only);
+    if (!registerPythonHandle(PythonConnectionRegistry::instance().connections, result))
     {
-        auto & registry = PythonConnectionRegistry::instance();
-        std::lock_guard lock(registry.mutex);
-        if (registry.exiting)
-        {
-            result->close();
-            throw std::runtime_error("chDB is shutting down");
-        }
-        if (registry.connections.size() >= 64)
-            std::erase_if(registry.connections, [](const auto & item) { return item.expired(); });
-        registry.connections.push_back(result);
+        result->close();
+        throw std::runtime_error("chDB is shutting down");
     }
     return result;
 }

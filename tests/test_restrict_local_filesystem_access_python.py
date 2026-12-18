@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import unittest
 
-from chdb.state.sqlitelike import connect
+from chdb.state.sqlitelike import connect, open as open_database
 
 SECRET = "TOP_SECRET_python_5b7e"
 
@@ -37,6 +37,21 @@ class TestRestrictLocalFilesystemAccessPython(unittest.TestCase):
             self.assertEqual(str(conn.query("SELECT 1 + 1", "CSV")).strip(), "2")
         finally:
             conn.close()
+
+    def test_database_connection_string_option(self):
+        # chdb_open() refuses the per-connection option, so a Database passes it only to the connections it makes.
+        db = open_database(":memory:?restrict_local_filesystem_access=1")
+        try:
+            conn = db.connect()
+            try:
+                with self.assertRaisesRegex(Exception, "ACCESS_DENIED|Not enough privileges") as cm:
+                    conn.query(f"SELECT * FROM file('{self.secret}', 'LineAsString')")
+                self.assertNotIn(SECRET, str(cm.exception))
+                self.assertEqual(str(conn.query("SELECT 1 + 1", "CSV")).strip(), "2")
+            finally:
+                conn.close()
+        finally:
+            db.close()
 
     def test_python_objects_stay_queryable(self):
         try:
