@@ -188,19 +188,38 @@ void DatabaseMemory::renameTable(
         return id;
     };
 
-    /// Gives `storage` the name `name`, and moves its data to `path` unless it keeps its directory. A table with a UUID
-    /// does not clear the caches keyed by data path when it moves (MergeTreeData::rename): in an Atomic database its
-    /// path is never used again. A name path here is, by the other table of an exchange or by a new table of the old
-    /// name, so clear them after every move.
-    auto move_to = [&](const StoragePtr & storage, const String & name, const String & path)
+    /// A `File` table moves only its data file and leaves its directory behind, also when it fails after making the new
+    /// one. A table that moves its whole directory (MergeTreeData::rename) cannot move it onto one that exists, nor can
+    /// CREATE TABLE make a table there, so an empty directory on either side of a move is removed.
+    auto remove_if_empty = [&](const String & path)
+    {
+        try
+        {
+            auto disk = getDisk();
+            if (disk->existsDirectory(path) && disk->isDirectoryEmpty(path))
+                disk->removeDirectory(path);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("While removing the empty directory {}", path));
+        }
+    };
+
+    /// Gives `storage` the name `name`, and moves its data from `from` to `to` unless it keeps its directory. A table
+    /// with a UUID does not clear the caches keyed by data path when it moves (MergeTreeData::rename): in an Atomic
+    /// database its path is never used again. A name path here is, by the other table of an exchange or by a new table
+    /// of the old name, so clear them after every move.
+    auto move_table = [&](const StoragePtr & storage, const String & name, const String & from, const String & to)
     {
         if (keepsDataPath(storage))
         {
             storage->renameInMemory(renamed_id(storage, name));
             return;
         }
-        storage->rename(path, renamed_id(storage, name));
+        remove_if_empty(to);
+        storage->rename(to, renamed_id(storage, name));
         getContext()->clearCaches();
+        remove_if_empty(from);
     };
 
     std::lock_guard lock{mutex};
@@ -217,7 +236,7 @@ void DatabaseMemory::renameTable(
             throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table {}.{} already exists", backQuote(database_name), backQuote(to_table_name));
         checkMetadataFilenameAvailabilityUnlocked(to_table_name);
 
-        move_to(table, to_table_name, tableDataPath(to_table_name, UUIDHelpers::Nil));
+        move_table(table, to_table_name, tableDataPath(table_name, UUIDHelpers::Nil), tableDataPath(to_table_name, UUIDHelpers::Nil));
         tables.erase(it);
         tables.emplace(to_table_name, table);
         create_queries.erase(table_name);
@@ -240,23 +259,22 @@ void DatabaseMemory::renameTable(
     /// When both tables move their data, the directories trade places, so the first one moves out of the way first. A
     /// table that keeps its directory does not hold the other's name path.
     const bool trade_directories = !keepsDataPath(table) && !keepsDataPath(other_table);
+    const String table_first_path
+        = trade_directories ? tableDataPath("_exchange_" + toString(UUIDHelpers::generateV4()), UUIDHelpers::Nil) : to_table_path;
 
     /// The moves done so far, undone in reverse if a later one fails: the catalog changes only after all of them, and
     /// must still find the tables as they were.
     std::vector<std::function<void()>> undo;
     try
     {
-        if (trade_directories)
-            move_to(table, to_table_name, tableDataPath("_exchange_" + toString(UUIDHelpers::generateV4()), UUIDHelpers::Nil));
-        else
-            move_to(table, to_table_name, to_table_path);
-        undo.emplace_back([&] { move_to(table, table_name, table_path); });
+        move_table(table, to_table_name, table_path, table_first_path);
+        undo.emplace_back([&] { move_table(table, table_name, table_first_path, table_path); });
 
-        move_to(other_table, table_name, table_path);
-        undo.emplace_back([&] { move_to(other_table, to_table_name, to_table_path); });
+        move_table(other_table, table_name, to_table_path, table_path);
+        undo.emplace_back([&] { move_table(other_table, to_table_name, table_path, to_table_path); });
 
         if (trade_directories)
-            move_to(table, to_table_name, to_table_path);
+            move_table(table, to_table_name, table_first_path, to_table_path);
     }
     catch (...)
     {
