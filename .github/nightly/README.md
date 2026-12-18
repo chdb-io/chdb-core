@@ -26,8 +26,9 @@ They stay off until their repository variables are set (below).
    - From a release it goes back to master.
 
    So `main` gets a commit synced to exactly a stable release of each line, which
-   chDB's release of that line is tagged on (below). Its pull request is titled
-   `Sync ClickHouse up to vX.Y.N.M-stable`.
+   chDB's release of that line is tagged on (below). The pull request's title ends
+   with what it stops at: `Sync ClickHouse master up to <commit> [X.Y branch point]`
+   and `Sync ClickHouse up to vX.Y.N.M-stable [X.Y release]`.
 2. Apply `git diff UPSTREAM_COMMIT..target` to the paths chDB keeps, with
    `git apply --3way`. The path rules live in
    `.agents/skills/sync-clickhouse-baseline/scripts/sync_preflight.py`: files chDB
@@ -101,10 +102,10 @@ the finished sync there (no sync pull request is open when a sync is blocked).
 
 Not automated here. The daily sync brings `main` to a stable release of each line
 (step 1 of the daily sync): the merge of the pull request titled
-`Sync ClickHouse up to vX.Y.N.M-stable` is the `main` commit whose `UPSTREAM_COMMIT`
-is that release. A person tags chDB's `vX.Y.0` on it. The next sync takes `main`
-back to master, so tag it before merging that one, or tag the earlier commit
-afterwards.
+`Sync ClickHouse up to vX.Y.N.M-stable [X.Y release]` is the `main` commit whose
+`UPSTREAM_COMMIT` is that release. A person tags chDB's `vX.Y.0` on it. The next
+sync takes `main` back to master, so tag it before merging that one, or tag the
+earlier commit afterwards.
 
 ## Nightly builds
 

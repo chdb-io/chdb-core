@@ -234,7 +234,7 @@ class ReleaseTargets(unittest.TestCase):
 
     def test_before_the_release(self):
         target, reason, tag = self.choose(self.before)
-        self.assertEqual((target, tag), (self.point, ""))  # stops at the branch point
+        self.assertEqual((target, tag), (self.point, "v27.1.1.1-new"))  # stops at the branch point
         self.assertIn("waits there for the first stable release of 26.12", reason)
         target, reason, tag = self.choose(self.point)
         self.assertEqual((target, tag), (self.point, ""))  # waits: nothing to do
@@ -391,8 +391,16 @@ class Messages(unittest.TestCase):
     def test_release_title_and_body(self):
         summary = {**self.summary, "target_tag": "v26.12.1.2345-stable"}
         self.assertTrue(sync.commit_message(summary).startswith("Sync ClickHouse up to v26.12.1.2345-stable\n\n"))
+        self.assertEqual(sync.pr_title(summary), "Sync ClickHouse up to v26.12.1.2345-stable [26.12 release]")
         self.assertTrue(sync.pr_body(summary).startswith(
             "Brings ClickHouse v26.12.1.2345-stable [aaaaaaaaaaa..bbbbbbbbbbb]("))
+
+    def test_branch_point_and_master_titles(self):
+        point = {**self.summary, "target_tag": "v27.1.1.1-new"}
+        self.assertEqual(sync.commit_title(point), "Sync ClickHouse master up to bbbbbbbbbbb")
+        self.assertEqual(sync.pr_title(point), "Sync ClickHouse master up to bbbbbbbbbbb [26.12 branch point]")
+        self.assertTrue(sync.pr_body(point).startswith("Brings ClickHouse master [aaaaaaaaaaa..bbbbbbbbbbb]("))
+        self.assertEqual(sync.pr_title(self.summary), "Sync ClickHouse master up to bbbbbbbbbbb")
 
     def test_pr_body(self):
         body = sync.pr_body(self.summary)

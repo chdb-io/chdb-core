@@ -291,7 +291,7 @@ def newest_release(work: Path, line: str, point: str, base: str) -> tuple[str, s
 
 
 def choose_target(work: Path, base: str, green) -> tuple[str, str, str]:
-    """The upstream commit to sync to, why, and the release tag it is, if it is one.
+    """The upstream commit to sync to, why, and the tag it is, if any: a stable release, or a branch point.
 
     green() gives the newest master commit that passed MasterCI, and why. Main
     follows master, except around a release:
@@ -322,7 +322,7 @@ def choose_target(work: Path, base: str, green) -> tuple[str, str, str]:
     release = newest_release(work, line, sha, base)
     if release:
         return release[1], f"the newest stable release of {line}, {release[0]}", release[0]
-    return sha, f"the release branch point tagged {tag}; the sync waits there for the first stable release of {line}", ""
+    return sha, f"the release branch point tagged {tag}; the sync waits there for the first stable release of {line}", tag
 
 
 def cmd_target(args) -> int:
@@ -667,7 +667,7 @@ def cmd_stage(args) -> int:
     (STATE / "pr-changes.diff").write_bytes(run([*patch, applied, final], binary=True).stdout)
     (STATE / "commit-upstream.txt").write_text(commit_message(summary, "upstream"))
     (STATE / "commit-changes.txt").write_text(changes_message(summary))
-    (STATE / "pr_title.txt").write_text(commit_title(summary) + "\n")
+    (STATE / "pr_title.txt").write_text(pr_title(summary) + "\n")
     (STATE / "pr_body.md").write_text(pr_body(summary))
     set_output(base=base)
     print(f"{len(summary['changed_files'])} files changed on top of the applied sync, "
@@ -680,10 +680,26 @@ def cmd_stage(args) -> int:
 # -------------------------------------------------------------------------- commit
 
 
+def is_branch_point(tag: str) -> bool:
+    return tag.endswith("-new")
+
+
 def commit_title(summary: dict) -> str:
-    if summary.get("target_tag"):
-        return f"Sync ClickHouse up to {summary['target_tag']}"
+    tag = summary.get("target_tag") or ""
+    if tag and not is_branch_point(tag):
+        return f"Sync ClickHouse up to {tag}"
     return f"Sync ClickHouse master up to {summary['target'][:11]}"
+
+
+def pr_title(summary: dict) -> str:
+    """The commit's title, and at its end what the sync stops at around a release: a branch point or a stable release."""
+    tag = summary.get("target_tag") or ""
+    if not tag:
+        return commit_title(summary)
+    if is_branch_point(tag):
+        return f"{commit_title(summary)} [{line_of(tag)} branch point]"
+    year, month = version_key(tag)[:2]
+    return f"{commit_title(summary)} [{year}.{month} release]"
 
 
 def commit_message(summary: dict, part: str = "all") -> str:
@@ -737,7 +753,8 @@ def changes_message(summary: dict) -> str:
 def pr_body(summary: dict) -> str:
     base, target = summary["base"], summary["target"]
     compare = f"https://github.com/{UPSTREAM_REPO}/compare/{base}...{target}"
-    what = f"ClickHouse {summary['target_tag']}" if summary.get("target_tag") else "ClickHouse master"
+    tag = summary.get("target_tag") or ""
+    what = f"ClickHouse {tag}" if tag and not is_branch_point(tag) else "ClickHouse master"
     out = [
         f"Brings {what} [{base[:11]}..{target[:11]}]({compare}) into main "
         f"({len(summary['upstream_prs'])} merged upstream pull requests).",
