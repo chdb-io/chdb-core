@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -78,10 +79,15 @@ class ParseAndClassify(unittest.TestCase):
         self.assertEqual(skipped["chDB keeps its own version"], 1)
         self.assertEqual(skipped["changed in a tree chDB drops"], 2)
 
-    def test_parse_branch_points(self):
+    def test_parse_tags(self):
         out = (f"{A}\trefs/tags/v26.10.1.1-new\n{B}\trefs/tags/v26.10.1.1-new^{{}}\n"
                f"{ZERO}\trefs/tags/v26.11.1.1-new\n")
-        self.assertEqual(sync.parse_branch_points(out), {"v26.10.1.1-new": B, "v26.11.1.1-new": ZERO})
+        self.assertEqual(sync.parse_tags(out), {"v26.10.1.1-new": B, "v26.11.1.1-new": ZERO})
+
+    def test_line_of(self):
+        self.assertEqual(sync.line_of("v27.1.1.1-new"), "26.12")
+        self.assertEqual(sync.line_of("v26.12.1.1-new"), "26.11")
+        self.assertEqual(sync.line_of("v26.4.1.1-new"), "26.3")
 
     def test_conflict_marker(self):
         self.assertTrue(sync.CONFLICT_MARKER.search("a\n<<<<<<< ours\nb\n"))
@@ -132,6 +138,71 @@ class BranchPoints(unittest.TestCase):
             self.assertEqual(sync.next_branch_point(work, before, after), stop)
             self.assertIsNone(sync.next_branch_point(work, point, after))
             self.assertIsNone(sync.next_branch_point(work, release, before))
+
+
+class ReleaseTargets(unittest.TestCase):
+    """choose_target around a release, against a local upstream as fetch leaves it."""
+
+    def git(self, *args, cwd=None):
+        ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        done = subprocess.run(["git", *ident, *args], cwd=cwd or self.up, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def commit(self, message):
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.up, self.work = Path(tmp.name, "up"), Path(tmp.name, "work")
+        self.up.mkdir()
+        self.work.mkdir()
+        self.git("init", "-q", "-b", "master")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        self.before = self.commit("26.12 work")
+        self.point = self.commit("26.12 branch point")
+        self.git("tag", "-a", "-m", "branch point", "v27.1.1.1-new")
+        self.after = self.commit("27.1 work")
+        self.git("checkout", "-q", "-b", "26.12", self.point)
+        self.first = self.commit("Backport #1 to 26.12")
+        self.second = self.commit("Backport #2 to 26.12")
+        self.git("checkout", "-q", "master")
+
+        bare = sync.upstream_dir(self.work)
+        self.git("init", "-q", "--bare", str(bare), cwd=self.work)
+        self.git(f"--git-dir={bare}", "remote", "add", "origin", self.up.as_uri(), cwd=self.work)
+        self.git(f"--git-dir={bare}", "fetch", "-q", "--no-tags", "origin", f"+refs/heads/master:{sync.UPSTREAM_MASTER}",
+                 "+refs/heads/26.12:refs/remotes/origin/26.12", cwd=self.work)
+        # fetch's branch_point_before leaves the branch point's tag here.
+        self.git(f"--git-dir={bare}", "fetch", "-q", "--no-tags", "--depth=1", "origin",
+                 "+refs/tags/v27.1.1.1-new:refs/upstream-tags/v27.1.1.1-new", cwd=self.work)
+        self.green = lambda: (self.after, "newest master commit that passed MasterCI")
+
+    def choose(self, base, days=0):
+        now = time.time() + days * 86400
+        with unittest.mock.patch.object(sync.time, "time", return_value=now):
+            return sync.choose_target(self.work, base, self.green)
+
+    def test_before_the_release(self):
+        target, reason, tag = self.choose(self.before)
+        self.assertEqual((target, tag), (self.point, ""))  # stops at the branch point
+        self.assertIn("waits there for the first stable release of 26.12", reason)
+        target, reason, tag = self.choose(self.point)
+        self.assertEqual((target, tag), (self.point, ""))  # waits: nothing to do
+        self.assertIn("waiting at the branch point tagged v27.1.1.1-new", reason)
+        target, reason, tag = self.choose(self.point, days=sync.RELEASE_WAIT_DAYS + 1)
+        self.assertEqual((target, tag), (self.after, ""))  # gives up waiting
+        self.assertIn("no stable release of 26.12", reason)
+
+    def test_after_the_release(self):
+        self.git("tag", "v26.12.1.5-stable", self.first)
+        self.git("tag", "-a", "-m", "release", "v26.12.2.3-stable", self.second)
+        self.git("tag", "v26.12.9.1-testing", self.after)  # not a release
+        expected = (self.second, "the newest stable release of 26.12, v26.12.2.3-stable", "v26.12.2.3-stable")
+        self.assertEqual(self.choose(self.before), expected)  # straight past the branch point to the release
+        self.assertEqual(self.choose(self.point), expected)
+        self.assertEqual(self.choose(self.second), (*self.green(), ""))  # from the release, back to master
 
 
 def git_in(cwd: Path, *args, stdin=None) -> str:
@@ -270,6 +341,12 @@ class Messages(unittest.TestCase):
             "Resolve the sync's conflicts and fix the build and tests (Claude Code)\n\n"))
         self.assertIn("- 1 conflicted file resolved;", message)
         self.assertIn("- 1 other file changed", message)
+
+    def test_release_title_and_body(self):
+        summary = {**self.summary, "target_tag": "v26.12.1.2345-stable"}
+        self.assertTrue(sync.commit_message(summary).startswith("Sync ClickHouse up to v26.12.1.2345-stable\n\n"))
+        self.assertTrue(sync.pr_body(summary).startswith(
+            "Brings ClickHouse v26.12.1.2345-stable [aaaaaaaaaaa..bbbbbbbbbbb]("))
 
     def test_pr_body(self):
         body = sync.pr_body(self.summary)

@@ -1,13 +1,15 @@
 name: Daily ClickHouse sync
 
-# Brings ClickHouse master into main once every weekday. It picks the newest master
-# commit upstream CI passed, applies the diff since UPSTREAM_COMMIT to the paths
-# chDB keeps, builds chDB and runs its Python tests on Python 3.14. When the diff
-# conflicts, or the build or the tests fail, Claude Code takes over on the same
-# build machine: it resolves the conflicts, fixes what the sync broke until the
-# build and the tests pass, and writes down what it did. The result becomes a pull
-# request that a person approves and merges. A separate job opens it, so the
-# job where Claude Code runs shell commands never holds the token that can push.
+# Brings ClickHouse master into main once a day. It picks the newest master
+# commit upstream CI passed (around a release, the release branch point and then
+# the line's stable release: see choose_target in daily_sync.py), applies the diff
+# since UPSTREAM_COMMIT to the paths chDB keeps, builds chDB and runs its Python
+# tests on Python 3.14. When the diff conflicts, or the build or the tests fail,
+# Claude Code takes over on the same build machine: it resolves the conflicts,
+# fixes what the sync broke until the build and the tests pass, and writes down
+# what it did. The result becomes a pull request that a person approves and
+# merges. A separate job opens it, so the job where Claude Code runs shell
+# commands never holds the token that can push.
 #
 # While a sync pull request is open the run does nothing, so a review is never
 # overwritten, and no nightly comes out either; the next sync after it merges
@@ -16,9 +18,9 @@ name: Daily ClickHouse sync
 
 on:
   schedule:
-    # 06:17 in Beijing, Monday to Friday. The self-hosted runners restart for package
+    # 06:17 in Beijing, every day. The self-hosted runners restart for package
     # updates around 06:00 UTC, so a long run has to start well before.
-    - cron: '17 22 * * 0-4'
+    - cron: '17 22 * * *'
   workflow_dispatch:
     inputs:
       target:
@@ -118,6 +120,7 @@ jobs:
         if: steps.target.outputs.up_to_date == 'false'
         env:
           SYNC_TARGET_REASON: ${{ steps.target.outputs.reason }}
+          SYNC_TARGET_TAG: ${{ steps.target.outputs.tag }}
           TARGET: ${{ steps.target.outputs.target }}
         run: python3 .github/nightly/daily_sync.py apply --work "$SYNC_WORK" --target "$TARGET"
 
