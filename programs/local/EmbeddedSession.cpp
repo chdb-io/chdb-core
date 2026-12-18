@@ -1401,8 +1401,13 @@ void EmbeddedSession::interrupt() noexcept
 
 void EmbeddedSession::setProgressValuesCallback(ProgressValuesCallback callback)
 {
-    std::lock_guard<std::mutex> lock(progress_callback_mutex);
-    progress_values_callback = std::move(callback);
+    /// The old callback is destroyed after the lock: that can drop the last reference to a Python callable, whose
+    /// finalizer may set the callback again.
+    ProgressValuesCallback old_callback;
+    {
+        std::lock_guard<std::mutex> lock(progress_callback_mutex);
+        old_callback = std::exchange(progress_values_callback, std::move(callback));
+    }
 }
 
 bool EmbeddedSession::isActiveOnCurrentThreadOrQuery() const
