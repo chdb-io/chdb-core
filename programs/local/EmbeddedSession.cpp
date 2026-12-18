@@ -1369,7 +1369,7 @@ void EmbeddedSession::cleanup() noexcept
 
         if (insert_ctx)
         {
-            insert_ctx->cancelled.store(true, std::memory_order_release);
+            insert_ctx->cancelled->store(true, std::memory_order_release);
             if (insert_ctx->interrupt_slot)
                 std::static_pointer_cast<CHDB::ActiveQuerySlot>(insert_ctx->interrupt_slot)->cancel();
             if (insert_ctx->queue_buf)
@@ -2554,7 +2554,7 @@ CHDB::QueryResultPtr EmbeddedSession::executeInsertStreamingInit(
 
     auto interrupt_slot = std::make_shared<CHDB::ActiveQuerySlot>();
     interrupt_slot->queue_buf = ctx->queue_buf;
-    interrupt_slot->external_cancel_flag = &ctx->cancelled;
+    interrupt_slot->external_cancel_flag = ctx->cancelled;
     ctx->interrupt_slot = interrupt_slot;
 
     {
@@ -2734,7 +2734,7 @@ void EmbeddedSession::runInsertStreamWorker(const CHDB::InsertStreamContextPtr &
             Block block;
             while (input_executor.pull(block))
             {
-                if (ctx->cancelled.load(std::memory_order_acquire))
+                if (ctx->cancelled->load(std::memory_order_acquire))
                 {
                     input_executor.cancel();
                     break;
@@ -2748,7 +2748,7 @@ void EmbeddedSession::runInsertStreamWorker(const CHDB::InsertStreamContextPtr &
                 }
             }
 
-            if (!ctx->cancelled.load(std::memory_order_acquire))
+            if (!ctx->cancelled->load(std::memory_order_acquire))
             {
                 if (async_push)
                     async_push->finish();
@@ -2883,7 +2883,7 @@ void EmbeddedSession::cancelInsertStream(void * insert_stream)
     if (ctx->finalized.exchange(true))
         return;
 
-    ctx->cancelled.store(true, std::memory_order_release);
+    ctx->cancelled->store(true, std::memory_order_release);
     if (ctx->interrupt_slot)
         std::static_pointer_cast<CHDB::ActiveQuerySlot>(ctx->interrupt_slot)->cancel();
     ctx->queue_buf->finish();

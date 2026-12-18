@@ -42,7 +42,8 @@ struct ActiveQuerySlot
     std::mutex status_mutex;
     std::weak_ptr<DB::QueryStatus> query_status;
     std::shared_ptr<QueueReadBuffer> queue_buf;
-    std::atomic<bool> * external_cancel_flag = nullptr;
+    /// Shared with its owner rather than pointing into it: interruptAll() may still hold the slot when the owner is gone.
+    std::shared_ptr<std::atomic<bool>> external_cancel_flag;
 
     void bindQueryStatus(const std::shared_ptr<DB::QueryStatus> & status) noexcept;
     void cancel() noexcept;

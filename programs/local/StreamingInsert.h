@@ -106,7 +106,8 @@ struct InsertStreamContext
     int init_error_code = 0;
     bool init_signaled = false;
 
-    std::atomic<bool> cancelled{false};
+    /// Shared with the interrupt slot, which may outlive this context.
+    std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
     std::atomic<bool> worker_done{false};
     /// Set once done() or cancel() has joined the worker; makes a subsequent
     /// cancel()/destroy() a no-op so we never cancel a finished query.
