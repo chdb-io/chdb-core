@@ -1564,9 +1564,9 @@ namespace DB
                 const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
                 ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
                 DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(column_type.get())->getNestedType();
-                const ColumnPtr & null_column = column_nullable->getNullMapColumnPtr();
-                const PaddedSpan<const UInt8> bytemap = assert_cast<const ColumnVector<UInt8> &>(*null_column).getData();
-                arrow_array = fillArrowArray(column_name, nested_column, nested_type, &bytemap, array_builder, format_name, start, end, settings, dictionary_values);
+                /// A column without a null map has no NULLs: it is written without a byte map, like a non-Nullable one.
+                const std::optional<NullMapView> bytemap = column_nullable->tryGetNullMapData();
+                arrow_array = fillArrowArray(column_name, nested_column, nested_type, bytemap ? &*bytemap : nullptr, array_builder, format_name, start, end, settings, dictionary_values);
                 break;
             }
             case TypeIndex::String:

@@ -10,6 +10,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
@@ -493,7 +494,9 @@ String appendFilenameToNamedCollectionURL(const String & url, const String & fil
 {
     if (filename.starts_with('/'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The file name '{}' must be relative to the `url` of the named collection", filename);
-    return (std::filesystem::path(url) / filename).string();
+    /// chdb: a URL, not a filesystem path: join it as a string. On Windows `std::filesystem::path` appends a
+    /// backslash, and a file name with a drive or a backslash root (`C:x`, `\x`) would replace the whole URL.
+    return appendObjectStorageKeySegment(url, filename);
 }
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection)

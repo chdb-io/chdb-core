@@ -322,13 +322,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     auto filename = collection.getOrDefault<String>("filename", "");
     String endpoint_settings_url;
     if (!filename.empty())
-<<<<<<< ours
-        url = parseURI(appendObjectStorageKeySegment(collection_url, filename), settings, endpoint_settings_url);
-||||||| base
-        url = parseURI((std::filesystem::path(collection_url) / filename).string(), settings, endpoint_settings_url);
-=======
         url = parseURI(appendFilenameToNamedCollectionURL(collection_url, filename), settings, endpoint_settings_url);
->>>>>>> theirs
     else
         url = parseURI(collection_url, settings, endpoint_settings_url);
 

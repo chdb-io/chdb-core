@@ -2476,11 +2476,13 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
                     if (!nullable)
                         continue;
                     auto new_null_map = ColumnUInt8::create();
-                    const auto & old_null_map = nullable->getNullMapData();
+                    /// A column without a null map has no NULLs of its own.
+                    const auto old_null_map = nullable->tryGetNullMapData();
+                    const size_t rows = nullable->size();
                     auto & new_data = new_null_map->getData();
-                    new_data.resize(old_null_map.size());
-                    for (size_t row = 0; row < old_null_map.size(); ++row)
-                        new_data[row] = old_null_map[row] | parent_null_mask[row];
+                    new_data.resize(rows);
+                    for (size_t row = 0; row < rows; ++row)
+                        new_data[row] = (old_null_map && (*old_null_map)[row]) | parent_null_mask[row];
                     element = ColumnNullable::create(nullable->getNestedColumnPtr(), std::move(new_null_map));
                 }
             }

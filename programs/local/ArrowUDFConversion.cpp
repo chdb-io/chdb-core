@@ -409,10 +409,11 @@ size_t filterOutNullRows(
 
         if (nullable)
         {
-            const auto & null_map = nullable->getNullMapData();
-            for (size_t row = 0; row < rows; ++row)
-                if (null_map[row])
-                    filter[row] = 0;
+            /// A column without a null map has no NULLs.
+            if (const auto null_map = nullable->tryGetNullMapData())
+                for (size_t row = 0; row < rows; ++row)
+                    if ((*null_map)[row])
+                        filter[row] = 0;
         }
         else
         {

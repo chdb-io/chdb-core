@@ -313,16 +313,8 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
 
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
-<<<<<<< ours
     auto candidate_path = pathToGenericString(pathFromString(table_path) / "metadata" / candidate);
-    if (object_storage->exists(StoredObject(candidate_path)))
-||||||| base
-    auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
-    if (object_storage->exists(StoredObject(candidate_path)))
-=======
-    auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
     if (exists(candidate_path))
->>>>>>> theirs
         return candidate;
 
     /// Try with known compression method.
@@ -339,16 +331,8 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         for (const auto & suffix : {toIcebergMetadataCompressionExtension(compression_method), toContentEncodingName(compression_method)})
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
-<<<<<<< ours
             auto compressed_path = pathToGenericString(pathFromString(table_path) / "metadata" / compressed_candidate);
-            if (object_storage->exists(StoredObject(compressed_path)))
-||||||| base
-            auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
-            if (object_storage->exists(StoredObject(compressed_path)))
-=======
-            auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
             if (exists(compressed_path))
->>>>>>> theirs
                 return compressed_candidate;
         }
     }
@@ -2141,7 +2125,7 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
 static String readVersionHint(
     const ObjectStoragePtr & object_storage, const String & table_path, const std::function<void(const String & path)> & check_access)
 {
-    const String version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
+    const String version_hint_path = pathToGenericString(pathFromString(table_path) / "metadata" / "version-hint.text");
     if (check_access)
         check_access(version_hint_path);
     String content;
@@ -2177,7 +2161,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
     auto load_fn = [&]()
     {
         if (check_access)
-            check_access((std::filesystem::path(table_path) / "metadata" / "").string());
+            check_access(pathToGenericString(pathFromString(table_path) / "metadata" / ""));
         auto log = getLogger("IcebergMetadataFileResolver");
         MostRecentMetadataFileSelectionWay selection_way
             = data_lake_settings[DataLakeStorageSetting::iceberg_recent_metadata_file_by_last_updated_ms_field].value
@@ -2249,17 +2233,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             {
                 /// A hint that cannot be read leaves the scheme unknown, and guessing it here would
                 /// widen what a destructive caller may delete, so the read is allowed to throw.
-<<<<<<< ours
-                StoredObject version_hint(pathToGenericString(pathFromString(table_path) / "metadata" / "version-hint.text"));
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(pointer_content, *buf);
-||||||| base
-                StoredObject version_hint(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(pointer_content, *buf);
-=======
                 pointer_content = readVersionHint(object_storage, table_path, check_access);
->>>>>>> theirs
                 pointer_is_version_hint = true;
             }
             else if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
@@ -2600,27 +2574,9 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
         auto load_fn = [&]
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergVersionHintReadMicroseconds);
-<<<<<<< ours
-            auto version_hint_path = pathToGenericString(pathFromString(table_path) / "metadata" / "version-hint.text");
-            std::string metadata_file;
-            StoredObject version_hint(version_hint_path);
-            auto buf = object_storage->readObject(version_hint, ReadSettings{});
-            readString(metadata_file, *buf);
-            auto resolved
-                = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
-||||||| base
-            auto version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
-            std::string metadata_file;
-            StoredObject version_hint(version_hint_path);
-            auto buf = object_storage->readObject(version_hint, ReadSettings{});
-            readString(metadata_file, *buf);
-            auto resolved
-                = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
-=======
             const String metadata_file = readVersionHint(object_storage, table_path, check_access);
             auto resolved = resolveMetadataFilenameFromVersionHint(
                 metadata_file, table_path, object_storage, known_compression_method, local_context, check_access);
->>>>>>> theirs
             if (resolved.has_value())
             {
                 LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);

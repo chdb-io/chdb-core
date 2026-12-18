@@ -71,7 +71,7 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
 
         NamedCollectionPtr named_collection;
         VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> complex_args;
-        if ((named_collection = tryGetNamedCollectionWithOverrides(args, context, false, &complex_args)))
+        if ((named_collection = tryGetNamedCollectionWithOverrides(args, context, remoteSecretArguments(), false, &complex_args)))
         {
             if (named_collection->has("query"))
             {
