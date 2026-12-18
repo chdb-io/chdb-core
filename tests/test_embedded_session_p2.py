@@ -406,5 +406,29 @@ class TestExplicitPythonTableBindings(unittest.TestCase):
             conn.close()
 
 
+class TestStatementAndStreamEdgeCases(unittest.TestCase):
+    def setUp(self):
+        self.conn = chdb.connect(":memory:")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_table_named_format_in_multistatement_insert(self):
+        # `format` right after INTO names the table; it does not start inline FORMAT data.
+        res = self.conn.query(
+            "CREATE TABLE format (x UInt8) ENGINE = Memory; INSERT INTO format SELECT 1; SELECT x FROM format",
+            "CSV",
+        )
+        self.assertEqual(str(res).strip(), "1")
+
+    def test_outfile_statement_keeps_earlier_result(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = os.path.join(tmpdir, "out.csv").replace(os.sep, "/")
+            res = self.conn.query(f"SELECT 1; SELECT 2 INTO OUTFILE '{out}' FORMAT CSV", "CSV")
+            self.assertEqual(str(res).strip(), "1")
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "2")
+
+
 if __name__ == "__main__":
     unittest.main()

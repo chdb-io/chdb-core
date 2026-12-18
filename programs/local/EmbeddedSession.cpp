@@ -467,6 +467,7 @@ std::vector<StatementSlice> splitMultiQueryStatements(
         bool saw_input_fn = false;
         bool prev_was_from = false;
         bool prev_was_input = false;
+        Token prev_significant(TokenType::Whitespace, nullptr, nullptr);
 
         int paren_depth = 0;
         int bracket_depth = 0;
@@ -530,10 +531,16 @@ std::vector<StatementSlice> splitMultiQueryStatements(
                                 has_infile = true;
                             prev_was_from = tokenEqualsCI(tok, "FROM");
 
-                            if (tokenEqualsCI(tok, "SELECT"))
+                            /// A word right after INTO, TABLE or a dot names the destination, even a keyword:
+                            /// `INSERT INTO format SELECT 1` inserts into the table `format`.
+                            const bool names_destination = prev_significant.type == TokenType::Dot
+                                || (prev_significant.type == TokenType::BareWord
+                                    && (tokenEqualsCI(prev_significant, "INTO") || tokenEqualsCI(prev_significant, "TABLE")));
+
+                            if (tokenEqualsCI(tok, "SELECT") && !names_destination)
                                 has_select = true;
 
-                            if (tokenEqualsCI(tok, "FORMAT") && !has_infile && (!has_select || saw_input_fn))
+                            if (tokenEqualsCI(tok, "FORMAT") && !names_destination && !has_infile && (!has_select || saw_input_fn))
                             {
                                 Token fmt_tok = lexer.nextToken();
                                 while (!fmt_tok.isEnd() && !fmt_tok.isSignificant())
@@ -609,7 +616,7 @@ std::vector<StatementSlice> splitMultiQueryStatements(
                                     }
                                 }
                             }
-                            else if (tokenEqualsCI(tok, "VALUES") && !has_infile && !has_select)
+                            else if (tokenEqualsCI(tok, "VALUES") && !names_destination && !has_infile && !has_select)
                             {
                                 const char * data_pos = tok.end;
                                 ReadBufferFromMemory data_in(data_pos, static_cast<size_t>(all_end - data_pos));
@@ -635,6 +642,7 @@ std::vector<StatementSlice> splitMultiQueryStatements(
 
                 if (tok.type == TokenType::BareWord && tokenEqualsCI(tok, "input"))
                     prev_was_input = true;
+                prev_significant = tok;
             }
 
             tok = lexer.nextToken();
@@ -1980,6 +1988,7 @@ CHDB::QueryResultPtr EmbeddedSession::executeMaterializedQuery(
                     else
                     {
                         std::unique_ptr<WriteBufferFromVectorMTB<std::vector<char>>> mem_buf;
+                        const bool output_of_earlier_statement = output_vec != nullptr;
                         if (output_vec)
                         {
                             mem_buf = std::make_unique<WriteBufferFromVectorMTB<std::vector<char>>>(*output_vec, AppendModeTag{});
@@ -2076,8 +2085,9 @@ CHDB::QueryResultPtr EmbeddedSession::executeMaterializedQuery(
                         mem_buf.reset();
 
                         /// If the statement wrote exclusively to an OUTFILE (without AND STDOUT),
-                        /// drop the untouched memory buffer so no empty buffer is returned.
-                        if (outfile.into_file && !outfile.into_file_and_stdout)
+                        /// drop the untouched memory buffer so no empty buffer is returned. A buffer
+                        /// that an earlier statement wrote to holds that statement's result.
+                        if (outfile.into_file && !outfile.into_file_and_stdout && !output_of_earlier_statement)
                             output_vec.reset();
                     }
                 }
