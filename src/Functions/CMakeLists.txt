@@ -46,6 +46,9 @@ if (CHDB_LITE)
         # ULID (rarely used)
         generateULID.cpp
         ULIDStringToDateTime.cpp
+        # sqidEncode / sqidDecode: ENABLE_SQIDS left them out until ClickHouse rewrote them without
+        # the sqids-cpp contrib (#139984); dropped here to keep them out of chdb-core-lite.
+        sqid.cpp
         # Niche
         FunctionFromUnixTimestamp64.cpp
         widthBucket.cpp
@@ -276,6 +279,7 @@ set(DBMS_FUNCTIONS
     FunctionGenerateRandomStructure.cpp # FunctionGenerateRandomStructure::generateRandomDataType (Used by StorageGenerateRandom.cpp)
     extractKeyValuePairs.cpp # KeyValuePairExtractor (Used by HivePartitioningUtils.cpp)
     indexHint.cpp # FunctionIndexHint::createImplied, FunctionIndexHint::tryGet (Used by LogicalExpressionOptimizerPass.cpp, ActionsDAG.cpp, filterPushDown.cpp...)
+    FunctionStreamColumnAccessor.cpp # FunctionStreamColumnAccessor (Used by resolveFunction.cpp, StreamColumnsUtils.cpp)
 )
 extract_into_parent_list(clickhouse_functions_sources dbms_sources ${DBMS_FUNCTIONS})
 extract_into_parent_list(clickhouse_functions_headers dbms_headers
@@ -346,10 +350,6 @@ if (ENABLE_NLP)
     list (APPEND PRIVATE_LIBS ch_contrib::cld2)
 endif()
 
-if (TARGET ch_contrib::sqids)
-    list (APPEND PRIVATE_LIBS ch_contrib::sqids)
-endif()
-
 if (TARGET ch_contrib::idna)
     list (APPEND PRIVATE_LIBS ch_contrib::idna)
 endif()
@@ -360,10 +360,6 @@ endif()
 
 if (TARGET ch_contrib::utf8proc)
     list (APPEND PRIVATE_LIBS ch_contrib::utf8proc)
-endif()
-
-if (TARGET ch_contrib::wagyu)
-    list (APPEND PRIVATE_LIBS ch_contrib::wagyu)
 endif()
 
 if (TARGET ch_contrib::vectorscan)
@@ -415,6 +411,10 @@ if (ARCH_AMD64 AND X86_ARCH_LEVEL VERSION_GREATER_EQUAL 3)
     set_source_files_properties(FunctionsStringDistance.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
     set_source_files_properties(randomString.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
     set_source_files_properties(FunctionsHashingMisc.cpp PROPERTIES COMPILE_FLAGS "-march=x86-64-v2")
+endif()
+
+if (OPENSSL_SHA256_ASM_IS_EXTERNAL)
+    set_source_files_properties(FunctionSHA256.cpp PROPERTIES COMPILE_DEFINITIONS CLICKHOUSE_OPENSSL_SHA256_ASM=1)
 endif()
 
 if (USE_GPERF)

@@ -87,6 +87,7 @@ extern const SettingsUInt64 max_parser_depth;
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeList.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/System/attachInformationSchemaTables.h>
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/registerStorages.h>
@@ -262,6 +263,9 @@ extern const ServerSettingsUInt64 format_parsing_thread_pool_queue_size;
 extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
 extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
 extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
+extern const ServerSettingsUInt64 ai_call_result_cache_size;
+extern const ServerSettingsUInt64 ai_call_result_cache_ttl;
+extern const ServerSettingsUInt64 shutdown_wait_unfinished;
 extern const ServerSettingsUInt64 memory_worker_period_ms;
 extern const ServerSettingsDouble memory_worker_purge_dirty_pages_threshold_ratio;
 extern const ServerSettingsDouble memory_worker_purge_total_memory_threshold_ratio;
@@ -953,6 +957,13 @@ void EmbeddedServer::cleanup()
     {
         if (global_context)
         {
+            /// A refresh creates and exchanges tables, so none may run once the databases shut down, as in
+            /// LocalServer::cleanup. The metadata is loaded synchronously here, so there is no asynchronous table
+            /// load to stop in between. The RefreshSet logs a refresh that does not stop in time; clickhouse-local
+            /// exits then, which a library loaded into its host must not do, so the shutdown goes on.
+            global_context->getRefreshSet().setRefreshesStopped(true);
+            global_context->getRefreshSet().joinBackgroundTasks(
+                std::chrono::steady_clock::now() + std::chrono::seconds(server_settings[ServerSetting::shutdown_wait_unfinished]));
             global_context->shutdown();
             /// The tables and the ZooKeeper client are shut down by now, so nothing uses Keeper anymore. It holds the
             /// context too, so it goes before the ownership check below.
@@ -1556,6 +1567,18 @@ void EmbeddedServer::processConfig()
     double query_condition_cache_size_ratio = server_settings[ServerSetting::query_condition_cache_size_ratio];
     query_condition_cache_size = std::min(query_condition_cache_size, max_cache_size);
     global_context->setQueryConditionCache(query_condition_cache_policy, query_condition_cache_size, query_condition_cache_size_ratio);
+
+    /// The AI call result cache, as LocalServer sets it up.
+    size_t ai_call_result_cache_size = server_settings[ServerSetting::ai_call_result_cache_size];
+    if (ai_call_result_cache_size > max_cache_size)
+    {
+        ai_call_result_cache_size = max_cache_size;
+        LOG_INFO(
+            log,
+            "Lowered AI call result cache size to {} because the system has limited RAM",
+            formatReadableSizeWithBinarySuffix(ai_call_result_cache_size));
+    }
+    global_context->setAICallResultCache(ai_call_result_cache_size, server_settings[ServerSetting::ai_call_result_cache_ttl]);
 
     /// Initialize a query result cache which stores nothing in memory. The maximum entry sizes are configured as in the server: they
     /// apply to the query result cache on disk as well, as in clickhouse-local.

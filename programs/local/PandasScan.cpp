@@ -338,7 +338,7 @@ void PandasScan::scanObject(
     MutableColumnPtr & column)
 {
     auto * object_array = static_cast<PyObject **>(const_cast<void *>(buf));
-    auto data_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+    auto data_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
     SerializationPtr serialization = data_type->getDefaultSerialization();
 
     innerScanObject(

@@ -72,9 +72,9 @@ static DataTypePtr dropIllegalNullables(const DataTypePtr & type)
         return makeNullable(nested);
     }
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(dropIllegalNullables(array->getNestedType()));
+        return make_intrusive<DataTypeArray>(dropIllegalNullables(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(
+        return make_intrusive<DataTypeMap>(
             dropIllegalNullables(map->getKeyType()), dropIllegalNullables(map->getValueType()));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -82,8 +82,8 @@ static DataTypePtr dropIllegalNullables(const DataTypePtr & type)
         elements.reserve(tuple->getElements().size());
         for (const auto & element : tuple->getElements())
             elements.push_back(dropIllegalNullables(element));
-        return tuple->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple->getElementNames())
-                                         : std::make_shared<DataTypeTuple>(elements);
+        return tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, tuple->getElementNames())
+                                         : make_intrusive<DataTypeTuple>(elements);
     }
     return type;
 }

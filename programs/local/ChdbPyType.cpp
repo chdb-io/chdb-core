@@ -25,29 +25,29 @@ static void defineBaseTypes(py::module_ & m)
 {
     m.attr("BOOL") = std::make_shared<ChdbPyType>(DB::DataTypeFactory::instance().get("Bool"));
 
-    m.attr("INT8") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeInt8>());
-    m.attr("INT16") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeInt16>());
-    m.attr("INT32") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeInt32>());
-    m.attr("INT64") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeInt64>());
-    m.attr("INT128") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeInt128>());
-    m.attr("INT256") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeInt256>());
-    m.attr("UINT8") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeUInt8>());
-    m.attr("UINT16") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeUInt16>());
-    m.attr("UINT32") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeUInt32>());
-    m.attr("UINT64") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeUInt64>());
-    m.attr("UINT128") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeUInt128>());
-    m.attr("UINT256") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeUInt256>());
+    m.attr("INT8") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeInt8>());
+    m.attr("INT16") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeInt16>());
+    m.attr("INT32") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeInt32>());
+    m.attr("INT64") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeInt64>());
+    m.attr("INT128") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeInt128>());
+    m.attr("INT256") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeInt256>());
+    m.attr("UINT8") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeUInt8>());
+    m.attr("UINT16") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeUInt16>());
+    m.attr("UINT32") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeUInt32>());
+    m.attr("UINT64") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeUInt64>());
+    m.attr("UINT128") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeUInt128>());
+    m.attr("UINT256") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeUInt256>());
 
-    m.attr("FLOAT32") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeFloat32>());
-    m.attr("FLOAT64") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeFloat64>());
+    m.attr("FLOAT32") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeFloat32>());
+    m.attr("FLOAT64") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeFloat64>());
 
-    m.attr("STRING") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeString>());
+    m.attr("STRING") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeString>());
 
-    m.attr("DATE") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeDate>());
-    m.attr("DATE32") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeDate32>());
+    m.attr("DATE") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeDate>());
+    m.attr("DATE32") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeDate32>());
 
-    m.attr("DATETIME") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeDateTime>());
-    m.attr("DATETIME64") = std::make_shared<ChdbPyType>(std::make_shared<DB::DataTypeDateTime64>(6));
+    m.attr("DATETIME") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeDateTime>());
+    m.attr("DATETIME64") = std::make_shared<ChdbPyType>(DB::make_intrusive<DB::DataTypeDateTime64>(6));
 }
 
 void ChdbPyType::initialize(py::module_ & parent)

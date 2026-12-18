@@ -48,18 +48,18 @@ DB::DataTypePtr withoutTupleNames(const DB::DataTypePtr & type)
     if (const auto * nullable = typeid_cast<const DB::DataTypeNullable *>(type.get()))
         return DB::makeNullable(withoutTupleNames(nullable->getNestedType()));
     if (const auto * low_cardinality = typeid_cast<const DB::DataTypeLowCardinality *>(type.get()))
-        return std::make_shared<DB::DataTypeLowCardinality>(withoutTupleNames(low_cardinality->getDictionaryType()));
+        return DB::make_intrusive<DB::DataTypeLowCardinality>(withoutTupleNames(low_cardinality->getDictionaryType()));
     if (const auto * array = typeid_cast<const DB::DataTypeArray *>(type.get()))
-        return std::make_shared<DB::DataTypeArray>(withoutTupleNames(array->getNestedType()));
+        return DB::make_intrusive<DB::DataTypeArray>(withoutTupleNames(array->getNestedType()));
     if (const auto * map = typeid_cast<const DB::DataTypeMap *>(type.get()))
-        return std::make_shared<DB::DataTypeMap>(withoutTupleNames(map->getKeyType()), withoutTupleNames(map->getValueType()));
+        return DB::make_intrusive<DB::DataTypeMap>(withoutTupleNames(map->getKeyType()), withoutTupleNames(map->getValueType()));
     if (const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(type.get()))
     {
         DB::DataTypes elements;
         elements.reserve(tuple->getElements().size());
         for (const auto & element : tuple->getElements())
             elements.push_back(withoutTupleNames(element));
-        return std::make_shared<DB::DataTypeTuple>(elements);
+        return DB::make_intrusive<DB::DataTypeTuple>(elements);
     }
     return type;
 }

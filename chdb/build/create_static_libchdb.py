@@ -136,6 +136,36 @@ def parse_libchdb_cmd(build_dir_override=None):
 
     return filtered_obj_files, abs_lib_files
 
+def regular_archive(lib_file, work_dir):
+    """Return lib_file, or a regular archive with its objects in work_dir if it is a thin one.
+
+    The Linux build makes thin archives (cmake/tools.cmake), which only refer to their objects by
+    path: neither ar nor llvm-ar extracts from them.
+    """
+    with open(lib_file, 'rb') as f:
+        if f.read(8) != b'!<thin>\n':
+            return lib_file
+
+    # Both list the members of a thin archive as paths that resolve from the current directory
+    list_result = subprocess.run([AR_CMD, "t", lib_file],
+                                 capture_output=True,
+                                 text=True,
+                                 check=True)
+    members = [m.strip() for m in list_result.stdout.split('\n') if m.strip()]
+    if not members:
+        return lib_file
+
+    # The same objects in the same order, named by their file names, as CMake's regular archives were
+    regular = os.path.abspath(os.path.join(work_dir, f"regular_{os.path.basename(lib_file)}"))
+    batch_size = 1000
+    for i in range(0, len(members), batch_size):
+        subprocess.run([AR_CMD, "qc", regular] + members[i:i + batch_size],
+                       capture_output=True,
+                       text=True,
+                       check=True)
+    print(f"Thin archive {os.path.basename(lib_file)}: copied its {len(members)} objects into a regular archive")
+    return regular
+
 def create_static_library(obj_files, lib_files):
     """Create libchdb.a static library using ar command"""
 
@@ -219,8 +249,10 @@ def create_static_library(obj_files, lib_files):
 
             # Optimized extraction: analyze for duplicates first, then choose strategy
             try:
+                archive = regular_archive(lib_file, lib_temp_dir)
+
                 # First, get list of all object files in the archive
-                list_result = subprocess.run([AR_CMD, "t", lib_file],
+                list_result = subprocess.run([AR_CMD, "t", archive],
                                              capture_output=True,
                                              text=True,
                                              check=True)
@@ -263,7 +295,7 @@ def create_static_library(obj_files, lib_files):
                     print(f"Bulk extracting {len(unique_files)} unique files...")
 
                     # Use ar x for bulk extraction of unique files
-                    extract_result = subprocess.run([AR_CMD, "x", lib_file] + unique_files,
+                    extract_result = subprocess.run([AR_CMD, "x", archive] + unique_files,
                                                     cwd=lib_temp_dir,
                                                     capture_output=True,
                                                     text=True)
@@ -299,7 +331,7 @@ def create_static_library(obj_files, lib_files):
 
                     # Create working copy for iterative extraction
                     working_archive = os.path.join(lib_temp_dir, f"working_{lib_basename}")
-                    shutil.copy2(lib_file, working_archive)
+                    shutil.copy2(archive, working_archive)
 
                     for lower_name, actual_filenames in case_insensitive_groups.items():
                         if len(actual_filenames) <= 1:
@@ -351,6 +383,9 @@ def create_static_library(obj_files, lib_files):
                         os.remove(working_archive)
                     except:
                         pass
+
+                if archive != lib_file:
+                    os.remove(archive)
 
                 print(f"Extracted and renamed {extracted_count} objects from {lib_basename}")
 

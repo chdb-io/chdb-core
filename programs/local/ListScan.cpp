@@ -50,7 +50,7 @@ void ListScan::scanObject(
     const py::handle & obj,
     MutableColumnPtr & column)
 {
-    auto data_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+    auto data_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
     SerializationPtr serialization = data_type->getDefaultSerialization();
 
     innerScanObject(cursor, count, format_settings, serialization, obj, column);
