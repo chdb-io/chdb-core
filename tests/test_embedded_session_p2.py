@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import gc
 import os
+import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -428,6 +431,49 @@ class TestStatementAndStreamEdgeCases(unittest.TestCase):
             self.assertEqual(str(res).strip(), "1")
             with open(out, encoding="utf-8") as f:
                 self.assertEqual(f.read().strip(), "2")
+
+    def test_stream_implicit_select(self):
+        # chdb enables implicit_select, so a statement that starts with a function call is a SELECT too.
+        chunks = list(self.conn.send_query("plus(1, 1)", "CSV"))
+        self.assertEqual("".join(chunk.data() for chunk in chunks).strip(), "2")
+
+    def test_stream_refuses_outfile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = os.path.join(tmpdir, "out.csv").replace(os.sep, "/")
+            with self.assertRaisesRegex(Exception, "Streaming query is not supported"):
+                self.conn.send_query(f"SELECT 1 INTO OUTFILE '{out}' FORMAT CSV", "CSV")
+            self.assertFalse(os.path.exists(out))
+
+    def test_stream_null_format_runs_to_the_end(self):
+        stream = self.conn.send_query(
+            "SELECT throwIf(number = 50000, 'late row failed') FROM numbers(100000) "
+            "SETTINGS max_block_size = 1000 FORMAT Null",
+            "CSV",
+        )
+        with self.assertRaisesRegex(Exception, "late row failed"):
+            for _ in stream:
+                pass
+
+    def test_stream_insert_with_parallel_parsing_setting(self):
+        # The SETTINGS clause turned parallel parsing back on, and its read-ahead blocked the start of the insert
+        # forever: run it in a child process so a regression fails instead of hanging the suite.
+        code = textwrap.dedent(
+            """
+            import chdb
+            conn = chdb.connect(":memory:")
+            conn.query("CREATE TABLE t (a UInt64) ENGINE = Memory")
+            ins = conn.send_insert(
+                "INSERT INTO t (a) SETTINGS input_format_parallel_parsing = 1, max_parsing_threads = 4", "JSONEachRow"
+            )
+            ins.append('{"a":1}\\n{"a":2}\\n')
+            ins.finish()
+            print(conn.query("SELECT sum(a) FROM t", "CSV").data().strip())
+            conn.close()
+            """
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip().splitlines()[-1], "3")
 
 
 if __name__ == "__main__":

@@ -678,6 +678,32 @@ bool isPotentiallyStreamableLeadingToken(std::string_view stmt, Dialect dialect)
         || tokenEqualsCI(tok, "FROM") || tokenEqualsCI(tok, "VALUES");
 }
 
+/// With `implicit_select`, a statement such as `1 + 1` or `version()` is a SELECT too, which its leading token does
+/// not show. It is streamable if the parser makes a SELECT of it; any other statement is still refused before it runs.
+bool parsesAsImplicitSelect(std::string_view stmt, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::implicit_select])
+        return false;
+
+    try
+    {
+        const char * pos = stmt.data();
+        const char * end = stmt.data() + stmt.size();
+        ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], /*implicit_select_=*/true);
+        String error_message;
+        ASTPtr ast = tryParseQuery(
+            parser, pos, end, error_message, /*hilite=*/false, /*description=*/"", /*allow_multi_statements=*/false,
+            settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks],
+            /*skip_insignificant=*/true);
+        return ast && ast->as<ASTSelectWithUnionQuery>();
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 bool isChunkCollectFormat(std::string_view format) noexcept
 {
     return boost::iequals(format, CHDB::kChunkCollectFormatName);
@@ -2200,7 +2226,10 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingInit(
     /// falling back to materialized execution when this sentinel error is returned).
     const auto statements = splitMultiQueryStatements(
         query_str.data(), query_str.data() + query_str.size(), allow_settings_after_format);
-    if (statements.size() != 1 || !isPotentiallyStreamableLeadingToken(statements.front().text, current_dialect))
+    const bool streamable = statements.size() == 1
+        && (isPotentiallyStreamableLeadingToken(statements.front().text, current_dialect)
+            || (current_dialect == Dialect::clickhouse && parsesAsImplicitSelect(statements.front().text, query_context)));
+    if (!streamable)
     {
         return std::make_unique<CHDB::StreamQueryResult>(
             fmt::format("{} for query: {}", CHDB::kErrorStreamingNotSupportedPrefix, query_str),
@@ -2241,7 +2270,9 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingInit(
             if (auto elem = query_context->getProcessListElement())
                 state->interrupt_slot->bindQueryStatus(elem);
 
-            if (!ast || !ast->as<ASTSelectWithUnionQuery>() || !io.pipeline.pulling())
+            /// INTO OUTFILE is written only by the materialized execution, so such a query is not streamed.
+            const auto * select_query = ast ? ast->as<ASTSelectWithUnionQuery>() : nullptr;
+            if (!select_query || select_query->out_file || !io.pipeline.pulling())
             {
                 io.onCancelOrConnectionLoss();
                 interrupt_controller->unregisterSlot(state->interrupt_slot.get());
@@ -2397,7 +2428,8 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingIterate(void * streaming_r
             {
                 if (state->interrupt_slot->interrupt_requested.load(std::memory_order_acquire))
                     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
-                if (chunk.hasRows())
+                /// The rows of a Null format are discarded, but the query still runs to the end, so its errors come up.
+                if (chunk.hasRows() && !state->io.null_format)
                 {
                     got_chunk = true;
                     break;
@@ -2417,7 +2449,7 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingIterate(void * streaming_r
             state->prev_progress = cur_prog;
             state->prev_elapsed = cur_elapsed;
 
-            if (!got_chunk || state->io.null_format)
+            if (!got_chunk)
             {
                 SharedHeader saved_header = state->header;
                 finish_stream_cleanly();
@@ -2452,7 +2484,8 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingIterate(void * streaming_r
         {
             if (state->interrupt_slot->interrupt_requested.load(std::memory_order_acquire))
                 throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
-            if (block.rows() > 0)
+            /// See the chunk loop above about the Null format.
+            if (block.rows() > 0 && !state->io.null_format)
             {
                 got_block = true;
                 break;
@@ -2472,7 +2505,7 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingIterate(void * streaming_r
         state->prev_progress = cur_prog;
         state->prev_elapsed = cur_elapsed;
 
-        if (!got_block || state->io.null_format)
+        if (!got_block)
         {
             finish_stream_cleanly();
             return std::make_unique<CHDB::MaterializedQueryResult>(nullptr, 0.0, 0, 0, 0, 0);
@@ -2687,6 +2720,11 @@ void EmbeddedSession::runInsertStreamWorker(const CHDB::InsertStreamContextPtr &
         QueryScope query_scope = QueryScope::create(ctx->query_context);
 
         auto [ast, io] = executeQuery(ctx->full_query, ctx->query_context, QueryFlags{}, QueryProcessingStage::Complete);
+
+        /// executeQuery applied the SETTINGS clause of the INSERT, which can turn parallel parsing back on. With it the
+        /// input format reads ahead from the queue as it is created, before the init is signaled, while the caller can
+        /// append data only after the init. Set before any thread of the pipeline runs.
+        ctx->query_context->setSetting("input_format_parallel_parsing", false);
 
         if (auto elem = ctx->query_context->getProcessListElement())
             interrupt_slot->bindQueryStatus(elem);
