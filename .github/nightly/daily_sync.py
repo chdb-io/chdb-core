@@ -256,8 +256,9 @@ def next_branch_point(work: Path, base: str, target: str) -> tuple[str, str] | N
     Upstream forks release branch X.Y off master at the commit it tags
     v(X.Y+1).1.1-new, so the daily sync does not go past it (see choose_target).
 
-    Only the tags fetch fetched count, the ones no older than UPSTREAM_COMMIT; the
-    next branch point is among them. Asking about any other one would make Git fetch
+    Only the tags fetch fetched count, the ones from where the line of
+    UPSTREAM_COMMIT began on (branch_point_before); the next branch point is among
+    them. Asking about any other one would make Git fetch
     it, and in this partial clone that is the whole history behind it, again for
     every older tag.
     """
