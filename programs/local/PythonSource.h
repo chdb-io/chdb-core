@@ -6,6 +6,7 @@
 #include "PythonUtils.h"
 #include "config.h"
 
+#include <Common/PaddedSpan.h>
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Formats/FormatSettings.h>
@@ -167,7 +168,7 @@ private:
     bool computeSurvivors(size_t offset, size_t count, Block & work, IColumn::Filter & cumulative, size_t & current_rows);
     Chunk scanDataToChunkTopK();
     /// Materialize column `sample_index` for the `k` rows at the given global indices.
-    ColumnPtr gatherRowsByIndex(size_t sample_index, const PaddedPODArray<UInt64> & gidx, size_t k);
+    ColumnPtr gatherRowsByIndex(size_t sample_index, PaddedSpan<const UInt64> gidx, size_t k);
     ColumnPtr convertOneColumn(size_t i, size_t offset, size_t count);
     ColumnPtr gatherOneColumn(size_t i, size_t offset, size_t count, const IColumn::Filter & mask, size_t selected);
     void destory(PyObjectVecPtr & data);

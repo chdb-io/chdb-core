@@ -121,20 +121,20 @@ DataTypePtr layoutDataType(chdb_layout layout, size_t value_width)
 {
     switch (layout)
     {
-        case CHDB_LAYOUT_INT8: return std::make_shared<DataTypeInt8>();
-        case CHDB_LAYOUT_INT16: return std::make_shared<DataTypeInt16>();
-        case CHDB_LAYOUT_INT32: return std::make_shared<DataTypeInt32>();
-        case CHDB_LAYOUT_INT64: return std::make_shared<DataTypeInt64>();
-        case CHDB_LAYOUT_UINT8: return std::make_shared<DataTypeUInt8>();
-        case CHDB_LAYOUT_UINT16: return std::make_shared<DataTypeUInt16>();
-        case CHDB_LAYOUT_UINT32: return std::make_shared<DataTypeUInt32>();
-        case CHDB_LAYOUT_UINT64: return std::make_shared<DataTypeUInt64>();
-        case CHDB_LAYOUT_FLOAT32: return std::make_shared<DataTypeFloat32>();
-        case CHDB_LAYOUT_FLOAT64: return std::make_shared<DataTypeFloat64>();
+        case CHDB_LAYOUT_INT8: return make_intrusive<DataTypeInt8>();
+        case CHDB_LAYOUT_INT16: return make_intrusive<DataTypeInt16>();
+        case CHDB_LAYOUT_INT32: return make_intrusive<DataTypeInt32>();
+        case CHDB_LAYOUT_INT64: return make_intrusive<DataTypeInt64>();
+        case CHDB_LAYOUT_UINT8: return make_intrusive<DataTypeUInt8>();
+        case CHDB_LAYOUT_UINT16: return make_intrusive<DataTypeUInt16>();
+        case CHDB_LAYOUT_UINT32: return make_intrusive<DataTypeUInt32>();
+        case CHDB_LAYOUT_UINT64: return make_intrusive<DataTypeUInt64>();
+        case CHDB_LAYOUT_FLOAT32: return make_intrusive<DataTypeFloat32>();
+        case CHDB_LAYOUT_FLOAT64: return make_intrusive<DataTypeFloat64>();
         case CHDB_LAYOUT_BOOL8:
         case CHDB_LAYOUT_BITS: return DataTypeFactory::instance().get("Bool");
-        case CHDB_LAYOUT_FIXED_BYTES: return std::make_shared<DataTypeFixedString>(value_width);
-        default: return std::make_shared<DataTypeString>();
+        case CHDB_LAYOUT_FIXED_BYTES: return make_intrusive<DataTypeFixedString>(value_width);
+        default: return make_intrusive<DataTypeString>();
     }
 }
 
@@ -297,11 +297,11 @@ HostColumn::HostColumn(const chdb_column_source & source, uint64_t row_count)
     }
     else
     {
-        type = layout == CHDB_LAYOUT_DICTIONARY ? std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())
+        type = layout == CHDB_LAYOUT_DICTIONARY ? make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())
                                                 : layoutDataType(layout, value_width);
         if (null_encoding != CHDB_NULLS_NONE)
             type = layout == CHDB_LAYOUT_DICTIONARY
-                ? std::make_shared<DataTypeLowCardinality>(makeNullable(std::make_shared<DataTypeString>()))
+                ? make_intrusive<DataTypeLowCardinality>(makeNullable(make_intrusive<DataTypeString>()))
                 : makeNullable(type);
     }
     if (null_encoding != CHDB_NULLS_NONE && !isNullableOrLowCardinalityNullable(type))

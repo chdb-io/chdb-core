@@ -35,14 +35,14 @@ namespace CHDB
 {
 
 /// getItemType runs for every row of an object column, so the types it returns are shared instances.
-static const DataTypePtr & int32Type() { static const DataTypePtr type = std::make_shared<DataTypeInt32>(); return type; }
-static const DataTypePtr & int64Type() { static const DataTypePtr type = std::make_shared<DataTypeInt64>(); return type; }
-static const DataTypePtr & uint64Type() { static const DataTypePtr type = std::make_shared<DataTypeUInt64>(); return type; }
-static const DataTypePtr & float64Type() { static const DataTypePtr type = std::make_shared<DataTypeFloat64>(); return type; }
+static const DataTypePtr & int32Type() { static const DataTypePtr type = make_intrusive<DataTypeInt32>(); return type; }
+static const DataTypePtr & int64Type() { static const DataTypePtr type = make_intrusive<DataTypeInt64>(); return type; }
+static const DataTypePtr & uint64Type() { static const DataTypePtr type = make_intrusive<DataTypeUInt64>(); return type; }
+static const DataTypePtr & float64Type() { static const DataTypePtr type = make_intrusive<DataTypeFloat64>(); return type; }
 static const DataTypePtr & boolType() { static const DataTypePtr type = DataTypeFactory::instance().get("Bool"); return type; }
 static const DataTypePtr & jsonType()
 {
-	static const DataTypePtr type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+	static const DataTypePtr type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
 	return type;
 }
 static const DataTypePtr & decimalPlaceholderType() { static const DataTypePtr type = createDecimal<DataTypeDecimal>(1, 0); return type; }
@@ -293,7 +293,7 @@ bool PandasAnalyzer::Analyze(py::object column) {
 
 	if (sample_size < 0)
 	{
-		analyzed_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+		analyzed_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
 		return true;
 	}
 
@@ -316,8 +316,8 @@ bool PandasAnalyzer::Analyze(py::object column) {
 	if (can_convert)
 	{
 		if (!type)
-			type = std::make_shared<DataTypeString>();
-		analyzed_type = std::make_shared<DataTypeNullable>(type);
+			type = make_intrusive<DataTypeString>();
+		analyzed_type = make_intrusive<DataTypeNullable>(type);
 	}
 
 	return can_convert;
@@ -339,7 +339,7 @@ DataTypePtr PandasAnalyzer::getItemType(py::object obj, bool & can_convert, bool
 		{
 			/// An integer beyond 64 bits reads as String unless a later Decimal makes the column a Decimal one, which
 			/// holds it exactly: String merges with no number, so innerAnalyze keeps looking instead of stopping here.
-			static const DataTypePtr string_type = std::make_shared<DataTypeString>();
+			static const DataTypePtr string_type = make_intrusive<DataTypeString>();
 			auto best_type = getBestIntegerType(obj.ptr(), negative_integer);
 			return best_type ? best_type : string_type;
 		}
@@ -368,7 +368,7 @@ DataTypePtr PandasAnalyzer::getItemType(py::object obj, bool & can_convert, bool
 	case PythonObjectType::Other:
 		{
 			can_convert = false;
-			return std::make_shared<DataTypeString>();
+			return make_intrusive<DataTypeString>();
 		}
 	default:
 		throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR,

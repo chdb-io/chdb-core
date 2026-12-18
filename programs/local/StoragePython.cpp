@@ -75,7 +75,7 @@ StoragePython::StoragePython(
         VirtualColumnsDescription virtuals;
         virtuals.addEphemeral(
             "_row_id",
-            std::make_shared<DataTypeUInt64>(),
+            make_intrusive<DataTypeUInt64>(),
             "Row index in the Pandas DataFrame",
             VirtualsMaterializationPlace::Reader);
         storage_metadata.setVirtuals(std::move(virtuals));
@@ -819,98 +819,98 @@ dtype\('S|dtype\('O|<class 'bytes'>|<class 'bytearray'>|<class 'memoryview'>|<cl
     // Iterate through each pair of name and type string in the schema
     for (const auto & [name, typeStr] : schema)
     {
-        std::shared_ptr<IDataType> data_type;
+        boost::intrusive_ptr<IDataType> data_type;
 
         std::string type_capture, bits, precision, scale;
         if (context->getQueryContext() && context->getQueryContext()->isJSONSupported() && RE2::PartialMatch(typeStr, pattern_json))
         {
-            auto nested_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
-            data_type = std::make_shared<DataTypeNullable>(std::move(nested_type));
+            auto nested_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+            data_type = make_intrusive<DataTypeNullable>(std::move(nested_type));
         }
         else if (RE2::PartialMatch(typeStr, pattern_int, &bits))
         {
             if (bits == "8")
-                data_type = std::make_shared<DataTypeInt8>();
+                data_type = make_intrusive<DataTypeInt8>();
             else if (bits == "16")
-                data_type = std::make_shared<DataTypeInt16>();
+                data_type = make_intrusive<DataTypeInt16>();
             else if (bits == "32")
-                data_type = std::make_shared<DataTypeInt32>();
+                data_type = make_intrusive<DataTypeInt32>();
             else if (bits == "64")
-                data_type = std::make_shared<DataTypeInt64>();
+                data_type = make_intrusive<DataTypeInt64>();
             else if (bits == "128")
-                data_type = std::make_shared<DataTypeInt128>();
+                data_type = make_intrusive<DataTypeInt128>();
             else if (bits == "256")
-                data_type = std::make_shared<DataTypeInt256>();
+                data_type = make_intrusive<DataTypeInt256>();
         }
         else if (RE2::PartialMatch(typeStr, pattern_uint, &bits))
         {
             if (bits == "8")
-                data_type = std::make_shared<DataTypeUInt8>();
+                data_type = make_intrusive<DataTypeUInt8>();
             else if (bits == "16")
-                data_type = std::make_shared<DataTypeUInt16>();
+                data_type = make_intrusive<DataTypeUInt16>();
             else if (bits == "32")
-                data_type = std::make_shared<DataTypeUInt32>();
+                data_type = make_intrusive<DataTypeUInt32>();
             else if (bits == "64")
-                data_type = std::make_shared<DataTypeUInt64>();
+                data_type = make_intrusive<DataTypeUInt64>();
             else if (bits == "128")
-                data_type = std::make_shared<DataTypeUInt128>();
+                data_type = make_intrusive<DataTypeUInt128>();
             else if (bits == "256")
-                data_type = std::make_shared<DataTypeUInt256>();
+                data_type = make_intrusive<DataTypeUInt256>();
         }
         else if (RE2::PartialMatch(typeStr, pattern_bool))
         {
-            data_type = std::make_shared<DataTypeUInt8>();
+            data_type = make_intrusive<DataTypeUInt8>();
         }
         else if (RE2::PartialMatch(typeStr, pattern_generic_int))
         {
-            data_type = std::make_shared<DataTypeInt64>(); // Default to 64-bit integers for generic 'int'
+            data_type = make_intrusive<DataTypeInt64>(); // Default to 64-bit integers for generic 'int'
         }
         else if (RE2::PartialMatch(typeStr, pattern_float, &type_capture, &bits))
         {
             if (bits == "32")
-                data_type = std::make_shared<DataTypeFloat32>();
+                data_type = make_intrusive<DataTypeFloat32>();
             else if (bits == "64")
-                data_type = std::make_shared<DataTypeFloat64>();
+                data_type = make_intrusive<DataTypeFloat64>();
             else if (bits.empty())
-                data_type = std::make_shared<DataTypeFloat64>(); // Default to 64-bit floating point numbers
+                data_type = make_intrusive<DataTypeFloat64>(); // Default to 64-bit floating point numbers
             else
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Unrecognized floating point type: {}", typeStr);
         }
         else if (RE2::PartialMatch(typeStr, pattern_decimal128, &precision, &scale))
         {
-            data_type = std::make_shared<DataTypeDecimal128>(std::stoi(precision), std::stoi(scale));
+            data_type = make_intrusive<DataTypeDecimal128>(std::stoi(precision), std::stoi(scale));
         }
         else if (RE2::PartialMatch(typeStr, pattern_decimal256, &precision, &scale))
         {
-            data_type = std::make_shared<DataTypeDecimal256>(std::stoi(precision), std::stoi(scale));
+            data_type = make_intrusive<DataTypeDecimal256>(std::stoi(precision), std::stoi(scale));
         }
         else if (RE2::PartialMatch(typeStr, pattern_date32))
         {
-            data_type = std::make_shared<DataTypeDate32>();
+            data_type = make_intrusive<DataTypeDate32>();
         }
         else if (RE2::PartialMatch(typeStr, pattern_datatime64s))
         {
-            data_type = std::make_shared<DataTypeDateTime64>(0); // datetime64[s] corresponds to DateTime64(0)
+            data_type = make_intrusive<DataTypeDateTime64>(0); // datetime64[s] corresponds to DateTime64(0)
         }
         else if (RE2::PartialMatch(typeStr, pattern_date64))
         {
-            data_type = std::make_shared<DataTypeDateTime64>(3); // date64 corresponds to DateTime64(3)
+            data_type = make_intrusive<DataTypeDateTime64>(3); // date64 corresponds to DateTime64(3)
         }
         else if (RE2::PartialMatch(typeStr, pattern_time32))
         {
-            data_type = std::make_shared<DataTypeDateTime>();
+            data_type = make_intrusive<DataTypeDateTime>();
         }
         else if (RE2::PartialMatch(typeStr, pattern_time64_us))
         {
-            data_type = std::make_shared<DataTypeDateTime64>(6); // time64[us] corresponds to DateTime64(6)
+            data_type = make_intrusive<DataTypeDateTime64>(6); // time64[us] corresponds to DateTime64(6)
         }
         else if (RE2::PartialMatch(typeStr, pattern_time64_ns))
         {
-            data_type = std::make_shared<DataTypeDateTime64>(9); // time64[ns] corresponds to DateTime64(9)
+            data_type = make_intrusive<DataTypeDateTime64>(9); // time64[ns] corresponds to DateTime64(9)
         }
         else if (RE2::PartialMatch(typeStr, pattern_string_binary))
         {
-            data_type = std::make_shared<DataTypeString>();
+            data_type = make_intrusive<DataTypeString>();
         }
         else if (RE2::PartialMatch(typeStr, pattern_null))
         {
@@ -919,7 +919,7 @@ dtype\('S|dtype\('O|<class 'bytes'>|<class 'bytearray'>|<class 'memoryview'>|<cl
             // corresponding data type for each table row. Because of an additional file we can't make it
             // in Python, so we have to use String type for NULLs.
             // https://clickhouse.com/docs/en/sql-reference/data-types/nullable#storage-features
-            data_type = std::make_shared<DataTypeString>();
+            data_type = make_intrusive<DataTypeString>();
         }
         else
         {

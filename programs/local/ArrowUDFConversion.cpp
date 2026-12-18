@@ -126,7 +126,7 @@ void checkWideIntegersFit(const DB::ColumnPtr & text, const DB::ColumnPtr & pars
     const auto & text_nullable = assert_cast<const DB::ColumnNullable &>(*text_column);
     const auto & strings = text_nullable.getNestedColumn();
 
-    const auto printed_column = DB::castColumn({parsed, result_type, ""}, DB::makeNullable(std::make_shared<DB::DataTypeString>()));
+    const auto printed_column = DB::castColumn({parsed, result_type, ""}, DB::makeNullable(DB::make_intrusive<DB::DataTypeString>()));
     const auto & printed = assert_cast<const DB::ColumnNullable &>(*printed_column).getNestedColumn();
 
     for (size_t row = 0; row < strings.size(); ++row)
@@ -351,10 +351,10 @@ DB::DataTypePtr argumentTypeForArrow(const DB::DataTypePtr & type)
         return DB::makeNullable(argumentTypeForArrow(nullable->getNestedType()));
 
     if (const auto * array = typeid_cast<const DB::DataTypeArray *>(type.get()))
-        return std::make_shared<DB::DataTypeArray>(argumentTypeForArrow(array->getNestedType()));
+        return DB::make_intrusive<DB::DataTypeArray>(argumentTypeForArrow(array->getNestedType()));
 
     if (const auto * map = typeid_cast<const DB::DataTypeMap *>(type.get()))
-        return std::make_shared<DB::DataTypeMap>(
+        return DB::make_intrusive<DB::DataTypeMap>(
             argumentTypeForArrow(map->getKeyType()), argumentTypeForArrow(map->getValueType()));
 
     if (const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(type.get()))
@@ -364,8 +364,8 @@ DB::DataTypePtr argumentTypeForArrow(const DB::DataTypePtr & type)
         for (const auto & element : tuple->getElements())
             elements.push_back(argumentTypeForArrow(element));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DB::DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DB::DataTypeTuple>(elements);
+            return DB::make_intrusive<DB::DataTypeTuple>(elements, tuple->getElementNames());
+        return DB::make_intrusive<DB::DataTypeTuple>(elements);
     }
 
     switch (type->getTypeId())
@@ -376,9 +376,9 @@ DB::DataTypePtr argumentTypeForArrow(const DB::DataTypePtr & type)
         case DB::TypeIndex::UInt128:
         case DB::TypeIndex::Int256:
         case DB::TypeIndex::UInt256:
-            return std::make_shared<DB::DataTypeString>();
+            return DB::make_intrusive<DB::DataTypeString>();
         case DB::TypeIndex::BFloat16:
-            return std::make_shared<DB::DataTypeFloat32>();
+            return DB::make_intrusive<DB::DataTypeFloat32>();
         default:
             return type;
     }

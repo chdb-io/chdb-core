@@ -167,7 +167,7 @@ std::unique_ptr<ColumnView> ColumnView::build(ColumnPtr column, DataTypePtr type
             break;
         case TypeIndex::BFloat16:
         {
-            auto widened = castColumn({column, type, ""}, std::make_shared<DataTypeFloat32>());
+            auto widened = castColumn({column, type, ""}, make_intrusive<DataTypeFloat32>());
             view->keep.push_back(widened);
             setFixed(*view, widened, CHDB_LAYOUT_FLOAT32, 4);
             break;

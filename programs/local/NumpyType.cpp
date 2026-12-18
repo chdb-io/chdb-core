@@ -218,66 +218,66 @@ NumpyType ConvertNumpyType(const py::handle & col_type)
 	return numpy_type;
 }
 
-std::shared_ptr<IDataType> NumpyToDataType(const NumpyType & col_type)
+boost::intrusive_ptr<IDataType> NumpyToDataType(const NumpyType & col_type)
 {
 	switch (col_type.type)
 	{
 	case NumpyNullableType::BOOL:
-		return std::const_pointer_cast<IDataType>(DataTypeFactory::instance().get("Bool"));
+		return boost::const_pointer_cast<IDataType>(DataTypeFactory::instance().get("Bool"));
 	case NumpyNullableType::INT_8:
-		return std::make_shared<DataTypeInt8>();
+		return make_intrusive<DataTypeInt8>();
 	case NumpyNullableType::UINT_8:
-		return std::make_shared<DataTypeUInt8>();
+		return make_intrusive<DataTypeUInt8>();
 	case NumpyNullableType::INT_16:
-		return std::make_shared<DataTypeInt16>();
+		return make_intrusive<DataTypeInt16>();
 	case NumpyNullableType::UINT_16:
-		return std::make_shared<DataTypeUInt16>();
+		return make_intrusive<DataTypeUInt16>();
 	case NumpyNullableType::INT_32:
-		return std::make_shared<DataTypeInt32>();
+		return make_intrusive<DataTypeInt32>();
 	case NumpyNullableType::UINT_32:
-		return std::make_shared<DataTypeUInt32>();
+		return make_intrusive<DataTypeUInt32>();
 	case NumpyNullableType::INT_64:
-		return std::make_shared<DataTypeInt64>();
+		return make_intrusive<DataTypeInt64>();
 	case NumpyNullableType::UINT_64:
-		return std::make_shared<DataTypeUInt64>();
+		return make_intrusive<DataTypeUInt64>();
 	case NumpyNullableType::FLOAT_16:
-		return std::make_shared<DataTypeBFloat16>();
+		return make_intrusive<DataTypeBFloat16>();
 	case NumpyNullableType::FLOAT_32:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat32>());
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat32>());
 	case NumpyNullableType::FLOAT_64:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>());
 	case NumpyNullableType::STRING:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
 	case NumpyNullableType::OBJECT:
 		{
-			auto data_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
-			return std::make_shared<DataTypeNullable>(std::move(data_type));
+			auto data_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+			return make_intrusive<DataTypeNullable>(std::move(data_type));
 		}
 	case NumpyNullableType::DATETIME_MS:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3, col_type.timezone));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(3, col_type.timezone));
 	case NumpyNullableType::DATETIME_NS:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(9, col_type.timezone));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(9, col_type.timezone));
 	case NumpyNullableType::DATETIME_S:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(0, col_type.timezone));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(0, col_type.timezone));
 	case NumpyNullableType::DATETIME_US:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(6, col_type.timezone));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(6, col_type.timezone));
 	case NumpyNullableType::TIMEDELTA_NS:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
 	case NumpyNullableType::TIMEDELTA_US:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Microsecond));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Microsecond));
 	case NumpyNullableType::TIMEDELTA_MS:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Millisecond));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Millisecond));
 	case NumpyNullableType::TIMEDELTA_S:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Second));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Second));
 	case NumpyNullableType::TIMEDELTA_D:
-		return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Day));
+		return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Day));
 	case NumpyNullableType::CATEGORY:
 	default:
 		throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown numpy column type: {}", col_type.toString());
 	}
 }
 
-String DataTypeToNumpyTypeStr(const std::shared_ptr<const IDataType> & data_type)
+String DataTypeToNumpyTypeStr(const DataTypePtr & data_type)
 {
     if (!data_type)
         return "object";

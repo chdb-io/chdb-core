@@ -53,17 +53,17 @@ DB::DataTypePtr fromNumpyType(const py::object & type)
 
     auto type_str = std::string(py::str(obj.attr("dtype")));
     if (type_str == "bool")    return DB::DataTypeFactory::instance().get("Bool");
-    if (type_str == "int8")    return std::make_shared<DB::DataTypeInt8>();
-    if (type_str == "uint8")   return std::make_shared<DB::DataTypeUInt8>();
-    if (type_str == "int16")   return std::make_shared<DB::DataTypeInt16>();
-    if (type_str == "uint16")  return std::make_shared<DB::DataTypeUInt16>();
-    if (type_str == "int32")   return std::make_shared<DB::DataTypeInt32>();
-    if (type_str == "uint32")  return std::make_shared<DB::DataTypeUInt32>();
-    if (type_str == "int64")   return std::make_shared<DB::DataTypeInt64>();
-    if (type_str == "uint64")  return std::make_shared<DB::DataTypeUInt64>();
-    if (type_str == "float16") return std::make_shared<DB::DataTypeFloat32>();
-    if (type_str == "float32") return std::make_shared<DB::DataTypeFloat32>();
-    if (type_str == "float64") return std::make_shared<DB::DataTypeFloat64>();
+    if (type_str == "int8")    return DB::make_intrusive<DB::DataTypeInt8>();
+    if (type_str == "uint8")   return DB::make_intrusive<DB::DataTypeUInt8>();
+    if (type_str == "int16")   return DB::make_intrusive<DB::DataTypeInt16>();
+    if (type_str == "uint16")  return DB::make_intrusive<DB::DataTypeUInt16>();
+    if (type_str == "int32")   return DB::make_intrusive<DB::DataTypeInt32>();
+    if (type_str == "uint32")  return DB::make_intrusive<DB::DataTypeUInt32>();
+    if (type_str == "int64")   return DB::make_intrusive<DB::DataTypeInt64>();
+    if (type_str == "uint64")  return DB::make_intrusive<DB::DataTypeUInt64>();
+    if (type_str == "float16") return DB::make_intrusive<DB::DataTypeFloat32>();
+    if (type_str == "float32") return DB::make_intrusive<DB::DataTypeFloat32>();
+    if (type_str == "float64") return DB::make_intrusive<DB::DataTypeFloat64>();
 
     return nullptr;
 }
@@ -76,25 +76,25 @@ DB::DataTypePtr fromPythonType(const py::object & annotation)
         return DB::DataTypeFactory::instance().get("Bool");
 
     if (annotation.is(builtins.attr("int")))
-        return std::make_shared<DB::DataTypeInt64>();
+        return DB::make_intrusive<DB::DataTypeInt64>();
 
     if (annotation.is(builtins.attr("float")))
-        return std::make_shared<DB::DataTypeFloat64>();
+        return DB::make_intrusive<DB::DataTypeFloat64>();
 
     if (annotation.is(builtins.attr("str")))
-        return std::make_shared<DB::DataTypeString>();
+        return DB::make_intrusive<DB::DataTypeString>();
 
     if (annotation.is(builtins.attr("bytes")))
-        return std::make_shared<DB::DataTypeString>();
+        return DB::make_intrusive<DB::DataTypeString>();
 
     if (annotation.is(builtins.attr("bytearray")))
-        return std::make_shared<DB::DataTypeString>();
+        return DB::make_intrusive<DB::DataTypeString>();
 
     auto datetime_mod = py::module_::import("datetime");
     if (annotation.is(datetime_mod.attr("date")))
-        return std::make_shared<DB::DataTypeDate>();
+        return DB::make_intrusive<DB::DataTypeDate>();
     if (annotation.is(datetime_mod.attr("datetime")))
-        return std::make_shared<DB::DataTypeDateTime64>(6);
+        return DB::make_intrusive<DB::DataTypeDateTime64>(6);
 
     auto numpy_result = fromNumpyType(annotation);
     if (numpy_result)

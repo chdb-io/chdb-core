@@ -400,7 +400,7 @@ void validateChunksBeforeReserve(const arrow::ChunkedArray & arrow_column, Valid
 template <typename NumericType, typename VectorType = ColumnVector<NumericType>>
 static ColumnWithTypeAndName readColumnWithNumericData(const std::shared_ptr<arrow::ChunkedArray> & arrow_column, const String & column_name)
 {
-    auto internal_type = std::make_shared<DataTypeNumber<NumericType>>();
+    auto internal_type = make_intrusive<DataTypeNumber<NumericType>>();
     auto internal_column = internal_type->createColumn();
     auto & column_data = static_cast<VectorType &>(*internal_column).getData();
 
@@ -451,7 +451,7 @@ static ColumnWithTypeAndName readColumnWithDurationData(const std::shared_ptr<ar
     if (!interval_kind)
         throw Exception(ErrorCodes::UNKNOWN_TYPE, "Unsupported Arrow duration unit {}", static_cast<int>(duration_type.unit()));
 
-    auto internal_type = std::make_shared<DataTypeInterval>(IntervalKind(*interval_kind));
+    auto internal_type = make_intrusive<DataTypeInterval>(IntervalKind(*interval_kind));
     auto internal_column = internal_type->createColumn();
     auto & column_data = assert_cast<ColumnVector<Int64> &>(*internal_column).getData();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkArrowBuffer(chunk, sizeof(Int64), column_name); });
@@ -476,7 +476,7 @@ static ColumnWithTypeAndName readColumnWithDurationData(const std::shared_ptr<ar
 template <typename ArrowArray>
 static ColumnWithTypeAndName readColumnWithStringData(const std::shared_ptr<arrow::ChunkedArray> & arrow_column, const String & column_name)
 {
-    auto internal_type = std::make_shared<DataTypeString>();
+    auto internal_type = make_intrusive<DataTypeString>();
     auto internal_column = internal_type->createColumn();
     PaddedPODArray<UInt8> & column_chars = assert_cast<ColumnString &>(*internal_column).getChars();
     PaddedPODArray<UInt64> & column_offsets = assert_cast<ColumnString &>(*internal_column).getOffsets();
@@ -585,7 +585,7 @@ static ColumnWithTypeAndName readColumnWithStringData(const std::shared_ptr<arro
 template <typename ArrowView>
 static ColumnWithTypeAndName readColumnWithViewData(const std::shared_ptr<arrow::ChunkedArray> & arrow_column, const String & column_name)
 {
-    auto internal_type = std::make_shared<DataTypeString>();
+    auto internal_type = make_intrusive<DataTypeString>();
     auto internal_column = internal_type->createColumn();
     auto & column_str = assert_cast<ColumnString &>(*internal_column);
     auto & column_chars = column_str.getChars();
@@ -690,7 +690,7 @@ static ColumnWithTypeAndName readColumnWithJSONData(
     DataTypePtr type_hint,
     const FormatSettings & format_settings)
 {
-    const auto internal_type = type_hint ? type_hint : std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+    const auto internal_type = type_hint ? type_hint : make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
     const auto serialization = internal_type->getDefaultSerialization();
 
     auto internal_column = internal_type->createColumn();
@@ -832,7 +832,7 @@ static ColumnWithTypeAndName readColumnWithFixedStringData(const std::shared_ptr
 {
     const auto * fixed_type = assert_cast<arrow::FixedSizeBinaryType *>(arrow_column->type().get());
     size_t fixed_len = fixed_type->byte_width();
-    auto internal_type = std::make_shared<DataTypeFixedString>(fixed_len);
+    auto internal_type = make_intrusive<DataTypeFixedString>(fixed_len);
     auto internal_column = internal_type->createColumn();
     PaddedPODArray<UInt8> & column_chars = assert_cast<ColumnFixedString &>(*internal_column).getChars();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkedCastFixedSizeBinary(chunk, column_name); });
@@ -984,14 +984,14 @@ static ColumnWithTypeAndName readColumnWithDate32Data(const std::shared_ptr<arro
     if (type_hint && isNumber(type_hint))
     {
         /// If requested type is a number, read as raw number without checking if it's a valid date.
-        internal_type = std::make_shared<DataTypeInt32>();
+        internal_type = make_intrusive<DataTypeInt32>();
     }
     else if (type_hint && isDate(*type_hint))
     {
         /// Arrow date32 can represent days outside the Date range [0, 65535]. The later cast of the
         /// intermediate column to Date narrows the day number to UInt16 without checks, so validate
         /// the range here, honoring `date_time_overflow_behavior` the same way as the Date32 branch.
-        internal_type = std::make_shared<DataTypeInt32>();
+        internal_type = make_intrusive<DataTypeInt32>();
         check_date_range = true;
     }
     else if (type_hint && isDateTime(*type_hint))
@@ -1000,7 +1000,7 @@ static ColumnWithTypeAndName readColumnWithDate32Data(const std::shared_ptr<arro
         /// `date_time_overflow_behavior` does not reach it and a day number whose midnight does not
         /// fit into DateTime wraps to an unrelated timestamp. Validate the range here against the
         /// same [0, MAX_DATETIME_DAY_NUM] window that `ToDateTimeImpl` uses.
-        internal_type = std::make_shared<DataTypeDate32>();
+        internal_type = make_intrusive<DataTypeDate32>();
         check_datetime_range = true;
     }
     else if (type_hint && isDateTime64(*type_hint))
@@ -1011,12 +1011,12 @@ static ColumnWithTypeAndName readColumnWithDate32Data(const std::shared_ptr<arro
         const auto & dt64_type = assert_cast<const DataTypeDateTime64 &>(*type_hint);
         const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<DateTime64::NativeType>(dt64_type.getScale());
         std::tie(datetime64_min_day, datetime64_max_day) = getDateTime64DayNumRange(scale_multiplier, dt64_type.getTimeZone());
-        internal_type = std::make_shared<DataTypeDate32>();
+        internal_type = make_intrusive<DataTypeDate32>();
         check_datetime64_range = true;
     }
     else
     {
-        internal_type = std::make_shared<DataTypeDate32>();
+        internal_type = make_intrusive<DataTypeDate32>();
         check_date32_range = true;
     }
 
@@ -1086,7 +1086,7 @@ static ColumnWithTypeAndName readColumnWithDate32Data(const std::shared_ptr<arro
 /// Arrow stores Parquet::DATETIME in Int64, while ClickHouse stores DateTime in UInt32. Therefore, it should be checked before saving
 static ColumnWithTypeAndName readColumnWithDate64Data(const std::shared_ptr<arrow::ChunkedArray> & arrow_column, const String & column_name)
 {
-    auto internal_type = std::make_shared<DataTypeDateTime>();
+    auto internal_type = make_intrusive<DataTypeDateTime>();
     auto internal_column = internal_type->createColumn();
     auto & column_data = assert_cast<ColumnVector<UInt32> &>(*internal_column).getData();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkedCast<arrow::Date64Array>(chunk, column_name); });
@@ -1183,7 +1183,7 @@ static ColumnWithTypeAndName readColumnWithTimestampData(const std::shared_ptr<a
     if (timezone.empty() && empty_timezone_as_utc)
         timezone = "UTC";
     timezone = normalizeArrowTimezone(timezone);
-    auto internal_type = std::make_shared<DataTypeDateTime64>(scale, timezone);
+    auto internal_type = make_intrusive<DataTypeDateTime64>(scale, timezone);
     auto internal_column = internal_type->createColumn();
     auto & column_data = assert_cast<ColumnDecimal<DateTime64> &>(*internal_column).getData();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkedCast<arrow::TimestampArray>(chunk, column_name); });
@@ -1205,7 +1205,7 @@ static ColumnWithTypeAndName readColumnWithTimeData(const std::shared_ptr<arrow:
 {
     const auto & arrow_type = static_cast<const TimeType &>(*(arrow_column->type()));
     const UInt8 scale = arrow_type.unit() * 3;
-    auto internal_type = std::make_shared<DataTypeTime64>(scale);
+    auto internal_type = make_intrusive<DataTypeTime64>(scale);
     auto internal_column = internal_type->createColumn();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkedCast<TimeArray>(chunk, column_name); });
     internal_column->reserve(arrow_column->length());
@@ -1268,7 +1268,7 @@ static ColumnWithTypeAndName readColumnWithFloat16Data(const std::shared_ptr<arr
         for (size_t value_i = 0, length = static_cast<size_t>(chunk.length()); value_i < length; ++value_i)
             column_data.emplace_back(chunk.IsNull(value_i) ? 0 : convertFloat16ToFloat32(chunk.Value(value_i)));
     }
-    return {std::move(column), std::make_shared<DataTypeFloat32>(), column_name};
+    return {std::move(column), make_intrusive<DataTypeFloat32>(), column_name};
 }
 
 template <typename DecimalArray>
@@ -1546,7 +1546,7 @@ static ColumnPtr readOffsetsFromFixedArrowListColumn(const std::shared_ptr<arrow
 template <typename NumericType, typename VectorType = ColumnVector<NumericType>>
 static ColumnWithTypeAndName readColumnWithIndexesDataImpl(std::shared_ptr<arrow::ChunkedArray> & arrow_column, const String & column_name, Int64 default_value_index, NumericType dict_size, bool is_nullable)
 {
-    auto internal_type = std::make_shared<DataTypeNumber<NumericType>>();
+    auto internal_type = make_intrusive<DataTypeNumber<NumericType>>();
     auto internal_column = internal_type->createColumn();
     auto & column_data = static_cast<VectorType &>(*internal_column).getData();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkArrowBuffer(chunk, sizeof(NumericType), column_name); });
@@ -1812,7 +1812,7 @@ static ColumnWithTypeAndName readIPv6ColumnFromBinaryData(const std::shared_ptr<
         total_size += chunk_length;
     }
 
-    auto internal_type = std::make_shared<DataTypeIPv6>();
+    auto internal_type = make_intrusive<DataTypeIPv6>();
     auto internal_column = internal_type->createColumn();
     auto & ipv6_column = assert_cast<ColumnIPv6 &>(*internal_column);
     ipv6_column.reserve(total_size);
@@ -1847,7 +1847,7 @@ static ColumnWithTypeAndName readIPv6ColumnFromBinaryData(const std::shared_ptr<
 
 static ColumnWithTypeAndName readIPv4ColumnWithInt32Data(const std::shared_ptr<arrow::ChunkedArray> & arrow_column, const String & column_name)
 {
-    auto internal_type = std::make_shared<DataTypeIPv4>();
+    auto internal_type = make_intrusive<DataTypeIPv4>();
     auto internal_column = internal_type->createColumn();
     auto & column_data = assert_cast<ColumnIPv4 &>(*internal_column).getData();
     validateChunksBeforeReserve(*arrow_column, [&](const arrow::Array & chunk) { checkArrowBuffer(chunk, sizeof(IPv4), column_name); });
@@ -2077,7 +2077,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
             /// Correctly triggers the UUID reader for metadata-flagged columns.
             if (arrow_field && isUUIDField(*arrow_field))
             {
-                return readColumnWithUUIDFromFixedBinaryData(arrow_column, column_name, std::make_shared<DataTypeUUID>());
+                return readColumnWithUUIDFromFixedBinaryData(arrow_column, column_name, make_intrusive<DataTypeUUID>());
             }
 
             // Default fallback
@@ -2104,14 +2104,14 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
         {
             auto column = readColumnWithNumericData<UInt16>(arrow_column, column_name);
             if (type_hint && (isDateOrDate32(type_hint) || isDateTime(type_hint) || isDateTime64(type_hint)))
-                column.type = std::make_shared<DataTypeDate>();
+                column.type = make_intrusive<DataTypeDate>();
             return column;
         }
         case arrow::Type::UINT32:
         {
             auto column = readColumnWithNumericData<UInt32>(arrow_column, column_name);
             if (type_hint && (isDateOrDate32(type_hint) || isDateTime(type_hint) || isDateTime64(type_hint)))
-                column.type = std::make_shared<DataTypeDateTime>();
+                column.type = make_intrusive<DataTypeDateTime>();
             return column;
         }
         case arrow::Type::INT32:
@@ -2190,7 +2190,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
                         column_name, off.back(), key_column->size());
             }
             auto map_column = ColumnMap::create(key_column, value_column, offsets_column);
-            auto map_type = std::make_shared<DataTypeMap>(key_type, value_type);
+            auto map_type = make_intrusive<DataTypeMap>(key_type, value_type);
             return {std::move(map_column), std::move(map_type), column_name};
         }
         case arrow::Type::LIST:
@@ -2312,7 +2312,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
             }
             else
             {
-                array_type = std::make_shared<DataTypeArray>(nested_column.type);
+                array_type = make_intrusive<DataTypeArray>(nested_column.type);
             }
             /// Validate that the last offset matches the nested column size before constructing
             /// ColumnArray.  ColumnArray's constructor skips data->size() == last_offset when
@@ -2490,7 +2490,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
                 tuple_column = ColumnTuple::create(arrow_column->length());
             else
                 tuple_column = ColumnTuple::create(std::move(tuple_elements));
-            auto tuple_type = std::make_shared<DataTypeTuple>(std::move(tuple_types), std::move(tuple_names));
+            auto tuple_type = make_intrusive<DataTypeTuple>(std::move(tuple_types), std::move(tuple_names));
             return {tuple_column, tuple_type, column_name};
         }
         case arrow::Type::DICTIONARY:
@@ -2536,7 +2536,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
                     }
                 }
 
-                auto lc_type = std::make_shared<DataTypeLowCardinality>(is_lc_nullable ? makeNullable(dict_column.type) : dict_column.type);
+                auto lc_type = make_intrusive<DataTypeLowCardinality>(is_lc_nullable ? makeNullable(dict_column.type) : dict_column.type);
                 auto tmp_lc_column = lc_type->createColumn();
                 auto tmp_dict_column = IColumn::mutate(assert_cast<ColumnLowCardinality *>(tmp_lc_column.get())->getDictionaryPtr());
                 dynamic_cast<IColumnUnique *>(tmp_dict_column.get())->uniqueInsertRangeFrom(*dict_column.column, 0, dict_column.column->size());
@@ -2565,7 +2565,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
             auto arrow_indexes_column = std::make_shared<arrow::ChunkedArray>(indexes_array);
             auto indexes_column = readColumnWithIndexesData(arrow_indexes_column, dict_info.default_value_index, dict_info.dictionary_size, is_lc_nullable);
             auto lc_column = ColumnLowCardinality::create(dict_info.values->column, indexes_column, /*is_shared=*/true);
-            auto lc_type = std::make_shared<DataTypeLowCardinality>(is_lc_nullable ? makeNullable(dict_info.values->type) : dict_info.values->type);
+            auto lc_type = make_intrusive<DataTypeLowCardinality>(is_lc_nullable ? makeNullable(dict_info.values->type) : dict_info.values->type);
             return {std::move(lc_column), std::move(lc_type), column_name};
         }
 #    define DISPATCH(ARROW_NUMERIC_TYPE, CPP_NUMERIC_TYPE) \
@@ -2601,7 +2601,7 @@ static ColumnWithTypeAndName readNonNullableColumnFromArrowColumn(
             // TODO: read JSON as a string?
         case arrow::Type::NA:
         {
-            auto type = std::make_shared<DataTypeNothing>();
+            auto type = make_intrusive<DataTypeNothing>();
             auto column = ColumnNothing::create(arrow_column->length());
             return {std::move(column), type, column_name};
         }
@@ -2716,7 +2716,7 @@ static ColumnWithTypeAndName readColumnFromArrowColumn(
             return {};
 
         auto nullmap_column = readByteMapFromArrowColumn(arrow_column, column_name);
-        auto nullable_type = std::make_shared<DataTypeNullable>(std::move(nested_column.type));
+        auto nullable_type = make_intrusive<DataTypeNullable>(std::move(nested_column.type));
         auto nullable_column = ColumnNullable::create(nested_column.column, nullmap_column);
 
         return {std::move(nullable_column), std::move(nullable_type), column_name};

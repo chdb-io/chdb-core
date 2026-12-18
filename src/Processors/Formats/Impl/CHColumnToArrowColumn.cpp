@@ -206,7 +206,7 @@ namespace DB
     }
 
     static std::shared_ptr<arrow::Buffer> nullBytemapToArrowBitmap(
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & column_name,
         const String & format_name,
         size_t start,
@@ -249,7 +249,7 @@ namespace DB
         Builder & builder,
         const ColumnPtr & write_column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         const CHColumnToArrowColumn::Settings & settings,
         bool as_text,
@@ -299,7 +299,7 @@ namespace DB
     static void fillArrowArrayWithJSONColumnData(
         ColumnPtr write_column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -330,7 +330,7 @@ namespace DB
     static void fillArrowArrayWithOpaqueColumnData(
         ColumnPtr write_column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         const CHColumnToArrowColumn::Settings & settings,
         arrow::ArrayBuilder* array_builder,
@@ -352,7 +352,7 @@ namespace DB
     }
 
     /// Invert values since Arrow interprets 1 as a non-null value, while CH as a null
-    static PaddedPODArray<UInt8> revertNullByteMap(const PaddedPODArray<UInt8> * null_bytemap, size_t start, size_t end)
+    static PaddedPODArray<UInt8> revertNullByteMap(const PaddedSpan<const UInt8> * null_bytemap, size_t start, size_t end)
     {
         PaddedPODArray<UInt8> res;
         if (!null_bytemap)
@@ -367,13 +367,13 @@ namespace DB
     template <typename NumericType, typename ArrowBuilderType>
     static void fillArrowArrayWithNumericColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
         size_t end)
     {
-        const PaddedPODArray<NumericType> & internal_data = assert_cast<const ColumnVector<NumericType> &>(*write_column).getData();
+        const PaddedSpan<const NumericType> internal_data = assert_cast<const ColumnVector<NumericType> &>(*write_column).getData();
         ArrowBuilderType & builder = assert_cast<ArrowBuilderType &>(*array_builder);
         arrow::Status status;
 
@@ -397,13 +397,13 @@ namespace DB
 
     static void fillArrowArrayWithBoolColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
         size_t end)
     {
-        const PaddedPODArray<UInt8> & internal_data = assert_cast<const ColumnVector<UInt8> &>(*write_column).getData();
+        const PaddedSpan<const UInt8> internal_data = assert_cast<const ColumnVector<UInt8> &>(*write_column).getData();
         arrow::BooleanBuilder & builder = assert_cast<arrow::BooleanBuilder &>(*array_builder);
         arrow::Status status;
 
@@ -417,7 +417,7 @@ namespace DB
     static void fillArrowArrayWithDateTime64ColumnData(
         const DataTypePtr & type,
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -504,7 +504,7 @@ namespace DB
     static void fillArrowArrayWithTime64ColumnData(
         const DataTypePtr & type,
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder * array_builder,
         size_t start,
@@ -593,7 +593,7 @@ namespace DB
 
     static void fillArrowArrayWithUUIDColumnData(
         const ColumnPtr & column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder * array_builder,
         size_t start,
@@ -639,7 +639,7 @@ namespace DB
         const String & column_name,
         ColumnPtr column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -694,7 +694,7 @@ namespace DB
     static std::shared_ptr<arrow::Array> buildArrowDenseUnionArrayWithVariantColumnData(
         const ColumnVariant & column,
         const DataTypeVariant & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         size_t start,
         size_t end,
@@ -847,7 +847,7 @@ namespace DB
         const String & column_name,
         const ColumnPtr & column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -901,7 +901,7 @@ namespace DB
     requires (std::integral<From> && std::integral<To>)
     static PaddedPODArray<To> extractIndexes(ColumnPtr column, size_t start, size_t end, bool shift)
     {
-        const PaddedPODArray<From> & data = assert_cast<const ColumnVector<From> *>(column.get())->getData();
+        const PaddedSpan<const From> data = assert_cast<const ColumnVector<From> *>(column.get())->getData();
         PaddedPODArray<To> result;
         result.reserve(end - start);
 
@@ -954,8 +954,8 @@ namespace DB
     template <typename IndexesType, typename MappingType>
     static PaddedPODArray<Int64> extractIndexesWithRemapping(ColumnPtr indexes, ColumnPtr mapping, size_t start, size_t end, bool shift)
     {
-        const PaddedPODArray<IndexesType> & indexes_data = assert_cast<const ColumnVector<IndexesType> *>(indexes.get())->getData();
-        const PaddedPODArray<MappingType> & mapping_data = assert_cast<const ColumnVector<MappingType> *>(mapping.get())->getData();
+        const PaddedSpan<const IndexesType> indexes_data = assert_cast<const ColumnVector<IndexesType> *>(indexes.get())->getData();
+        const PaddedSpan<const MappingType> mapping_data = assert_cast<const ColumnVector<MappingType> *>(mapping.get())->getData();
         PaddedPODArray<Int64> result;
         result.reserve(end - start);
         std::transform(indexes_data.begin() + start, indexes_data.begin() + end, std::back_inserter(result), [&](IndexesType value) { return mapping_data[Int64(value)] - shift; });
@@ -1015,7 +1015,7 @@ namespace DB
         const String & column_name,
         const ColumnPtr & column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -1068,7 +1068,7 @@ namespace DB
         const String & column_name,
         const ColumnPtr & column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -1095,7 +1095,7 @@ namespace DB
         const String & column_name,
         const ColumnPtr & column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> *,
+        const PaddedSpan<const UInt8> *,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -1174,7 +1174,7 @@ namespace DB
         const String & column_name,
         const ColumnPtr & column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -1200,7 +1200,7 @@ namespace DB
     template <typename ColumnType, typename ArrowBuilder>
     static void fillArrowArrayWithStringColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -1241,7 +1241,7 @@ namespace DB
 
     static void fillArrowArrayWithFixedStringColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -1262,7 +1262,7 @@ namespace DB
 
     static void fillArrowArrayWithIPv6ColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -1283,7 +1283,7 @@ namespace DB
 
     static void fillArrowArrayWithIPv4ColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -1300,14 +1300,14 @@ namespace DB
 
     static void fillArrowArrayWithDateColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
         size_t end,
         bool as_uint16)
     {
-        const PaddedPODArray<UInt16> & internal_data = assert_cast<const ColumnVector<UInt16> &>(*write_column).getData();
+        const PaddedSpan<const UInt16> internal_data = assert_cast<const ColumnVector<UInt16> &>(*write_column).getData();
 
         if (as_uint16)
         {
@@ -1363,7 +1363,7 @@ namespace DB
 
     static void fillArrowArrayWithDateTimeColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -1411,13 +1411,13 @@ namespace DB
 
     static void fillArrowArrayWithDate32ColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
         size_t end)
     {
-        const PaddedPODArray<Int32> & internal_data = assert_cast<const ColumnVector<Int32> &>(*write_column).getData();
+        const PaddedSpan<const Int32> internal_data = assert_cast<const ColumnVector<Int32> &>(*write_column).getData();
         arrow::Date32Builder & builder = assert_cast<arrow::Date32Builder &>(*array_builder);
         arrow::Status status;
 
@@ -1441,13 +1441,13 @@ namespace DB
 
     static void fillArrowArrayWithTimeColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
         size_t end)
     {
-        const PaddedPODArray<Int32> & internal_data = assert_cast<const ColumnVector<Int32> &>(*write_column).getData();
+        const PaddedSpan<const Int32> internal_data = assert_cast<const ColumnVector<Int32> &>(*write_column).getData();
         arrow::Time32Builder & builder = assert_cast<arrow::Time32Builder &>(*array_builder);
         arrow::Status status;
         const Int64 units_per_day = arrowTimeUnitsPerDay(std::static_pointer_cast<arrow::Time32Type>(builder.type())->unit());
@@ -1482,7 +1482,7 @@ namespace DB
     template <typename DataType, typename FieldType, typename ArrowDecimalType, typename ArrowBuilder>
     static void fillArrowArrayWithDecimalColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         const String & format_name,
         size_t start,
@@ -1521,7 +1521,7 @@ namespace DB
     template <typename ColumnType>
     static void fillArrowArrayWithBigIntegerColumnData(
         ColumnPtr write_column,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         const String & format_name,
         arrow::ArrayBuilder* array_builder,
         size_t start,
@@ -1544,7 +1544,7 @@ namespace DB
         const String & column_name,
         ColumnPtr column,
         const DataTypePtr & column_type,
-        const PaddedPODArray<UInt8> * null_bytemap,
+        const PaddedSpan<const UInt8> * null_bytemap,
         arrow::ArrayBuilder * array_builder,
         String format_name,
         size_t start,
@@ -1565,7 +1565,7 @@ namespace DB
                 ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
                 DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(column_type.get())->getNestedType();
                 const ColumnPtr & null_column = column_nullable->getNullMapColumnPtr();
-                const PaddedPODArray<UInt8> & bytemap = assert_cast<const ColumnVector<UInt8> &>(*null_column).getData();
+                const PaddedSpan<const UInt8> bytemap = assert_cast<const ColumnVector<UInt8> &>(*null_column).getData();
                 arrow_array = fillArrowArray(column_name, nested_column, nested_type, &bytemap, array_builder, format_name, start, end, settings, dictionary_values);
                 break;
             }
