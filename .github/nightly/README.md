@@ -4,7 +4,7 @@ Three workflows keep `main` close to ClickHouse master and publish what it build
 
 | Workflow | When | What it does |
 |---|---|---|
-| `daily_sync.yml` | 22:17 UTC, Sunday to Thursday (06:17 in Beijing, Monday to Friday), or by hand | Applies the ClickHouse master diff since `UPSTREAM_COMMIT`, builds and tests it, and opens a pull request |
+| `daily_sync.yml` | 22:17 UTC every day (06:17 in Beijing), or by hand | Applies the ClickHouse master diff since `UPSTREAM_COMMIT`, builds and tests it, and opens a pull request |
 | `nightly_publish.yml` | After main's build of each merged sync pull request | Finishes the `nightly` pre-release that build uploads its wheels to, adds the chdb nightly, stores the night in S3 and updates the dashboard |
 | `nightly_api.yml` | When `api/` or `nightly_data.py` changes on main, or by hand | Deploys the nightly API, the chDB Lambda function the dashboard reads |
 
@@ -14,9 +14,21 @@ They stay off until their repository variables are set (below).
 
 1. Pick the target: the newest ClickHouse master commit whose `MasterCI` status is
    success, usually a few hours behind HEAD. With no green commit in 24 hours it
-   takes HEAD and lets chDB's CI decide. On its way past a release branch point,
-   the master commit tagged `v(X.Y+1).1.1-new` where upstream forks line X.Y, it
-   stops there, so `main` has a commit synced to exactly that point.
+   takes HEAD and lets chDB's CI decide. Around a release it leaves master for the
+   release line (`choose_target` in `daily_sync.py`):
+   - On its way past a release branch point, the master commit tagged
+     `v(X.Y+1).1.1-new` where upstream forks line X.Y, it goes to the line's newest
+     stable release (`vX.Y.N.M-stable`, or `-lts`) if upstream has published one,
+     and else stops at the branch point.
+   - At a branch point it waits, opening no pull request, until the line's first
+     stable release comes out, however long that takes, then goes to the newest
+     one: a pull request of the release's backports only.
+   - From a release it goes back to master.
+
+   So `main` gets a commit synced to exactly a stable release of each line, which
+   chDB's release of that line is tagged on (below). The pull request's title ends
+   with what it stops at: `Sync ClickHouse master up to <commit> [X.Y branch point]`
+   and `Sync ClickHouse up to vX.Y.N.M-stable [X.Y release]`.
 2. Apply `git diff UPSTREAM_COMMIT..target` to the paths chDB keeps, with
    `git apply --3way`. The path rules live in
    `.agents/skills/sync-clickhouse-baseline/scripts/sync_preflight.py`: files chDB
@@ -88,11 +100,12 @@ the finished sync there (no sync pull request is open when a sync is blocked).
 
 ## Monthly release
 
-Not automated here. A person cuts the release branch from the `main` commit whose
-`UPSTREAM_COMMIT` is the line's branch point (the daily sync always stops there),
-applies the line's patches up to its first stable tag with the
-`sync-clickhouse-baseline` process, and tags `vX.Y.0` on that branch. Release
-branches are never merged back into `main`.
+Not automated here. The daily sync brings `main` to a stable release of each line
+(step 1 of the daily sync): the merge of the pull request titled
+`Sync ClickHouse up to vX.Y.N.M-stable [X.Y release]` is the `main` commit whose
+`UPSTREAM_COMMIT` is that release. A person tags chDB's `vX.Y.0` on it. The next
+sync takes `main` back to master, so tag it before merging that one, or tag the
+earlier commit afterwards.
 
 ## Nightly builds
 
