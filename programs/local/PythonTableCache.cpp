@@ -269,10 +269,20 @@ UInt64 PythonTableCache::findQueryableObjFromQuery(const String & query_str, con
 
         if (py::isinstance<py::dict>(explicit_tables))
         {
-            auto d = py::reinterpret_borrow<py::dict>(explicit_tables);
-            local_bindings.reserve(static_cast<size_t>(py::len(d)));
-            for (const auto & item : d)
-                bind_entry(item.first, item.second);
+            /// A snapshot that owns its items, taken under the dict's lock: iterating the dict itself hands out borrowed
+            /// references, which another thread changing the dict (in a free-threaded build), or the Python code that
+            /// bind_entry runs, can free.
+            auto items = py::reinterpret_steal<py::list>(PyDict_Items(explicit_tables.ptr()));
+            if (!items)
+                throw py::error_already_set();
+            local_bindings.reserve(items.size());
+            for (const auto & item : items)
+            {
+                auto pair = py::reinterpret_borrow<py::tuple>(item);
+                py::object key = pair[0];
+                py::object value = pair[1];
+                bind_entry(key, value);
+            }
         }
         else if (py::hasattr(explicit_tables, "items"))
         {
