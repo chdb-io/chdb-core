@@ -302,13 +302,18 @@ private:
             archive_read_support_filter_lz4(archive);
             archive_read_support_filter_zstd(archive);
             archive_read_support_filter_lzma(archive);
-            // Support tar, 7zip and zip
+            // Support tar and 7zip. Zip archives are read by `ZipArchiveReader`, and the zip format of libarchive is not linked.
             archive_read_support_format_tar(archive);
             archive_read_support_format_7zip(archive);
+<<<<<<< ours
             archive_read_support_format_zip(archive);
 #if defined(OS_WINDOWS)
             setTarHeaderCharsetToUTF8(archive);
 #endif
+||||||| base
+            archive_read_support_format_zip(archive);
+=======
+>>>>>>> theirs
 
             archive_read_set_seek_callback(archive, StreamInfo::seek);
             if (archive_read_open(archive, read_stream_, nullptr, StreamInfo::read, nullptr) != ARCHIVE_OK)
@@ -344,9 +349,10 @@ private:
             archive_read_support_filter_lz4(archive);
             archive_read_support_filter_zstd(archive);
             archive_read_support_filter_lzma(archive);
-            // Support tar, 7zip and zip
+            // Support tar and 7zip. Zip archives are read by `ZipArchiveReader`, and the zip format of libarchive is not linked.
             archive_read_support_format_tar(archive);
             archive_read_support_format_7zip(archive);
+<<<<<<< ours
             archive_read_support_format_zip(archive);
 #if defined(OS_WINDOWS)
             setTarHeaderCharsetToUTF8(archive);
@@ -354,6 +360,10 @@ private:
             /// UTF-8 path would not be found. The wide-char variant takes it as UTF-16.
             if (archive_read_open_filename_w(archive, pathFromString(path_to_archive_).c_str(), 10240) != ARCHIVE_OK)
 #else
+||||||| base
+            archive_read_support_format_zip(archive);
+=======
+>>>>>>> theirs
             if (archive_read_open_filename(archive, path_to_archive_.c_str(), 10240) != ARCHIVE_OK)
 #endif
                 throw Exception(

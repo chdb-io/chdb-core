@@ -125,9 +125,18 @@ if (OS_WASM)
     # bottom of the top-level `CMakeLists.txt` would be handed `emcc` as its host compiler.
     # Upstream turns Arrow and Parquet off with it; chdb keeps Parquet, see the format block below.
     set (ENABLE_PROTOBUF OFF CACHE INTERNAL "")
+<<<<<<< ours
     # Its `kj` library uses `fallocate` and friends unconditionally in its POSIX branch,
     # which the Emscripten libc does not provide.
     set (ENABLE_CAPNP OFF CACHE INTERNAL "")
+||||||| base
+    # Its `kj` library uses `fallocate` and friends unconditionally in its POSIX branch,
+    # which the Emscripten libc does not provide.
+    set (ENABLE_CAPNP OFF CACHE INTERNAL "")
+    set (ENABLE_PARQUET OFF CACHE INTERNAL "")
+=======
+    set (ENABLE_PARQUET OFF CACHE INTERNAL "")
+>>>>>>> theirs
     set (ENABLE_ARROW_FLIGHT OFF CACHE INTERNAL "")
     set (ENABLE_HDFS OFF CACHE INTERNAL "")
     set (ENABLE_MYSQL OFF CACHE INTERNAL "")

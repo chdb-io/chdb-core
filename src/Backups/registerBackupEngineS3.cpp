@@ -15,6 +15,7 @@
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
 #include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 
 namespace DB::S3AuthSetting
@@ -94,14 +95,26 @@ namespace
         {
             location.uri = location.collection->get<String>("url");
             if (location.collection->has("filename"))
+<<<<<<< ours
                 location.uri = appendObjectStorageKeySegment(location.uri, location.collection->get<String>("filename"));
+||||||| base
+                location.uri = std::filesystem::path(location.uri) / location.collection->get<String>("filename");
+=======
+                location.uri = appendFilenameToNamedCollectionURL(location.uri, location.collection->get<String>("filename"));
+>>>>>>> theirs
 
             if (args.size() > 1)
                 throw Exception(
                     ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                     "Backup S3 requires 1 or 2 arguments: named_collection, [filename]");
             if (args.size() == 1)
+<<<<<<< ours
                 location.uri = appendObjectStorageKeySegment(location.uri, args[0].safeGet<String>());
+||||||| base
+                location.uri = std::filesystem::path(location.uri) / args[0].safeGet<String>();
+=======
+                location.uri = appendFilenameToNamedCollectionURL(location.uri, args[0].safeGet<String>());
+>>>>>>> theirs
         }
         else
         {
