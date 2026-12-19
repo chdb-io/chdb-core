@@ -227,10 +227,10 @@ class ReleaseTargets(unittest.TestCase):
                  "+refs/tags/v27.1.1.1-new:refs/upstream-tags/v27.1.1.1-new", cwd=self.work)
         self.green = lambda: (self.after, "newest master commit that passed MasterCI")
 
-    def choose(self, base, days=0):
+    def choose(self, base, days=0, closed=set):
         now = time.time() + days * 86400
         with unittest.mock.patch.object(sync.time, "time", return_value=now):
-            return sync.choose_target(self.work, base, self.green)
+            return sync.choose_target(self.work, base, self.green, closed)
 
     def test_before_the_release(self):
         target, reason, tag = self.choose(self.before)
@@ -249,6 +249,29 @@ class ReleaseTargets(unittest.TestCase):
         self.assertEqual(self.choose(self.before), expected)  # straight past the branch point to the release
         self.assertEqual(self.choose(self.point), expected)
         self.assertEqual(self.choose(self.second), (*self.green(), ""))  # from the release, back to master
+
+    def test_declined_release(self):
+        """A line whose sync to its release was closed without merging is skipped: back to master."""
+        self.git("tag", "v26.12.1.5-stable", self.first)
+        declined = lambda: {"26.12"}  # noqa: E731
+        target, reason, tag = self.choose(self.point, closed=declined)
+        self.assertEqual((target, tag), (self.after, ""))  # from the branch point, on with master
+        self.assertIn("26.12's stable release was closed without merging", reason)
+        self.assertEqual(self.choose(self.before, closed=declined), (*self.green(), ""))  # doesn't stop on the way
+        self.assertEqual(self.choose(self.point, closed=lambda: {"26.11"})[2], "v26.12.1.5-stable")  # another line
+
+    def test_skipped_lines(self):
+        prs = [
+            {"title": "Sync ClickHouse up to v26.12.1.5-stable [26.12 release]", "mergedAt": None,
+             "headRepositoryOwner": {"login": "chdb-io"}},
+            {"title": "Sync ClickHouse up to v26.11.3.1-stable [26.11 release]", "mergedAt": "2026-11-30T00:00:00Z",
+             "headRepositoryOwner": {"login": "chdb-io"}},  # merged: not declined
+            {"title": "Sync ClickHouse up to v26.10.2.1-stable [26.10 release]", "mergedAt": None,
+             "headRepositoryOwner": {"login": "someone"}},  # not this repository's sync branch
+            {"title": "Sync ClickHouse master up to fd8a560aefc [26.12 branch point]", "mergedAt": None,
+             "headRepositoryOwner": {"login": "chdb-io"}},  # a branch point, not a release
+        ]
+        self.assertEqual(sync.skipped_lines(prs, "chdb-io"), {"26.12"})
 
 
 def git_in(cwd: Path, *args, stdin=None) -> str:
