@@ -26,7 +26,10 @@ class TestQueryStatistics(unittest.TestCase):
         ret = chdb.query("SELECT * FROM file('.test.csv', CSV)", "CSV")
         self.assertEqual(ret.rows_read(), N)
         self.assertGreater(ret.elapsed(), 0.000001)
-        self.assertEqual(ret.bytes_read(), 27000)
+        # Three Nullable(Int64) columns of 8 bytes per row. They hold no NULLs, and since
+        # ClickHouse 26.12 a Nullable column without NULLs has no null map (ClickHouse#125013),
+        # so there is no extra byte per row and column.
+        self.assertEqual(ret.bytes_read(), 24000)
         print(f"SQL read {ret.rows_read()} rows, {ret.bytes_read()} bytes, elapsed {ret.elapsed()} seconds")
 
     @unittest.skip("skipped")

@@ -99,7 +99,9 @@ std::unique_ptr<ColumnView> ColumnView::build(ColumnPtr column, DataTypePtr type
     if (type->isNullable())
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
-        view->null_map = reinterpret_cast<const uint8_t *>(nullable.getNullMapData().data());
+        /// The C API promises a byte per row for every Nullable type, so a column without a null map
+        /// (which has no NULLs) gets zeros that live as long as the process.
+        view->null_map = reinterpret_cast<const uint8_t *>(nullable.getNullMapRawDataOrZeros());
         column = nullable.getNestedColumnPtr();
         type = removeNullable(type);
     }

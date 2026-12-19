@@ -8,6 +8,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
 #include <Poco/URI.h>
@@ -154,6 +155,12 @@ void StorageWasmWebConfiguration::fromAST(ASTs & args, ContextPtr context, bool 
 
     path = key_prefix;
     setPaths({path});
+}
+
+SecretArgumentsSpec StorageWasmWebConfiguration::getSecretArgumentsSpec() const
+{
+    /// The arguments have the shape of the `S3` engine's (see `fromAST`): what `DatabaseDataLake` passes for a table.
+    return s3TableEngineSecretArguments();
 }
 
 void StorageWasmWebConfiguration::fromNamedCollection(const NamedCollection &, ContextPtr)

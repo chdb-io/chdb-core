@@ -110,6 +110,7 @@ extern const SettingsUInt64 max_parser_depth;
 #include <Poco/SimpleFileChannel.h>
 #include <Poco/String.h>
 #include <Poco/Util/XMLConfiguration.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getLocalConfigPath.h>
 #include <Common/CurrentMetrics.h>
@@ -1056,13 +1057,6 @@ void EmbeddedServer::cleanup()
     catch (...) {}
 }
 
-static ConfigurationPtr getConfigurationFromXMLString(const char * xml_data)
-{
-    std::stringstream ss{std::string{xml_data}}; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::XML::InputSource input_source{ss};
-    return {new Poco::Util::XMLConfiguration{&input_source}};
-}
-
 /// The built-in users XML is a compile-time constant, so parse it once per process rather
 /// than once per engine start. chdb starts and stops the engine repeatedly inside one
 /// process, and each parse left its Poco name pool behind -- 40,736 bytes per start, the
@@ -1071,7 +1065,7 @@ static ConfigurationPtr getConfigurationFromXMLString(const char * xml_data)
 /// AccessControl, and nothing outside Context reads it back.
 static ConfigurationPtr getDefaultUsersConfiguration(const char * xml_data)
 {
-    static ConfigurationPtr default_users_config = getConfigurationFromXMLString(xml_data);
+    static ConfigurationPtr default_users_config = ConfigHelper::createFromXMLString(xml_data);
     return default_users_config;
 }
 
