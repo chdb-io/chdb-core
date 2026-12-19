@@ -24,6 +24,10 @@ They stay off until their repository variables are set (below).
      stable release comes out, however long that takes, then goes to the newest
      one: a pull request of the release's backports only.
    - From a release it goes back to master.
+   - To skip a line's release, close its `[X.Y release]` pull request without
+     merging it. The next sync then goes back to master from the branch point, and
+     doesn't stop at that line's branch point or propose its release again. A
+     sync to the release can still be started by hand, with the tag as `target`.
 
    So `main` gets a commit synced to exactly a stable release of each line, which
    chDB's release of that line is tagged on (below). The pull request's title ends

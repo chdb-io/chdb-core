@@ -250,8 +250,8 @@ def parse_tags(ls_remote: str) -> dict[str, str]:
     return tags
 
 
-def next_branch_point(work: Path, base: str, target: str) -> tuple[str, str] | None:
-    """The oldest release branch point past base that target reaches, if any.
+def next_branch_point(work: Path, base: str, target: str, skip=lambda line: False) -> tuple[str, str] | None:
+    """The oldest release branch point past base that target reaches, if any, leaving out the lines skip() names.
 
     Upstream forks release branch X.Y off master at the commit it tags
     v(X.Y+1).1.1-new, so the daily sync does not go past it (see choose_target).
@@ -265,7 +265,8 @@ def next_branch_point(work: Path, base: str, target: str) -> tuple[str, str] | N
     fetched = set(ugit(work, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/upstream-tags/").split())
     out = ugit(work, "ls-remote", "--tags", "origin", "refs/tags/v*.1.1-new*")
     for tag, sha in sorted(parse_tags(out).items(), key=lambda point: version_key(point[0])):
-        if tag in fetched and is_ancestor(work, sha, target) and not is_ancestor(work, sha, base):
+        if tag in fetched and is_ancestor(work, sha, target) and not is_ancestor(work, sha, base) \
+                and not skip(line_of(tag)):
             return tag, sha
     return None
 
@@ -274,6 +275,26 @@ def line_of(branch_point: str) -> str:
     """The release line a branch point forks: v27.1.1.1-new forks 26.12, v26.12.1.1-new forks 26.11."""
     year, month = version_key(branch_point)[:2]
     return f"{year - 1}.12" if month == 1 else f"{year}.{month - 1}"
+
+
+def skipped_lines(prs: list[dict], owner: str) -> set[str]:
+    """The release lines whose sync to a stable release a person closed without merging, from the sync's closed
+    pull requests (their title, mergedAt and headRepositoryOwner)."""
+    lines = set()
+    for pr in prs:
+        found = re.search(r"\[(\d+\.\d+) release\]$", pr.get("title") or "")
+        if found and not pr.get("mergedAt") and (pr.get("headRepositoryOwner") or {}).get("login") == owner:
+            lines.add(found[1])
+    return lines
+
+
+def closed_releases() -> set[str]:
+    """skipped_lines() of this repository's sync pull requests."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "chdb-io/chdb-core")
+    out = run(["gh", "pr", "list", "--repo", repo, "--head", os.environ.get("SYNC_BRANCH", "sync/clickhouse-master"),
+               "--base", "main", "--state", "closed", "--limit", "100",
+               "--json", "title,mergedAt,headRepositoryOwner"]).stdout
+    return skipped_lines(json.loads(out or "[]"), repo.split("/")[0])
 
 
 def newest_release(work: Path, line: str, point: str, base: str) -> tuple[str, str] | None:
@@ -291,7 +312,7 @@ def newest_release(work: Path, line: str, point: str, base: str) -> tuple[str, s
     return None
 
 
-def choose_target(work: Path, base: str, green) -> tuple[str, str, str]:
+def choose_target(work: Path, base: str, green, closed=set) -> tuple[str, str, str]:
     """The upstream commit to sync to, why, and the tag it is, if any: a stable release, or a branch point.
 
     green() gives the newest master commit that passed MasterCI, and why. Main
@@ -304,18 +325,29 @@ def choose_target(work: Path, base: str, green) -> tuple[str, str, str]:
       to the newest one.
     - From a release it goes back to master.
 
+    closed() gives the lines whose release a person declined: their sync to it was closed without merging. Such
+    a line is skipped: from its branch point the sync goes back to master, and on the way past it doesn't stop.
     chDB's release of the line is tagged on the main commit synced to the release.
     """
+    declined = []
+
+    def skip(line: str) -> bool:
+        if not declined:
+            declined.append(closed())  # one query, only when a branch point is in play
+        return line in declined[0]
+
     points = parse_tags(ugit(work, "ls-remote", "--tags", "origin", "refs/tags/v*.1.1-new*"))
     here = next((tag for tag, sha in points.items() if sha == base), None)
-    if here:
+    if here and not skip(line_of(here)):
         line = line_of(here)
         release = newest_release(work, line, base, base)
         if release:
             return release[1], f"the newest stable release of {line}, {release[0]}", release[0]
         return base, f"waiting at the branch point tagged {here} for the first stable release of {line}", ""
     target, reason = green()
-    point = next_branch_point(work, base, target)
+    if here:
+        reason = f"the sync to {line_of(here)}'s stable release was closed without merging, so back to master: {reason}"
+    point = next_branch_point(work, base, target, skip)
     if not point:
         return target, reason, ""
     tag, sha = point
@@ -334,7 +366,7 @@ def cmd_target(args) -> int:
         target = ugit(work, "rev-parse", "--verify", f"{args.override}^{{commit}}").strip()
         reason = "requested by the person who started the run"
     else:
-        target, reason, tag = choose_target(work, base, lambda: pick_green(work))
+        target, reason, tag = choose_target(work, base, lambda: pick_green(work), closed_releases)
 
     on_master = is_ancestor(work, base, UPSTREAM_MASTER)
     if target == base or (on_master and is_ancestor(work, target, base)):
