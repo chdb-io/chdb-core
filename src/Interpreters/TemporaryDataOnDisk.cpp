@@ -338,8 +338,8 @@ public:
 
     std::unique_ptr<WriteBuffer> write() override
     {
-        /// chdb_spec: a `:memory:` engine creates its temporary directory only when something spills (see
-        /// setupTmpPath in Context.cpp). TemporaryFileOnDisk creates it, but external aggregation writes here.
+        /// chdb_spec: an engine without a persistent root creates its temporary directory only when something
+        /// spills (see setupTmpPath in Context.cpp), and every spill of a query or a merge writes here.
         disk->createDirectories("");
         return disk->writeFile(path_to_file, buffer_size);
     }
