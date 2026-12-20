@@ -46,7 +46,7 @@ copyright = '{0}, {1}'.format(year, author)
 if chdb and hasattr(chdb, '__version__'):
     version = release = chdb.__version__
 else:
-    version = release = '26.11.1'
+    version = release = '26.12.0'
 
 github_repo_url = 'https://github.com/chdb-io/chdb-core'
 
