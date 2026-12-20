@@ -553,9 +553,11 @@ std::optional<TextIndexPositionsFile> TextIndexPositionsFile::find(
     if (index_format.version != 2)
         return std::nullopt;
 
+    /// chdb: the parameter is not named `substream`: clang 21 (upstream requires 22) takes it for a shadow of the field
+    /// in this static member function (-Wshadow-uncaptured-local).
     const auto positions_substream = std::ranges::find_if(
         index_format.substreams,
-        [](const auto & substream) { return substream.type == MergeTreeIndexSubstream::Type::TextIndexPositions; });
+        [](const auto & candidate) { return candidate.type == MergeTreeIndexSubstream::Type::TextIndexPositions; });
 
     if (positions_substream == index_format.substreams.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index.index.name);

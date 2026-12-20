@@ -11,12 +11,8 @@
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-<<<<<<< ours
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
-||||||| base
-=======
 #include <Common/getNumberOfCPUCoresToUse.h>
->>>>>>> theirs
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 

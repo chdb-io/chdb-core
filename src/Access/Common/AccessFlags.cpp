@@ -509,13 +509,15 @@ AccessFlags AccessFlags::allSourceFlags() { return Helper::instance().getSourceF
 
 AccessFlags AccessFlags::allDeprecatedSourceFlags()
 {
+    /// chdb: the local is not named `flags`: clang 21 (upstream requires 22) takes it for a shadow of the field in this
+    /// static member function (-Wshadow-uncaptured-local).
     static const AccessFlags res = []
     {
-        AccessFlags flags = AccessType::SOURCES;
-#define ADD_DEPRECATED_SOURCE_FLAG(name, alias) flags |= AccessType::name;
+        AccessFlags deprecated_flags = AccessType::SOURCES;
+#define ADD_DEPRECATED_SOURCE_FLAG(name, alias) deprecated_flags |= AccessType::name;
         APPLY_FOR_SOURCE(ADD_DEPRECATED_SOURCE_FLAG)
 #undef ADD_DEPRECATED_SOURCE_FLAG
-        return flags;
+        return deprecated_flags;
     }();
     return res;
 }

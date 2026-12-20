@@ -634,12 +634,11 @@ void StoragePolicySelector::add(StoragePolicyPtr storage_policy)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StoragePolicy is already present in StoragePolicySelector");
 }
 
-<<<<<<< ours
 void StoragePolicySelector::remove(const String & name)
 {
     policies.erase(name);
-||||||| base
-=======
+}
+
 void StoragePolicySelector::addOrReplaceTemporary(StoragePolicyPtr storage_policy)
 {
     const auto & name = storage_policy->getName();
@@ -650,7 +649,6 @@ void StoragePolicySelector::addOrReplaceTemporary(StoragePolicyPtr storage_polic
             backQuote(name),
             backQuote(TMP_STORAGE_POLICY_PREFIX));
     policies[name] = std::move(storage_policy);
->>>>>>> theirs
 }
 
 }

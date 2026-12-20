@@ -26,13 +26,9 @@
 #include <IO/ZstdContext.h>
 #include <IO/copyData.h>
 #include <base/sort.h>
-<<<<<<< ours
 #include <base/pathToString.h>
-||||||| base
-=======
 #include <base/unaligned.h>
 #include <base/unit.h>
->>>>>>> theirs
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/Stopwatch.h>

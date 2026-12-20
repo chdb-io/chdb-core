@@ -497,7 +497,7 @@ namespace DB
     extern void registerFunctionPgGetUserById(FunctionFactory & factory);
     extern void registerFunctionPgTableIsVisible(FunctionFactory & factory);
     extern void registerFunctionPi(FunctionFactory & factory);
-    extern void registerFunctionPlanToASCII(FunctionFactory & factory);
+    extern void registerFunctionPlanToString(FunctionFactory & factory);
     extern void registerFunctionPlus(FunctionFactory & factory);
     extern void registerFunctionPointInEllipses(FunctionFactory & factory);
     extern void registerFunctionPointInPolygon(FunctionFactory & factory);
@@ -1407,7 +1407,7 @@ namespace DB
             &registerFunctionPgGetUserById,
             &registerFunctionPgTableIsVisible,
             &registerFunctionPi,
-            &registerFunctionPlanToASCII,
+            &registerFunctionPlanToString,
             &registerFunctionPlus,
             &registerFunctionPointInEllipses,
             &registerFunctionPointInPolygon,

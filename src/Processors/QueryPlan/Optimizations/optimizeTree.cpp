@@ -507,47 +507,6 @@ void optimizeTreeSecondPass(
         }
     }
 
-<<<<<<< ours
-    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down
-    if (optimization_settings.optimize_prewhere)
-    {
-        traverseQueryPlan(stack, root,
-            [&](auto & frame_node)
-            {
-                optimizePrewhere(
-                    frame_node,
-                    optimization_settings.remove_unused_columns,
-                    /*suppress_for_vector_search=*/true,
-                    &optimization_settings.find_single_node_read);
-            });
-    }
-
-    /// ORDER BY ... LIMIT (top-N) pushdown into sources that can cheaply produce
-    /// only the top-N rows. Runs after PREWHERE so a pushed-down WHERE is part of
-    /// the source instead of a downstream FilterStep.
-    traverseQueryPlan(stack, root,
-        [&](auto & frame_node)
-        {
-            trySortLimitPushdownToSource(frame_node);
-        });
-
-||||||| base
-    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down
-    if (optimization_settings.optimize_prewhere)
-    {
-        traverseQueryPlan(stack, root,
-            [&](auto & frame_node)
-            {
-                optimizePrewhere(
-                    frame_node,
-                    optimization_settings.remove_unused_columns,
-                    /*suppress_for_vector_search=*/true,
-                    &optimization_settings.find_single_node_read);
-            });
-    }
-
-=======
->>>>>>> theirs
     /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
     /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
     /// into exchanges again - so run them only on a plan that has no exchanges yet.
@@ -597,6 +556,15 @@ void optimizeTreeSecondPass(
             for (auto * node : filters_above_final)
                 trySplitFilter(node, nodes, extra_settings);
     }
+
+    /// ORDER BY ... LIMIT (top-N) pushdown into sources that can cheaply produce
+    /// only the top-N rows. Runs after PREWHERE so a pushed-down WHERE is part of
+    /// the source instead of a downstream FilterStep.
+    traverseQueryPlan(stack, root,
+        [&](auto & frame_node)
+        {
+            trySortLimitPushdownToSource(frame_node);
+        });
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,

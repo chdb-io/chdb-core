@@ -185,20 +185,10 @@ namespace
 
         /// The key that is accessed: an archive is opened under the split-off `blob_path`.
         const auto location = resolveAzureBackupLocation(backup_info, context);
-<<<<<<< ours
-        target.uri = location.archive_name.empty()
-            ? location.blob_path
-            : appendObjectStorageKeySegment(location.blob_path, location.archive_name);
-||||||| base
-        target.uri = location.archive_name.empty()
-            ? location.blob_path
-            : String(std::filesystem::path(location.blob_path) / location.archive_name);
-=======
         target.uri = ITableFunction::getAzureURIForAccessCheck(
             location.connection_params.getContainerURLWithoutSAS(),
             location.archive_name.empty() ? location.blob_path
-                                          : String(std::filesystem::path(location.blob_path) / location.archive_name));
->>>>>>> theirs
+                                          : appendObjectStorageKeySegment(location.blob_path, location.archive_name));
         return target;
     }
 

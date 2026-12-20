@@ -997,17 +997,6 @@ void registerDatabaseBackup(DatabaseFactory & factory)
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 
         auto config = parseArguments(engine_args, args.context, /*allow_locator_in_string_literal=*/ from_existing_metadata);
-<<<<<<< ours
-        if (has_real_user && !from_existing_metadata)
-        {
-            /// The tables of the backup are attached again at every start, by a context without a user, whatever
-            /// engine they have, so one on a local file would become readable after a restart.
-            checkLocalFilesystemAccess(args.context, "A Backup database");
-            DatabaseBackup::authorizeBackup(config.backup_info, args.context);
-||||||| base
-        if (has_real_user && !from_existing_metadata)
-            DatabaseBackup::authorizeBackup(config.backup_info, args.context);
-=======
         config.pinned_backup_chain = parsePinnedBackupChain(*engine_define);
 
         /// A new definition stores the chain authorized here, and every later open reads only that chain. Without a user
@@ -1017,6 +1006,9 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         {
             if (has_real_user)
             {
+                /// The tables of the backup are attached again at every start, by a context without a user, whatever
+                /// engine they have, so one on a local file would become readable after a restart.
+                checkLocalFilesystemAccess(args.context, "A Backup database");
                 config.pinned_backup_chain = DatabaseBackup::authorizeBackup(config, args.context);
                 /// Metadata is written from this query after the database is created (`InterpreterCreateQuery::createDatabase`).
                 DatabaseBackup::pinBackupChain(*engine_define, config.pinned_backup_chain);
@@ -1027,7 +1019,6 @@ void registerDatabaseBackup(DatabaseFactory & factory)
                     "such a definition comes from a server that does not pin the backup (an older initiator of `ON CLUSTER`, "
                     "or a backup made by an older server). Create the database as a user",
                     backup_metadata_sha256_setting);
->>>>>>> theirs
         }
 
         return std::make_shared<DatabaseBackup>(args.database_name, args.metadata_path, config, args.context);
