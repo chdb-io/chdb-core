@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <IO/WriteBuffer.h>
 #include <IO/NetUtils.h>
 
@@ -275,6 +276,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
 std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionaries(
     const ColumnPtr & column, const DataTypePtr & type, const ArrowIPC::DictPlan & plan)
 {
+    checkStackSize();
+
     if (!plan.hasAnyDictionary())
         return {column, type};
 

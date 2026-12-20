@@ -30,6 +30,7 @@ namespace DB
     PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
+    REGULAR(transaction_skip_store_pending_invalid_tids) \
     ONCE(local_directory_sync_fail) \
     ONCE(rename_exchange_exit_after_first_file) \
     ONCE(rename_exchange_fail_after_first_file) \
@@ -138,6 +139,7 @@ namespace DB
     ONCE(distributed_cache_server_fail_metrics_request) \
     ONCE(distributed_cache_server_fail_show_request) \
     ONCE(distributed_cache_server_fail_show_streaming) \
+    ONCE(distributed_cache_server_fail_usage_request) \
     ONCE(distributed_cache_fail_show_row_insert) \
     ONCE(distributed_cache_server_reply_slow_down) \
     ONCE(distributed_cache_server_refuse_over_connection_limit) \
@@ -163,6 +165,7 @@ namespace DB
     REGULAR(distributed_cache_fail_connect_retriable) \
     ONCE(distributed_cache_simulate_stale_connection) \
     REGULAR(distributed_cache_write_fail_object_storage) \
+    REGULAR(distributed_cache_server_stop_write_request) \
     REGULAR(write_through_cache_fail) \
     REGULAR(object_storage_queue_fail_commit) \
     REGULAR(object_storage_queue_fail_after_insert) \
@@ -383,6 +386,7 @@ namespace DB
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
+    ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE_ONCE(backups_pause_before_publishing_progress) \
     REGULAR(backups_hold_registration_until_ddl_worker_stops) \
     PAUSEABLE_ONCE(restore_pause_before_publishing_final_progress) \
@@ -440,6 +444,7 @@ namespace DB
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
+    REGULAR(text_index_preprocessor_analysis_throw) \
     REGULAR(merge_tree_load_outdated_parts_retryable_error) \
     REGULAR(merge_tree_load_outdated_parts_schedule_error) \
     PAUSEABLE(merge_tree_load_outdated_parts_pause) \
@@ -522,9 +527,11 @@ namespace DB
     PAUSEABLE(iceberg_compaction_merge_pause_in_step) \
     PAUSEABLE_ONCE(iceberg_compaction_pause_before_metadata_commit) \
     REGULAR(iceberg_compaction_refuse_metadata_commit) \
+    REGULAR(iceberg_compaction_reach_memory_limit) \
     ONCE(iceberg_compaction_lose_metadata_commit_response) \
     ONCE(iceberg_compaction_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(iceberg_compaction_pause_before_commit_reconciliation) \
+    PAUSEABLE_ONCE(iceberg_expire_snapshots_pause_before_metadata_commit) \
     PAUSEABLE_ONCE(iceberg_reader_pause_before_next_file) \
     PAUSEABLE_ONCE(datalake_optimize_pause_before_arming_compaction) \
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
@@ -545,6 +552,10 @@ namespace DB
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
+    REGULAR(keeper_changelog_zero_tail_truncate_error) \
+    REGULAR(keeper_changelog_finalize_truncate_error) \
+    REGULAR(keeper_changelog_prefill_write_error) \
+    PAUSEABLE(keeper_changelog_prefill_before_write) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(distributed_plan_delay_root_cause_report) \
