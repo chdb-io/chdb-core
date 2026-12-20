@@ -118,6 +118,14 @@ version or later is on PyPI:
   Blob Storage, MySQL and MongoDB are.
 - **Delta Lake and WebAssembly UDFs** are not available. They need Rust components that are
   not built for Windows.
+- **SQLite and EmbeddedRocksDB** (table engines, and the ``sqlite`` table function and format),
+  the **MsgPack** format, the **FileLog** engine and the **H3** geo functions (``geoToH3``,
+  ``h3ToString`` and the other ``h3*`` functions) are not built for Windows.
+- **Hyperscan functions** (``multiMatchAny``, ``multiMatchAnyIndex``, ``multiMatchAllIndices``,
+  ``multiFuzzyMatch*`` and the other ``multiMatch*`` functions) exist but fail with
+  ``NOT_IMPLEMENTED``. ``multiSearch*`` and ``match`` work.
+- **AI SQL generation** (``generate_sql`` and ``ask`` on a connection or session) is not
+  available.
 - **ICU collations** (``ORDER BY ... COLLATE``) are not available, nor the ``icu`` tokenizer or
   ``convertCharset`` between charsets other than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII:
   as in the macOS wheels, ICU's data is trimmed to what the Unicode functions need.

@@ -2234,8 +2234,8 @@ try
     else
     {
         /// chdb_spec: Do not eagerly materialize `<lazy_scratch_dir>/tmp` when the parent
-        /// directory itself does not exist yet (zero-disk `:memory:` mode). `TemporaryFileOnDisk`
-        /// calls `createDirectories` lazily if external spilling actually occurs.
+        /// directory itself does not exist yet (zero-disk `:memory:` mode). `TemporaryFileOnLocalDisk::write`
+        /// creates it when something actually spills.
         const auto parent = fs::path(disk->getPath()).parent_path().parent_path();
         if (parent.empty() || fs::exists(parent))
             disk->createDirectory("");
