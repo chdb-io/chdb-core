@@ -22,7 +22,7 @@ _process_result_format_funs = {
 # UDF script path will be f"{g_udf_path}/{func_name}.py"
 g_udf_path = ""
 
-__version__ = "26.11.1"
+__version__ = "26.12.0"
 
 
 # The stable-ABI module loads a helper library built for each Python X.Y,
