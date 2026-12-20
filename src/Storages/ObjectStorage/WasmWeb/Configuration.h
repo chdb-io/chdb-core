@@ -33,7 +33,7 @@ public:
 
     Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    std::string_view getRawURI() const override { return raw_uri; }
+    String getRawURI() const override { return raw_uri; }
 
     String getNamespace() const override { return bucket; }
     String getDataSourceDescription() const override { return base_url; }

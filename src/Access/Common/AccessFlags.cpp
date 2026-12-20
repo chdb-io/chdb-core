@@ -506,6 +506,22 @@ AccessFlags AccessFlags::allUserNameFlags() { return Helper::instance().getUserN
 AccessFlags AccessFlags::allDefinerFlags() { return Helper::instance().getDefinerFlags(); }
 AccessFlags AccessFlags::allTableEngineFlags() { return Helper::instance().getTableEngineFlags(); }
 AccessFlags AccessFlags::allSourceFlags() { return Helper::instance().getSourceFlags(); }
+
+AccessFlags AccessFlags::allDeprecatedSourceFlags()
+{
+    /// chdb: the local is not named `flags`: clang 21 (upstream requires 22) takes it for a shadow of the field in this
+    /// static member function (-Wshadow-uncaptured-local).
+    static const AccessFlags res = []
+    {
+        AccessFlags deprecated_flags = AccessType::SOURCES;
+#define ADD_DEPRECATED_SOURCE_FLAG(name, alias) deprecated_flags |= AccessType::name;
+        APPLY_FOR_SOURCE(ADD_DEPRECATED_SOURCE_FLAG)
+#undef ADD_DEPRECATED_SOURCE_FLAG
+        return deprecated_flags;
+    }();
+    return res;
+}
+
 AccessFlags AccessFlags::allFlagsGrantableOnGlobalLevel() { return Helper::instance().getAllFlagsGrantableOnGlobalLevel(); }
 AccessFlags AccessFlags::allFlagsGrantableOnGlobalWithParameterLevel() { return Helper::instance().getAllFlagsGrantableOnGlobalWithParameterLevel(); }
 AccessFlags AccessFlags::allFlagsGrantableOnDatabaseLevel() { return Helper::instance().getAllFlagsGrantableOnDatabaseLevel(); }

@@ -16,6 +16,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Core/Names.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -2794,6 +2795,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         /// time, so `read_in_order_use_buffering = 0` must disable it like it disables
         /// the buffering before `MergingSortedTransform`.
         if (!settings[Setting::read_in_order_use_buffering])
+            return false;
+
+        /// 0 is the value under `compatibility` below 26.12, so it must give the plan of
+        /// those versions.
+        if (settings[Setting::read_in_order_max_bytes_to_prefetch] == 0)
             return false;
 
         /// With `read_in_order_use_virtual_row_per_block`, the sources emit zero-row virtual-row
@@ -6344,7 +6350,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
+        bucket.marks.deserialize(buf, settings.distributed_plan_formats.read_bucket_marks_version);
         readBinary(bucket.needs_merge, buf);
         if (bucket.needs_merge)
         {
@@ -8642,7 +8648,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
     return tasks;
 }
 
-VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets() const
+VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets(const DistributedPlanFormats & formats) const
 {
     VectorWithMemoryTracking<String> result;
     if (distributed_read_buckets.empty())
@@ -8664,7 +8670,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
+            bucket.marks.serialize(buf, formats.read_bucket_marks_version, formats.merge_tree_part_info_version);
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {
@@ -8796,24 +8802,11 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         flags |= 32;
     /// The optimizer may have turned the query-condition cache off for correctness rather than
     /// performance (e.g. lazy FINAL or vector-search reads call `disableQueryConditionCache`), so the
-    /// worker's rebuilt read must not silently re-enable it. Carried as a bare flag bit with no extra
-    /// payload, so the stream layout is the same at every version -- but a peer reading step version 0
-    /// (below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG`) ignores the
-    /// bit and would rebuild the read with the cache enabled, which is exactly the contract the
-    /// optimizer rejected. Fail closed for such a peer instead of shipping a read it cannot honour.
+    /// worker's rebuilt read must not silently re-enable it. Carried as a bare flag bit with no extra payload.
     /// (`allow_top_k_prewhere_query_condition_cache` needs no bit: it only matters together with
     /// `top_k_filter_info`, and a TopK-stamped read is rejected above.)
     if (!allow_query_condition_cache)
-    {
-        if (ctx.step_version < 1)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "A ReadFromMergeTree step with the query condition cache disabled requires query plan "
-                "serialization version >= {} (ReadFromMergeTree step version 1), but the peer only supports "
-                "version {}; all nodes must be upgraded",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG, ctx.version);
-
         flags |= 64;
-    }
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
@@ -8835,35 +8828,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// unpruned - correct, just unoptimized - which is what still happens with `make_distributed_plan`.
     /// `05153_join_runtime_filters_index_analysis_modes` pins which modes prune.
 
-    /// Bucketed reads exist only since query-plan serialization version 2. If the peer only understands
-    /// version 1, throw a clear error rather than write bytes it would misread (the deserialize side checks
-    /// the same).
-    if (distributed_read_bucket_count > 0 && ctx.version < 2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a bucketed ReadFromMergeTree read requires query plan serialization "
-            "version >= 2; all nodes must run the same version");
-
     /// Every distributed bucket's marks travel in its own per-read task parameter (set during fan-out),
     /// so the shared step carries only the bucket count and this read's parameter key.
     writeVarUInt(distributed_read_bucket_count, ctx.out);
 
     const bool ship_input_order_info = query_info.input_order_info != nullptr && distributed_read_bucket_count > 0;
 
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
+    writeVarUInt(ship_input_order_info ? 1 : 0, ctx.out);
+    if (ship_input_order_info)
     {
-        writeVarUInt(ship_input_order_info ? 1 : 0, ctx.out);
-        if (ship_input_order_info)
-        {
-            writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
-            writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
-            writeVarUInt(query_info.input_order_info->limit, ctx.out);
-        }
+        writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
+        writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
+        writeVarUInt(query_info.input_order_info->limit, ctx.out);
     }
-    else if (ship_input_order_info)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a ReadInOrder distributed read requires query plan serialization "
-            "version >= {}; all nodes must run the same version",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER);
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
 }
@@ -8920,8 +8897,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool has_row_level_filter = flags & 8;
     const bool has_prewhere_info = flags & 16;
     const bool enable_parallel_reading = flags & 32;
-    /// Step version 0 never wrote bit 64; read it only from a peer that knows the flag.
-    const bool query_condition_cache_disabled = ctx.step_version >= 1 && (flags & 64);
+    const bool query_condition_cache_disabled = flags & 64;
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -8958,22 +8934,13 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     Int8 input_order_direction = 1;
     UInt64 input_order_limit = 0;
     bool has_input_order_info = false;
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
+    readVarUInt(has_input_order_info, ctx.in);
+    if (has_input_order_info)
     {
-        readVarUInt(has_input_order_info, ctx.in);
-        if (has_input_order_info)
-        {
-            readVarUInt(input_order_prefix_size, ctx.in);
-            readIntBinary(input_order_direction, ctx.in);
-            readVarUInt(input_order_limit, ctx.in);
-        }
+        readVarUInt(input_order_prefix_size, ctx.in);
+        readIntBinary(input_order_direction, ctx.in);
+        readVarUInt(input_order_limit, ctx.in);
     }
-    /// A version-1 bucketed step had a trailing part-name payload this reader would leave unconsumed; fail
-    /// closed at the version boundary instead of misparsing the rest of the plan.
-    if (distributed_read_bucket_count > 0 && ctx.version < 2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a bucketed ReadFromMergeTree read requires query plan serialization "
-            "version >= 2; all nodes must run the same version");
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
@@ -9101,11 +9068,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
-    registry.registerStep(
-        "ReadFromMergeTree",
-        ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
+    /// version writes it.
+    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, {{1, 0}});
 }
 
 }

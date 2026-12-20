@@ -200,9 +200,7 @@ static void validateSQLFunctionShape(const IAST & function)
     }
 }
 
-/// Checks that a specified function can be registered, throws an exception if not.
-static void checkCanBeRegistered(
-    const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
+static void checkIsNotBuiltIn(const String & function_name)
 {
     if (FunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The function '{}' already exists", function_name);
@@ -212,7 +210,28 @@ static void checkCanBeRegistered(
 
     if (WindowFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
+}
 
+static bool isBuiltInFunctionName(const String & function_name)
+{
+    return FunctionFactory::instance().hasNameOrAlias(function_name)
+        || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
+        || WindowFunctionFactory::instance().hasNameOrAlias(function_name);
+}
+
+/// chdb: `isBuiltInFunctionName` without the Python UDAFs, which `AggregateFunctionFactory::hasNameOrAlias` reports so that
+/// no new SQL function takes one of their names. A stored SQL function of such a name stays visible: the UDAF can be
+/// registered after it, and `resolveFunction` refuses a call of a name that is both as ambiguous, for which it has to see it.
+static bool hidesStoredSQLFunction(const String & function_name)
+{
+    return FunctionFactory::instance().hasNameOrAlias(function_name)
+        || AggregateFunctionFactory::instance().IFactoryWithAliases<AggregateFunctionWithProperties>::hasNameOrAlias(function_name)
+        || WindowFunctionFactory::instance().hasNameOrAlias(function_name);
+}
+
+/// Checks that a specified function can be registered, throws an exception if not.
+static void checkCanBeRegistered(const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
+{
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined executable function '{}' already exists", function_name);
 
@@ -230,9 +249,8 @@ static void checkCanBeRegistered(
 
 static void checkCanBeUnregistered(const ContextPtr & context, const String & function_name)
 {
-    if (FunctionFactory::instance().hasNameOrAlias(function_name) ||
-        AggregateFunctionFactory::instance().hasNameOrAlias(function_name) ||
-        WindowFunctionFactory::instance().hasNameOrAlias(function_name))
+    /// A stored function can have the name of a built-in (it can predate the built-in); it must stay droppable.
+    if (!context->getUserDefinedSQLObjectsStorage().has(function_name) && isBuiltInFunctionName(function_name))
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(
@@ -282,6 +300,8 @@ bool UserDefinedSQLFunctionFactory::createFunction(const ContextMutablePtr & cur
 {
     if (const auto * create_sql_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(create_function_query.get()))
         validateSQLFunction(create_sql_function_query->function_core, function_name);
+
+    checkIsNotBuiltIn(function_name);
 
     return registerFunction(current_context, function_name, std::move(create_function_query), throw_if_exists, replace_if_exists);
 }
@@ -348,6 +368,9 @@ ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) 
     // chdb_spec
     ASTPtr ast = getContextForSQLObjectsLookup()->getUserDefinedSQLObjectsStorage().tryGet(function_name);
     // chdb_spec
+    /// A definition stored under the name of a built-in is not used: the name means the built-in.
+    if (ast && hidesStoredSQLFunction(function_name))
+        return nullptr;
     recordSQLUserDefinedFunctionUse(ast, function_name);
     return ast;
 }
@@ -355,7 +378,8 @@ ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) 
 bool UserDefinedSQLFunctionFactory::has(const String & function_name) const
 {
     // chdb_spec
-    return getContextForSQLObjectsLookup()->getUserDefinedSQLObjectsStorage().has(function_name);
+    return getContextForSQLObjectsLookup()->getUserDefinedSQLObjectsStorage().has(function_name)
+        && !hidesStoredSQLFunction(function_name);
     // chdb_spec
 }
 
