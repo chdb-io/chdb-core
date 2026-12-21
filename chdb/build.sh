@@ -124,6 +124,9 @@ HDFS="-DENABLE_HDFS=1 -DENABLE_GSASL_LIBRARY=1 -DENABLE_KRB5=1"
 MYSQL="-DENABLE_MYSQL=1"
 ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=0"
 RUST_FEATURES="-DENABLE_RUST=0"
+# The x86_64 builds below target x86-64-v3 (AVX2, BMI1/2, FMA, F16C, LZCNT, MOVBE), and
+# chdb/__init__.py refuses to import on a CPU without AVX2.
+CPU_FEATURES=""
 # check current os type
 if [ "$(uname)" == "Darwin" ]; then
     GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=0"
@@ -138,28 +141,9 @@ if [ "$(uname)" == "Darwin" ]; then
     # ENABLE_WASMTIME must be set explicitly because ENABLE_LIBRARIES=0 below
     # would otherwise leave it OFF. Requires a Rust toolchain (rustup) on PATH.
     RUST_FEATURES="-DENABLE_RUST=1 -DENABLE_WASMTIME=1"
-    # if Darwin ARM64 (M1, M2), disable AVX
-    if [ "$(uname -m)" == "arm64" ]; then
-        CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0"
-        LLVM="-DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0"
-    else
-        LLVM="-DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0"
-        # disable AVX on Darwin for macos11
-        if [ "$(sw_vers -productVersion | cut -d. -f1)" -le 11 ]; then
-            CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0"
-        else
-            # for M1, M2 using x86_64 emulation, we need to disable AVX and AVX2
-            CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0"
-            # # If target macos version is 12, we need to test if support AVX2,
-            # # because some Mac Pro Late 2013 (MacPro6,1) support AVX but not AVX2
-            # # just test it on the github action, hope you don't using Mac Pro Late 2013.
-            # # https://everymac.com/mac-answers/macos-12-monterey-faq/macos-monterey-macos-12-compatbility-list-system-requirements.html
-            # if [ "$(sysctl -n machdep.cpu.leaf7_features | grep AVX2)" != "" ]; then
-            #     CPU_FEATURES="-DENABLE_AVX=1 -DENABLE_AVX2=1"
-            # else
-            #     CPU_FEATURES="-DENABLE_AVX=1 -DENABLE_AVX2=0"
-            # fi
-        fi
+    LLVM="-DENABLE_EMBEDDED_COMPILER=0 -DENABLE_DWARF_PARSER=0"
+    if [ "$(uname -m)" == "x86_64" ]; then
+        CPU_FEATURES="-DX86_ARCH_LEVEL=3"
     fi
 elif [ "$(uname)" == "Linux" ]; then
     # The Linux toolchain files default to a fully static musl build (USE_MUSL=ON) since
@@ -168,15 +152,14 @@ elif [ "$(uname)" == "Linux" ]; then
     UNWIND="-DUSE_UNWIND=1"
     JEMALLOC="-DENABLE_JEMALLOC=1"
     SED_INPLACE="sed -i"
-    # x86_64: AVX + embedded compiler. aarch64: embedded compiler too — the
+    # x86_64: x86-64-v3 + embedded compiler. aarch64: embedded compiler too — the
     # regexp JIT (min_count_to_compile_regular_expression) and compiled
     # expressions need LLVM, and official ClickHouse aarch64 builds enable it;
     # keeping it off left ARM without the regexp JIT entirely.
     if [ "$(uname -m)" == "x86_64" ]; then
-        CPU_FEATURES="-DENABLE_AVX=1 -DENABLE_AVX2=0"
+        CPU_FEATURES="-DX86_ARCH_LEVEL=3"
         LLVM="-DENABLE_EMBEDDED_COMPILER=1 -DENABLE_DWARF_PARSER=1"
     else
-        CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0"
         LLVM="-DENABLE_EMBEDDED_COMPILER=1 -DENABLE_DWARF_PARSER=0"
     fi
     # -DENABLE_WASMTIME=1 enables the WebAssembly UDF runtime; it must be set
@@ -215,7 +198,6 @@ if [ "${CHDB_LITE}" = "1" ]; then
         -DENABLE_FUZZING=OFF -DENABLE_BUZZHOUSE=OFF -DENABLE_FUZZER_TEST=OFF \
         ${GLIBC_COMPATIBILITY} ${UNWIND} \
         ${CPU_FEATURES} \
-        -DENABLE_AVX512=0 -DENABLE_AVX512_VBMI=0 \
         -DCHDB_VERSION=${CHDB_VERSION} \
         "
 else
@@ -244,7 +226,6 @@ else
     -DENABLE_CLICKHOUSE_ALL=0 -DUSE_STATIC_LIBRARIES=1 -DSPLIT_SHARED_LIBRARIES=0 \
     -DENABLE_SIMDJSON=1 -DENABLE_RAPIDJSON=1 \
     ${CPU_FEATURES} \
-    -DENABLE_AVX512=0 -DENABLE_AVX512_VBMI=0 \
     -DENABLE_SIMDUTF=1 \
     -DENABLE_LIBFIU=1 \
     -DCHDB_VERSION=${CHDB_VERSION} \

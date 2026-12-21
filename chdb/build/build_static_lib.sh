@@ -29,16 +29,19 @@ if [ "$(uname)" == "Darwin" ]; then
     HDFS="-DENABLE_HDFS=0 -DENABLE_GSASL_LIBRARY=0 -DENABLE_KRB5=0"
     # ICU with a trimmed data set (135 KB instead of 33 MB), see contrib/icudata-minimal.
     ICU="-DENABLE_ICU=1 -DCHDB_ICU_MINIMAL_DATA=1"
-    CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0"
+    CPU_FEATURES=""
+    if [ "$(uname -m)" == "x86_64" ]; then
+        CPU_FEATURES="-DX86_ARCH_LEVEL=3"
+    fi
 elif [ "$(uname)" == "Linux" ]; then
     # The Linux toolchain files default to a fully static musl build (USE_MUSL=ON) since
     # ClickHouse 26.11. chDB is loaded into glibc processes, so it keeps the glibc sysroot.
     GLIBC_COMPATIBILITY="-DGLIBC_COMPATIBILITY=1 -DUSE_MUSL=0"
     UNWIND="-DUSE_UNWIND=1"
     if [ "$(uname -m)" == "x86_64" ]; then
-        CPU_FEATURES="-DENABLE_AVX=1 -DENABLE_AVX2=0"
+        CPU_FEATURES="-DX86_ARCH_LEVEL=3"
     else
-        CPU_FEATURES="-DENABLE_AVX=0 -DENABLE_AVX2=0 -DNO_ARMV81_OR_HIGHER=1"
+        CPU_FEATURES="-DNO_ARMV81_OR_HIGHER=1"
     fi
 else
     echo "OS not supported"
@@ -73,7 +76,6 @@ CMAKE_ARGS="-DCMAKE_BUILD_TYPE=${build_type} -DENABLE_THINLTO=0 -DENABLE_TESTS=0
     -DENABLE_CLICKHOUSE_ALL=0 -DUSE_STATIC_LIBRARIES=1 -DSPLIT_SHARED_LIBRARIES=0 \
     -DENABLE_SIMDJSON=1 -DENABLE_RAPIDJSON=1 \
     ${CPU_FEATURES} \
-    -DENABLE_AVX512=0 -DENABLE_AVX512_VBMI=0 \
     -DENABLE_SIMDUTF=1 \
     -DENABLE_LIBFIU=1 \
     -DCHDB_VERSION=${CHDB_VERSION} \
