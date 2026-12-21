@@ -48,7 +48,16 @@ if (CHDB_LITE)
     # system.licenses will be empty. Written to .tmp so the shared rename below applies.
     # system.changelog is generated as in the full build.
     message(STATUS "CHDB_LITE: stubbing system.licenses (empty)")
-    file(WRITE ${GENERATED_LICENSES_SRC}.tmp "// chdb stub: system.licenses empty\nconst char * library_licenses[] = { nullptr };\n")
+    # The symbols are those StorageSystemLicenses.sh defines, for no libraries.
+    file(WRITE ${GENERATED_LICENSES_SRC}.tmp
+        "// chdb stub: system.licenses empty\n"
+        "#include <cstddef>\n"
+        "extern const char library_licenses[] = \"\";\n"
+        "extern const size_t library_licenses_size = 0;\n"
+        "extern const char library_license_texts[] = \"\";\n"
+        "extern const size_t library_license_texts_size = 0;\n"
+        "extern const unsigned library_license_text_indices[] = {0};\n"
+        "extern const size_t library_licenses_count = 0;\n")
     execute_process(
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/StorageSystemChangelog.sh ${CHANGELOG_MD} ${GENERATED_CHANGELOG_SRC}.tmp
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
