@@ -21,6 +21,8 @@
 #   CHDB_DATASTORE_SKIP_SERVER
 #                  - 1 deselects the tests that need a ClickHouse server, 0 runs
 #                    them (default: 1 on Windows, 0 elsewhere)
+#   CHDB_LITE      - 1 when the installed wheel is chdb-core-lite, which deselects
+#                    the tests that need what lite does not build
 
 set -euo pipefail
 
@@ -146,6 +148,18 @@ DESELECT_FIXED_XFAILS="\
  --deselect tests/test_exploratory_batch11_advanced_indexing.py::TestAdvancedStringOperations::test_str_normalize \
  --deselect tests/test_exploratory_batch16_index_copy_edge.py::TestUnicodeAndSpecialCharacters::test_unicode_string_values"
 
+# chdb-core-lite does not build the 128- and 256-bit integer conversions
+# (CHDB_LITE_CONV in src/Functions/FunctionsConversion_reg.cpp). Since
+# chdb-io/chdb#819 (chdb v4.6.0), DataStore orders the rows of an outer merge
+# of a UInt64 key with a signed one by toInt128 of the keys, which lite then
+# rejects with UNKNOWN_FUNCTION.
+DESELECT_LITE=""
+if [ "${CHDB_LITE:-0}" = 1 ]; then
+    DESELECT_LITE="\
+ --deselect datastore/tests/test_join_how.py::test_outer_merge_int64_uint64_keys_row_order \
+ --deselect tests/test_join_how.py::test_outer_merge_int64_uint64_keys_row_order"
+fi
+
 # No ClickHouse server runs on Windows, so there the tests that need one are
 # deselected by a pytest plugin; `python -m` puts the cwd on sys.path for -p.
 SKIP_SERVER_PLUGIN=""
@@ -155,7 +169,7 @@ if [ "${CHDB_DATASTORE_SKIP_SERVER:-${ON_WINDOWS}}" = 1 ]; then
 fi
 
 set +e
-${PYTHON} -m pytest tests/ ${PYTEST_ARGS} ${SKIP_SERVER_PLUGIN} ${DESELECT_FIXED_XFAILS}
+${PYTHON} -m pytest tests/ ${PYTEST_ARGS} ${SKIP_SERVER_PLUGIN} ${DESELECT_FIXED_XFAILS} ${DESELECT_LITE}
 TEST_EXIT_CODE=$?
 set -e
 
