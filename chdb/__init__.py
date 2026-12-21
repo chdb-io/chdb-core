@@ -58,8 +58,58 @@ def _unsupported_python_error(package_dir):
         % (__version__, version, helper, package_dir, supported_text))
 
 
+def _cpu_has_avx2():
+    """Whether the CPU supports AVX2, as the OS reports it: True, False, or None when that
+    cannot be told."""
+    try:
+        if sys.platform == "linux":
+            # io.open: the package's own open() replaces the builtin below.
+            import io
+            with io.open("/proc/cpuinfo") as cpuinfo:
+                for line in cpuinfo:
+                    if line.startswith("flags"):
+                        return "avx2" in line.partition(":")[2].split()
+        elif sys.platform == "darwin":
+            import ctypes
+            value = ctypes.c_int(0)
+            size = ctypes.c_size_t(ctypes.sizeof(value))
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            if libc.sysctlbyname(b"hw.optional.avx2_0", ctypes.byref(value), ctypes.byref(size),
+                                 None, ctypes.c_size_t(0)) == 0:
+                return value.value != 0
+        elif sys.platform == "win32":
+            import ctypes
+            is_present = ctypes.windll.kernel32.IsProcessorFeaturePresent
+            # PF_SSE4_2_INSTRUCTIONS_AVAILABLE (38) and PF_AVX2_INSTRUCTIONS_AVAILABLE (40)
+            # came with Windows 10 2004; older versions report both as absent.
+            if is_present(38):
+                return bool(is_present(40))
+    except Exception:
+        pass
+    return None
+
+
+def _unsupported_cpu_error():
+    """ImportError for an x86-64 CPU without AVX2, or None.
+
+    The x86-64 builds target x86-64-v3 (-DX86_ARCH_LEVEL=3 in the build scripts), and on a
+    CPU without AVX2 loading the module ends the process with an illegal instruction."""
+    # Windows has only the x86-64 build.
+    if sys.platform != "win32" and os.uname().machine != "x86_64":
+        return None
+    if _cpu_has_avx2() is not False:
+        return None
+    return ImportError(
+        "chdb %s for x86-64 needs a CPU with AVX2 (x86-64-v3), and this CPU does not "
+        "support it." % __version__)
+
+
 if sys.version_info[:2] >= (3, 7):
     import importlib.machinery
+
+    _error = _unsupported_cpu_error()
+    if _error is not None:
+        raise _error
 
     current_path = os.path.dirname(os.path.abspath(__file__))
     # The file the import below loads: free-threading builds are not named

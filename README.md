@@ -92,7 +92,7 @@ The chdb-core-lite PyPI upload is currently disabled in the release workflow; ch
 ## Installation
 
 chdb-core supports Python 3.9+ on macOS and Linux (x86_64 and ARM64), and CPython 3.9 to 3.15 on
-Windows x86_64.
+Windows x86_64. The x86_64 wheels need a CPU with AVX2 (x86-64-v3).
 
 ```bash
 pip install chdb-core
@@ -104,8 +104,10 @@ The Windows wheel (`win_amd64`) is one abi3 wheel for CPython 3.9 to 3.15, publi
 starting with the first chdb-core release that includes Windows support. It needs:
 
 - Windows 10 version 1607 / Windows Server 2016 or later.
-- An x86_64 CPU with AVX2 (x86-64-v3, the same baseline as the Linux x86_64 wheels). Without
-  AVX2 the process dies with an illegal instruction and no error message.
+- An x86_64 CPU with AVX2 (x86-64-v3, the same baseline as the Linux and macOS x86_64 wheels).
+  Without AVX2, `import chdb` raises an `ImportError`. Windows versions older than Windows 10
+  version 2004, such as Windows Server 2016 and 2019, cannot report AVX2, and there the process
+  dies with an illegal instruction instead.
 - A 64-bit CPython that is not a free-threaded build (3.13t and later). Windows on ARM64 is not
   supported; there, and on 32-bit or free-threaded Pythons, pip installs the 0.0.1 placeholder
   and `import chdb` fails.

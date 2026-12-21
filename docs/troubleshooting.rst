@@ -11,8 +11,8 @@ chdb-core supports Python 3.9+ on **macOS and Linux** (x86_64 and ARM64), and CP
 
 **Supported Platforms:**
 
-- macOS (x86_64 and ARM64)
-- Linux (x86_64 and ARM64)
+- macOS (x86_64 with AVX2, and ARM64)
+- Linux (x86_64 with AVX2, and ARM64)
 - Windows x86_64: Windows 10 version 1607 / Windows Server 2016 or later, a CPU with AVX2, and CPython 3.9 to 3.15 (not free-threaded builds). Windows on ARM64 is not supported.
 - Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.15
 
@@ -95,14 +95,22 @@ The module needs Windows 10 version 1607 or later, or Windows Server 2016 or lat
    import platform
    print(platform.version())   # for example 10.0.14393; the build number must be 14393 or higher
 
-Python Dies Without an Error (Illegal Instruction)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+CPU Without AVX2 (ImportError or Illegal Instruction)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The x86_64 wheels, for Windows and for Linux, are built for x86-64-v3 and need a CPU with AVX2.
-On a CPU without AVX2 the Python process dies with an illegal instruction. There is no Python
-exception and no error message, and on Windows no stack trace. The exit code on Windows is
-``0xC000001D`` (``STATUS_ILLEGAL_INSTRUCTION``), shown as ``-1073741795`` by ``%ERRORLEVEL%``
-or ``$LASTEXITCODE``.
+The x86_64 wheels, for Linux, macOS and Windows, are built for x86-64-v3 and need a CPU with
+AVX2. On a CPU without AVX2, ``import chdb`` raises:
+
+.. code-block:: text
+
+   ImportError: chdb <version> for x86-64 needs a CPU with AVX2 (x86-64-v3), and this CPU does not support it.
+
+chdb-core 26.7.0 to 26.12.0 do not check the CPU, and it cannot be checked on Windows versions
+older than Windows 10 version 2004, such as Windows Server 2016 and 2019. There the Python
+process dies with an illegal instruction. There is no Python exception and no error message,
+and on Windows no stack trace. The exit code on Windows is ``0xC000001D``
+(``STATUS_ILLEGAL_INSTRUCTION``), shown as ``-1073741795`` by ``%ERRORLEVEL%`` or
+``$LASTEXITCODE``.
 
 **Solution**: Run chDB on a CPU with AVX2. In a virtual machine, check that the hypervisor
 passes AVX2 through to the guest.

@@ -29,15 +29,19 @@ Supported Platforms
 chdb-core supports the following platforms:
 
 **Linux**
-  - x86_64 (Intel/AMD 64-bit)
+  - x86_64 (Intel/AMD 64-bit with AVX2)
   - ARM64 (AArch64)
 
 **macOS**
-  - x86_64 (Intel processors)
+  - x86_64 (Intel processors with AVX2)
   - ARM64 (Apple Silicon: M1, M2, M3)
 
 **Windows**
   - x86_64 (Intel/AMD 64-bit with AVX2), Windows 10 version 1607 / Windows Server 2016 or later
+
+The x86_64 wheels are built for x86-64-v3 and need a CPU with AVX2: Intel Haswell (2013) or AMD
+Excavator (2015) and later, though many Intel Celeron, Pentium and Atom CPUs do not have it. On a
+CPU without AVX2, ``import chdb`` raises an ``ImportError``.
 
 **Note**: Windows on ARM64 is not supported. Windows has its own requirements and
 limitations; see `Windows`_ below.
@@ -53,8 +57,10 @@ wheel for CPython 3.9 to 3.15.
 **Requirements**
 
 - Windows 10 version 1607 or later, or Windows Server 2016 or later.
-- An x86_64 CPU with AVX2 (x86-64-v3, the same baseline as the Linux x86_64 wheels). On a CPU
-  without AVX2 the Python process dies with an illegal instruction, without an error message.
+- An x86_64 CPU with AVX2 (x86-64-v3, the same baseline as the Linux and macOS x86_64 wheels).
+  On a CPU without AVX2, ``import chdb`` raises an ``ImportError``. Windows versions older than
+  Windows 10 version 2004, such as Windows Server 2016 and 2019, cannot report AVX2, and there the
+  Python process dies with an illegal instruction instead.
 - 64-bit CPython 3.9 to 3.15. Free-threaded builds (3.13t and later) are not supported.
 - Windows on ARM64 is not supported.
 - No Microsoft Visual C++ runtime is needed: the module uses the Universal C Runtime that is
@@ -261,8 +267,9 @@ The build script generates:
 
 **Platform Notes:**
 
-- **Linux x86_64**: Enables full feature set including Rust components and embedded compiler
-- **Linux ARM64**: Disables AVX instructions and embedded compiler for compatibility
+- **Linux x86_64**: Enables full feature set including Rust components and embedded compiler,
+  built for x86-64-v3 (``-DX86_ARCH_LEVEL=3``)
+- **Linux ARM64**: The same feature set without the DWARF parser
 - **Windows x86_64**: Cross-compiled on a Linux x86_64 host with
   ``bash chdb/build_windows_on_linux.sh`` (host clang/lld 21 and the mingw-w64 13 UCRT headers
   and import libraries), then packaged with ``CHDB_TARGET_OS=windows python -m build --wheel``.
