@@ -6,12 +6,8 @@
 #include <Client/ProgressTable.h>
 #include <Client/Suggest.h>
 #include <IO/CompressionMethod.h>
-<<<<<<< ours
-#include <IO/Progress.h>
-||||||| base
-=======
 #include <IO/Operators.h>
->>>>>>> theirs
+#include <IO/Progress.h>
 #include <IO/WriteBuffer.h>
 #include <Common/DNSResolver.h>
 #include <Common/InterruptListener.h>
@@ -608,16 +604,13 @@ public:
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
 
-<<<<<<< ours
     void setProgressCallback(ProgressCallback callback);
     bool hasProgressCallback() const;
     void setProgressValuesCallback(ProgressValuesCallback callback);
     bool hasProgressValuesCallback() const;
-||||||| base
-=======
+
     /// Called after each query to reset the client context: by default, to the settings it had before the query.
     virtual void resetClientContextAfterQuery(const Settings & settings_before_query);
->>>>>>> theirs
 
     /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
     static void checkPagerIsSupported(const String & pager_command);
@@ -1147,12 +1140,6 @@ public:
     bool local_format_error_happened = false;
 
     std::function<void(bool)> on_waiting_for_query_input;
-<<<<<<< ours
-
-    /// Unpacked descriptors and streams for the ease of use.
-    std::istream & input_stream;
-    std::ostream & output_stream;
-    std::ostream & error_stream;
 
     /// Always present to guarantee sizeof(ClientBase) is identical in USE_PYTHON=0 and USE_PYTHON=1
     /// builds. src/Client/ is compiled without USE_PYTHON=1 while programs/local/ is compiled with it;
@@ -1165,15 +1152,6 @@ public:
     SharedHeader result_header;
     /// chdb_spec: names a SET param_<name> wrote, so ChdbClient keeps them when restoring per-call parameters.
     NameSet query_parameters_set_by_query;
-||||||| base
-
-    /// Unpacked descriptors and streams for the ease of use.
-    std::istream & input_stream;
-    std::ostream & output_stream;
-    std::ostream & error_stream;
-
-=======
->>>>>>> theirs
 };
 
 }

@@ -566,7 +566,6 @@ void optimizeTreeSecondPass(
                 trySplitFilter(node, nodes, extra_settings);
     }
 
-<<<<<<< ours
     /// ORDER BY ... LIMIT (top-N) pushdown into sources that can cheaply produce
     /// only the top-N rows. Runs after PREWHERE so a pushed-down WHERE is part of
     /// the source instead of a downstream FilterStep.
@@ -575,8 +574,7 @@ void optimizeTreeSecondPass(
         {
             trySortLimitPushdownToSource(frame_node);
         });
-||||||| base
-=======
+
     /// After PREWHERE optimization, so the conditions it moves into a stream read reach its read rounds as written.
     traverseQueryPlan(stack, root, [&](auto &)
     {
@@ -589,7 +587,6 @@ void optimizeTreeSecondPass(
             extra_settings,
             /*stream_reads=*/ true);
     });
->>>>>>> theirs
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,

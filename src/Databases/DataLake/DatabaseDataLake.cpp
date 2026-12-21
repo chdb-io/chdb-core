@@ -2295,18 +2295,10 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto storage_engine_arguments = storage->engine->arguments;
     if (table_metadata.isDefaultReadableTable())
     {
-<<<<<<< ours
-        auto table_endpoint = getStorageEndpointForTable(table_metadata);
+        auto table_endpoint = getStorageEndpointForTable(*catalog, table_metadata);
         if (auto drive_path = DataLake::tryGetLocalDrivePath(table_endpoint))
             table_endpoint = String(*drive_path);
         else if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
-||||||| base
-        auto table_endpoint = getStorageEndpointForTable(table_metadata);
-        if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
-=======
-        auto table_endpoint = getStorageEndpointForTable(*catalog, table_metadata);
-        if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
->>>>>>> theirs
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
 
         LOG_DEBUG(log, "Table endpoint {}", table_endpoint);

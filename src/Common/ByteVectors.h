@@ -29,6 +29,63 @@ ALWAYS_INLINE inline BoolVectorType<64> lowLanes64(size_t count) noexcept
     return __builtin_bit_cast(BoolVectorType<64>, count >= 64 ? ~0ULL : (1ULL << count) - 1);
 }
 
+/// chdb: `__builtin_masked_load` and `__builtin_masked_store` are new in clang 22, which upstream requires; chDB builds
+/// with clang 21. These two are the builtins where the compiler has them, and otherwise copy the lanes of `mask`, and
+/// only them, like the builtins: the bytes outside them may be unreadable. Vectors by reference, see `base/simd.h`.
+/// `maskedLoad` keeps the lanes of `v` that are not in `mask`, as the passthrough argument of the builtin.
+namespace Impl
+{
+
+/// Copies the lanes of `mask` (lane `i` is bit `i`) of `size` bytes each from `from` to `to`.
+ALWAYS_INLINE inline void copyMaskedLanes(UInt64 mask, size_t size, uintptr_t from, uintptr_t to) noexcept
+{
+    if (!mask)
+        return;
+    const size_t first = static_cast<size_t>(__builtin_ctzll(mask));
+    const UInt64 shifted = mask >> first;
+    if ((shifted & (shifted + 1)) == 0)
+    {
+        /// Consecutive lanes, as all the masks of the callers are. Addresses as integers: `from` and `to` themselves may
+        /// be out of bounds when the first lanes are not in `mask`.
+        const size_t count = static_cast<size_t>(__builtin_popcountll(mask));
+        __builtin_memcpy(reinterpret_cast<void *>(to + first * size), reinterpret_cast<const void *>(from + first * size), count * size);
+        return;
+    }
+    for (; mask; mask &= mask - 1)
+    {
+        const size_t lane = static_cast<size_t>(__builtin_ctzll(mask));
+        __builtin_memcpy(reinterpret_cast<void *>(to + lane * size), reinterpret_cast<const void *>(from + lane * size), size);
+    }
+}
+
+}
+
+template <typename V, typename M, typename T>
+ALWAYS_INLINE void maskedLoad(V & v, const M & mask, const T * p) noexcept
+{
+#if __has_builtin(__builtin_masked_load)
+    v = __builtin_masked_load(mask, p, v);
+#else
+    static_assert(SIMD::lanes<M> == SIMD::lanes<V> && sizeof(T) * SIMD::lanes<V> == sizeof(V));
+    Impl::copyMaskedLanes(
+        static_cast<UInt64>(__builtin_bit_cast(SIMD::BitMaskType<SIMD::lanes<M>>, mask)),
+        sizeof(T), reinterpret_cast<uintptr_t>(p), reinterpret_cast<uintptr_t>(&v));
+#endif
+}
+
+template <typename T, typename M, typename V>
+ALWAYS_INLINE void maskedStore(T * p, const M & mask, const V & v) noexcept
+{
+#if __has_builtin(__builtin_masked_store)
+    __builtin_masked_store(mask, v, p);
+#else
+    static_assert(SIMD::lanes<M> == SIMD::lanes<V> && sizeof(T) * SIMD::lanes<V> == sizeof(V));
+    Impl::copyMaskedLanes(
+        static_cast<UInt64>(__builtin_bit_cast(SIMD::BitMaskType<SIMD::lanes<M>>, mask)),
+        sizeof(T), reinterpret_cast<uintptr_t>(&v), reinterpret_cast<uintptr_t>(p));
+#endif
+}
+
 namespace Impl
 {
 

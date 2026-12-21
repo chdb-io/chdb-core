@@ -1077,8 +1077,9 @@ public:
 
     /// Global application configuration settings.
     void setConfig(const ConfigurationPtr & config);
-<<<<<<< ours
-    const Poco::Util::AbstractConfiguration & getConfigRef() const;
+    /// Slow: every read takes the mutex of the configuration and walks the XML tree. Do not call it for every
+    /// connection or query: load the value at startup and on config reload instead, see `ServerConnectionConfig`.
+    const Poco::Util::AbstractConfiguration & getConfigRefSlow() const;
 #if defined(USE_PYTHON) && USE_PYTHON
     bool isJSONSupported() const { return is_json_supported; }
     void setJSONSupport(bool support) { is_json_supported = support; }
@@ -1093,13 +1094,6 @@ public:
     void setChdbNamespace(ChdbNamespacePtr ns) { this->chdb_namespace = std::move(ns); }
     void markAsNamespaceGlobalContext();
     void removeChdbDiskAndStoragePolicy(const String & disk_name, const String & policy_name);
-||||||| base
-    const Poco::Util::AbstractConfiguration & getConfigRef() const;
-=======
-    /// Slow: every read takes the mutex of the configuration and walks the XML tree. Do not call it for every
-    /// connection or query: load the value at startup and on config reload instead, see `ServerConnectionConfig`.
-    const Poco::Util::AbstractConfiguration & getConfigRefSlow() const;
->>>>>>> theirs
 
     AccessControl & getAccessControl();
     const AccessControl & getAccessControl() const;

@@ -11,15 +11,9 @@
 #include <Poco/Util/Application.h>
 #include <filesystem>
 
-<<<<<<< ours
 
 namespace fs = std::filesystem;
 
-||||||| base
-#include <iostream>
-
-=======
->>>>>>> theirs
 namespace DB
 {
 
@@ -33,14 +27,7 @@ static const NameSet four_letter_word_commands
 class KeeperClient: public Poco::Util::Application
 {
 public:
-<<<<<<< ours
     KeeperClient() = default;
-||||||| base
-    KeeperClient() : KeeperClientBase(std::cout, std::cerr) {}
-=======
-    /// The buffers are for the standard output and the standard error stream.
-    KeeperClient(WriteBuffer & cout_, WriteBuffer & cerr_) : KeeperClientBase(cout_, cerr_) {}
->>>>>>> theirs
 
     void initialize(Poco::Util::Application & self) override;
 

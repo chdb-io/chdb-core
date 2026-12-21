@@ -3126,7 +3126,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     {
         user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
 
-<<<<<<< ours
         /// A SQL or WASM user-defined function is substituted here, long before aggregate
         /// functions are considered, so a Python UDAF of this name - or of the name this
         /// one is a combinator form of - would never run. That registry needs a query
@@ -3150,11 +3149,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 function_name,
                 scope.scope_node->formatASTForErrorMessage());
 
-||||||| base
-=======
         bool inlines_sql_udf = false;
         bool inlines_sql_udf_by_name = false;
->>>>>>> theirs
         bool is_sql_user_defined_function = false;
         if (!lambda_expression_untyped && user_defined_function)
         {
@@ -3513,12 +3509,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         if (!AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
         {
-<<<<<<< ours
-            VectorWithMemoryTracking<std::string> possible_function_names;
+            auto possible_function_names = TypoCorrection::collectFunctionNames(scope.context);
 
-            auto function_names = UserDefinedExecutableFunctionFactory::instance().getRegisteredNames(scope.context); /// NOLINT(readability-static-accessed-through-instance)
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
+            /// chdb: the functions registered from Python and through the C API are hints too.
             auto python_udf_names = CHDB::PythonUDFFactory::instance().getRegisteredNames();
             possible_function_names.insert(possible_function_names.end(), python_udf_names.begin(), python_udf_names.end());
 
@@ -3527,38 +3520,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             auto python_udaf_names = CHDB::PythonUDAFFactory::instance().getRegisteredNames();
             possible_function_names.insert(possible_function_names.end(), python_udaf_names.begin(), python_udaf_names.end());
-
-            function_names = UserDefinedSQLFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = FunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = AggregateFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = WindowFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-||||||| base
-            VectorWithMemoryTracking<std::string> possible_function_names;
-
-            auto function_names = UserDefinedExecutableFunctionFactory::instance().getRegisteredNames(scope.context); /// NOLINT(readability-static-accessed-through-instance)
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = UserDefinedSQLFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = FunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = AggregateFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = WindowFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-=======
-            auto possible_function_names = TypoCorrection::collectFunctionNames(scope.context);
->>>>>>> theirs
 
             for (auto & [name, lambda_node] : scope.aliases.alias_name_to_lambda_node)
             {

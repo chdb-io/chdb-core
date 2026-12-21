@@ -35,6 +35,7 @@ extern const SettingsUInt64 max_parser_depth;
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -191,6 +192,7 @@ extern const ServerSettingsUInt64 index_mark_cache_size;
 extern const ServerSettingsDouble index_mark_cache_size_ratio;
 extern const ServerSettingsString index_uncompressed_cache_policy;
 extern const ServerSettingsUInt64 index_uncompressed_cache_size;
+extern const ServerSettingsString public_macros;
 extern const ServerSettingsDouble index_uncompressed_cache_size_ratio;
 extern const ServerSettingsString vector_similarity_index_cache_policy;
 extern const ServerSettingsUInt64 vector_similarity_index_cache_size;
@@ -1293,7 +1295,11 @@ void EmbeddedServer::processConfig()
 
     /// Maybe useless
     if (config().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+    {
+        auto macros = std::make_unique<Macros>(config(), "macros", log);
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
+        global_context->setMacros(std::move(macros));
+    }
 
     /// Sets external authenticators config (LDAP, Kerberos).
     global_context->setExternalAuthenticatorsConfig(config());

@@ -136,10 +136,7 @@ Chunk IRowInputFormat::read()
 
     size_t num_rows = 0;
     size_t total_rows_before_read = total_rows;
-<<<<<<< ours
     size_t num_errors_before_read = num_errors;
-||||||| base
-=======
 
     /// A row can be consumed without being emitted to the chunk: a parse error
     /// tolerated by `input_format_allow_errors_*` is rolled back, and e.g.
@@ -149,7 +146,6 @@ Chunk IRowInputFormat::read()
     /// `ChunkInfoRowNumbers`). Stays empty while no row is skipped - the common case.
     IColumnFilter emitted_row_mask;
 
->>>>>>> theirs
     size_t chunk_start_offset = getDataOffsetMaybeCompressed(getReadBuffer());
     try
     {

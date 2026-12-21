@@ -122,6 +122,10 @@ namespace DB
     extern void registerFunctionBase32Encode(FunctionFactory & factory);
     extern void registerFunctionBase58Decode(FunctionFactory & factory);
     extern void registerFunctionBase58Encode(FunctionFactory & factory);
+    extern void registerFunctionBase64Decode(FunctionFactory & factory);
+    extern void registerFunctionBase64Encode(FunctionFactory & factory);
+    extern void registerFunctionBase64URLDecode(FunctionFactory & factory);
+    extern void registerFunctionBase64URLEncode(FunctionFactory & factory);
     extern void registerFunctionBasename(FunctionFactory & factory);
     extern void registerFunctionBinaryRepr(FunctionFactory & factory);
     extern void registerFunctionBitAnd(FunctionFactory & factory);
@@ -288,6 +292,7 @@ namespace DB
     extern void registerFunctionGCD(FunctionFactory & factory);
     extern void registerFunctionGenerateRandomStructure(FunctionFactory & factory);
     extern void registerFunctionGenerateSnowflakeID(FunctionFactory & factory);
+    extern void registerFunctionGenerateULID(FunctionFactory & factory);
     extern void registerFunctionGenerateUUIDv4(FunctionFactory & factory);
     extern void registerFunctionGenerateUUIDv7(FunctionFactory & factory);
     extern void registerFunctionGeoDistance(FunctionFactory & factory);
@@ -625,6 +630,7 @@ namespace DB
     extern void registerFunctionTimeDiff(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesCopyTag(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesCopyTags(FunctionFactory & factory);
+    extern void registerFunctionTimeSeriesDownsampleSortedArray(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesExtractTag(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesFromGrid(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesGroupToSamplingKey(FunctionFactory & factory);
@@ -643,6 +649,7 @@ namespace DB
     extern void registerFunctionTimeSeriesStoreTags(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesTagsToGroup(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesTagsToMap(FunctionFactory & factory);
+    extern void registerFunctionTimeSeriesTagsToSamplingKey(FunctionFactory & factory);
     extern void registerFunctionTimeSeriesThrowDuplicateSeriesIf(FunctionFactory & factory);
     extern void registerFunctionTimeSlot(FunctionFactory & factory);
     extern void registerFunctionTimeSlots(FunctionFactory & factory);
@@ -725,12 +732,15 @@ namespace DB
     extern void registerFunctionTrim(FunctionFactory & factory);
     extern void registerFunctionTryBase32Decode(FunctionFactory & factory);
     extern void registerFunctionTryBase58Decode(FunctionFactory & factory);
+    extern void registerFunctionTryBase64Decode(FunctionFactory & factory);
+    extern void registerFunctionTryBase64URLDecode(FunctionFactory & factory);
     extern void registerFunctionTuple(FunctionFactory & factory);
     extern void registerFunctionTupleConcat(FunctionFactory & factory);
     extern void registerFunctionTupleElement(FunctionFactory & factory);
     extern void registerFunctionTupleHammingDistance(FunctionFactory & factory);
     extern void registerFunctionTupleNames(FunctionFactory & factory);
     extern void registerFunctionTupleToNameValuePairs(FunctionFactory & factory);
+    extern void registerFunctionULIDStringToDateTime(FunctionFactory & factory);
     extern void registerFunctionURLHierarchy(FunctionFactory & factory);
     extern void registerFunctionURLPathHierarchy(FunctionFactory & factory);
     extern void registerFunctionUTCTimestamp(FunctionFactory & factory);
@@ -890,14 +900,6 @@ namespace DB
     extern void registerFunctionS2RectUnion(FunctionFactory & factory);
     extern void registerFunctionS2ToGeo(FunctionFactory & factory);
 #endif
-#if USE_SIMDUTF
-    extern void registerFunctionBase64Decode(FunctionFactory & factory);
-    extern void registerFunctionBase64Encode(FunctionFactory & factory);
-    extern void registerFunctionBase64URLDecode(FunctionFactory & factory);
-    extern void registerFunctionBase64URLEncode(FunctionFactory & factory);
-    extern void registerFunctionTryBase64Decode(FunctionFactory & factory);
-    extern void registerFunctionTryBase64URLDecode(FunctionFactory & factory);
-#endif
 #if USE_SSL
     extern void registerFunctionAESDecryptMysql(FunctionFactory & factory);
     extern void registerFunctionAESEncryptMysql(FunctionFactory & factory);
@@ -910,10 +912,6 @@ namespace DB
 #endif
 #if USE_SSL || USE_BLAKE3
     extern void registerFunctionHashFixedStrings(FunctionFactory & factory);
-#endif
-#if USE_ULID
-    extern void registerFunctionGenerateULID(FunctionFactory & factory);
-    extern void registerFunctionULIDStringToDateTime(FunctionFactory & factory);
 #endif
 #if USE_XGBOOST
     extern void registerFunctionPredictXGBoost(FunctionFactory & factory);
@@ -1032,6 +1030,10 @@ namespace DB
             &registerFunctionBase32Encode,
             &registerFunctionBase58Decode,
             &registerFunctionBase58Encode,
+            &registerFunctionBase64Decode,
+            &registerFunctionBase64Encode,
+            &registerFunctionBase64URLDecode,
+            &registerFunctionBase64URLEncode,
             &registerFunctionBasename,
             &registerFunctionBinaryRepr,
             &registerFunctionBitAnd,
@@ -1198,6 +1200,7 @@ namespace DB
             &registerFunctionGCD,
             &registerFunctionGenerateRandomStructure,
             &registerFunctionGenerateSnowflakeID,
+            &registerFunctionGenerateULID,
             &registerFunctionGenerateUUIDv4,
             &registerFunctionGenerateUUIDv7,
             &registerFunctionGeoDistance,
@@ -1535,6 +1538,7 @@ namespace DB
             &registerFunctionTimeDiff,
             &registerFunctionTimeSeriesCopyTag,
             &registerFunctionTimeSeriesCopyTags,
+            &registerFunctionTimeSeriesDownsampleSortedArray,
             &registerFunctionTimeSeriesExtractTag,
             &registerFunctionTimeSeriesFromGrid,
             &registerFunctionTimeSeriesGroupToSamplingKey,
@@ -1553,6 +1557,7 @@ namespace DB
             &registerFunctionTimeSeriesStoreTags,
             &registerFunctionTimeSeriesTagsToGroup,
             &registerFunctionTimeSeriesTagsToMap,
+            &registerFunctionTimeSeriesTagsToSamplingKey,
             &registerFunctionTimeSeriesThrowDuplicateSeriesIf,
             &registerFunctionTimeSlot,
             &registerFunctionTimeSlots,
@@ -1635,12 +1640,15 @@ namespace DB
             &registerFunctionTrim,
             &registerFunctionTryBase32Decode,
             &registerFunctionTryBase58Decode,
+            &registerFunctionTryBase64Decode,
+            &registerFunctionTryBase64URLDecode,
             &registerFunctionTuple,
             &registerFunctionTupleConcat,
             &registerFunctionTupleElement,
             &registerFunctionTupleHammingDistance,
             &registerFunctionTupleNames,
             &registerFunctionTupleToNameValuePairs,
+            &registerFunctionULIDStringToDateTime,
             &registerFunctionURLHierarchy,
             &registerFunctionURLPathHierarchy,
             &registerFunctionUTCTimestamp,
@@ -1800,14 +1808,6 @@ namespace DB
             &registerFunctionS2RectUnion,
             &registerFunctionS2ToGeo,
 #endif
-#if USE_SIMDUTF
-            &registerFunctionBase64Decode,
-            &registerFunctionBase64Encode,
-            &registerFunctionBase64URLDecode,
-            &registerFunctionBase64URLEncode,
-            &registerFunctionTryBase64Decode,
-            &registerFunctionTryBase64URLDecode,
-#endif
 #if USE_SSL
             &registerFunctionAESDecryptMysql,
             &registerFunctionAESEncryptMysql,
@@ -1820,10 +1820,6 @@ namespace DB
 #endif
 #if USE_SSL || USE_BLAKE3
             &registerFunctionHashFixedStrings,
-#endif
-#if USE_ULID
-            &registerFunctionGenerateULID,
-            &registerFunctionULIDStringToDateTime,
 #endif
 #if USE_XGBOOST
             &registerFunctionPredictXGBoost,

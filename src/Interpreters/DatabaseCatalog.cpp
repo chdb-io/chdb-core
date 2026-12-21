@@ -112,7 +112,6 @@ namespace FailPoints
     extern const char database_catalog_drop_finally_after_notify[];
 }
 
-<<<<<<< ours
 namespace
 {
 
@@ -233,14 +232,13 @@ Databases filterDatabasesForNamespace(const Databases & source, const ChdbNamesp
     return filtered;
 }
 
-||||||| base
-=======
+}
+
 /// The host of a distributed DDL entry replays it without the initiator's user (see `DDLTaskBase::makeQueryContext`):
 /// its full access says nothing about what the initiator may see, and its error is sent back to the initiator.
 static bool isReplayWithoutUser(const Context & context)
 {
     return context.getClientInfo().is_restricted_replay && !context.getUserID();
->>>>>>> theirs
 }
 
 class DatabaseNameHints : public IHints<>

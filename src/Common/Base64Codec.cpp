@@ -27,6 +27,8 @@ namespace
 {
 
 using namespace DB::ByteVectors;
+/// chdb: the masked loads and stores go through `maskedLoad`/`maskedStore` instead of `__builtin_masked_load`/`__builtin_masked_store`,
+/// which clang 21 lacks (see `ByteVectors.h`); go back to the builtins once chDB builds with clang 22.
 
 /// How the kernels access memory around the input and the output.
 enum class Memory : UInt8
@@ -351,10 +353,11 @@ template <size_t N, Variant variant>
 ALWAYS_INLINE void encodeBlockMasked(const char * src, size_t groups, char * dst)
 {
     static_assert(N == 64);
-    const UInt8VectorType<N> in = __builtin_masked_load(lowLanes64(groups * 3), reinterpret_cast<const UInt8 *>(src));
+    UInt8VectorType<N> in{};
+    maskedLoad(in, lowLanes64(groups * 3), reinterpret_cast<const UInt8 *>(src));
     UInt8VectorType<N> out;
     encodeVector<N, variant>(in, out);
-    __builtin_masked_store(lowLanes64(groups * 4), out, reinterpret_cast<UInt8 *>(dst));
+    maskedStore(reinterpret_cast<UInt8 *>(dst), lowLanes64(groups * 4), out);
 }
 
 /// Stores 4 characters with one store.
@@ -418,7 +421,7 @@ ALWAYS_INLINE size_t encodeLastBlockPadded(const char * src, size_t size, char *
         lanesBelow<N>(characters, padding);
         out = (out & padding) | (UInt8VectorType<N>('=') & ~padding);
         /// `encoded` is 1 to 64.
-        __builtin_masked_store(__builtin_bit_cast(BoolVectorType<64>, ~0ULL >> (64 - encoded)), out, reinterpret_cast<UInt8 *>(dst));
+        maskedStore(reinterpret_cast<UInt8 *>(dst), __builtin_bit_cast(BoolVectorType<64>, ~0ULL >> (64 - encoded)), out);
         return encoded;
     }
 #endif
@@ -853,7 +856,8 @@ ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, UInt8VectorType<
     static constexpr NibbleTables tables = makeNibbleTables(variant);
     if constexpr (memory == Memory::Masked)
     {
-        c = __builtin_masked_load(lowLanes64(size), reinterpret_cast<const UInt8 *>(src), UInt8VectorType<N>(' '));
+        c = UInt8VectorType<N>(' ');
+        maskedLoad(c, lowLanes64(size), reinterpret_cast<const UInt8 *>(src));
     }
     else
     {
@@ -1039,7 +1043,7 @@ ALWAYS_INLINE bool decodeBlock(const char * src, char * dst)
         SIMD::store(dst, out);
     /// One masked store instead of the pieces `memcpy` splits a size that is not a power of two into.
     else if constexpr (masked)
-        __builtin_masked_store(lowLanes64(N / 4 * 3), out, reinterpret_cast<UInt8 *>(dst));
+        maskedStore(reinterpret_cast<UInt8 *>(dst), lowLanes64(N / 4 * 3), out);
     else
         memcpy(dst, &out, N / 4 * 3);
     return true;
@@ -1050,11 +1054,12 @@ template <size_t N, Variant variant>
 ALWAYS_INLINE bool decodeBlockMasked(const char * src, size_t chars, char * dst)
 {
     static_assert(N == 64);
-    const UInt8VectorType<N> in = __builtin_masked_load(lowLanes64(chars), reinterpret_cast<const UInt8 *>(src), UInt8VectorType<N>('A'));
+    UInt8VectorType<N> in = UInt8VectorType<N>('A');
+    maskedLoad(in, lowLanes64(chars), reinterpret_cast<const UInt8 *>(src));
     UInt8VectorType<N> out;
     if (!decodeVector<N, variant>(in, out))
         return false;
-    __builtin_masked_store(lowLanes64(chars / 4 * 3), out, reinterpret_cast<UInt8 *>(dst));
+    maskedStore(reinterpret_cast<UInt8 *>(dst), lowLanes64(chars / 4 * 3), out);
     return true;
 }
 
@@ -1320,7 +1325,8 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         UInt8VectorType<N> c;
         if constexpr (memory == Memory::Masked)
         {
-            c = __builtin_masked_load(lowLanes64(left), reinterpret_cast<const UInt8 *>(in), UInt8VectorType<N>('A'));
+            c = UInt8VectorType<N>('A');
+            maskedLoad(c, lowLanes64(left), reinterpret_cast<const UInt8 *>(in));
         }
         else
         {

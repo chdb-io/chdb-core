@@ -1448,7 +1448,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     {
         /// The WASM web-fetch data plane (StorageWasmWebConfiguration); reuse the url limit.
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
 #endif

@@ -356,7 +356,6 @@ endif ()
 
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
 
-<<<<<<< ours
 set_source_files_properties(Common/ThreadFuzzer.cpp PROPERTIES COMPILE_FLAGS "-fomit-frame-pointer -momit-leaf-frame-pointer")
 
 if (SPLIT_SHARED_LIBRARIES)
@@ -374,14 +373,12 @@ else()
 endif()
 
 set_source_files_properties(Common/malloc.cpp PROPERTIES COMPILE_FLAGS "-fno-builtin")
-||||||| base
-=======
+
 # `FiberLocal.h` reaches `FiberLocalStorageThreadStorage` only from inline asm, which the linker does not see, so a binary
 # that links only `clickhouse_common_io` would not take `FiberLocal.cpp` from the archive.
 if (OS_LINUX OR OS_FREEBSD)
     target_link_options(clickhouse_common_io INTERFACE "LINKER:-u,FiberLocalStorageThreadStorage")
 endif ()
->>>>>>> theirs
 
 if (ENABLE_CLICKHOUSE_DISTRIBUTED_CACHE)
     target_compile_definitions(clickhouse_common_io PUBLIC ENABLE_DISTRIBUTED_CACHE=1)

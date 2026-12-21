@@ -42,23 +42,13 @@ template <> struct SortQueueColumn<ColumnDecimal<DateTime64>> { using Type = Col
 template <> struct SortQueueColumn<ColumnDecimal<Time64>> { using Type = ColumnVector<Int64>; };
 template <> struct SortQueueColumn<ColumnVector<IPv4>> { using Type = ColumnVector<UInt32>; };
 
-<<<<<<< ours
 /// chdb: chdb-core-lite's `callOnIndexAndDataType` does not dispatch the 512-bit types (see callOnTypeIndex.h), so they
 /// take the generic queue there anyway, and these specializations would be unused, which -Werror rejects.
 #if !defined(CHDB_LITE) || !CHDB_LITE
-template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
-template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
-template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
-#endif
-||||||| base
-template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
-template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
-template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
-=======
 template <> struct SortQueueColumn<ColumnVector<UInt512>> { using Type = void; };
 template <> struct SortQueueColumn<ColumnVector<Int512>> { using Type = void; };
 template <> struct SortQueueColumn<ColumnDecimal<Decimal512>> { using Type = void; };
->>>>>>> theirs
+#endif
 
 SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, const UInt8 * null_map)
 {

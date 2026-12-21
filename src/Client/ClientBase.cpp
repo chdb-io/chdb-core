@@ -3826,14 +3826,8 @@ void ClientBase::processParsedSingleQuery(
                     have_error = true;
                 }
             }
-<<<<<<< ours
             if (client_context->getUserID() == old_user_id)
-                client_context->setSettings(old_settings);
-||||||| base
-            client_context->setSettings(old_settings);
-=======
-            resetClientContextAfterQuery(old_settings);
->>>>>>> theirs
+                resetClientContextAfterQuery(old_settings);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*
@@ -5064,32 +5058,33 @@ bool ClientBase::processStreamingQuery(void * streaming_result_, bool is_cancele
             profile_events.last_block = {};
         }
 
+        /// chdb: written as upstream's summary in the non-streaming path is, since the messages go to `WriteBuffer`s.
         if (is_interactive)
         {
-            output_stream << std::endl;
+            output_stream << "\n" << flush;
             if (!server_exception || processed_rows != 0)
                 output_stream << processed_rows << " row" << (processed_rows == 1 ? "" : "s") << " in set. ";
-            output_stream << "Elapsed: " << progress_indication.elapsedSeconds() << " sec. ";
-            progress_indication.writeFinalProgress();
-            output_stream << std::endl << std::endl;
+            output_stream << "Elapsed: " << fmt::format("{:.3f}", progress_indication.elapsedSeconds()) << " sec. ";
+            progress_indication.writeFinalProgress(output_stream);
+            output_stream << "\n\n" << flush;
         }
         else
         {
             const auto & config = getClientConfiguration();
             if (config.getBool("print-time-to-stderr", false))
-                error_stream << progress_indication.elapsedSeconds() << "\n";
+                error_stream << fmt::format("{:.3f}\n", progress_indication.elapsedSeconds()) << flush;
 
             const auto & print_memory_mode = config.getString("print-memory-to-stderr", "");
             auto peak_memeory_usage = std::max<Int64>(progress_indication.getMemoryUsage().peak, 0);
             if (print_memory_mode == "default")
-                error_stream << peak_memeory_usage << "\n";
+                error_stream << peak_memeory_usage << "\n" << flush;
             else if (print_memory_mode == "readable")
-                error_stream << formatReadableSizeWithBinarySuffix(peak_memeory_usage) << "\n";
+                error_stream << formatReadableSizeWithBinarySuffix(peak_memeory_usage) << "\n" << flush;
         }
 
         if (!is_interactive && getClientConfiguration().getBool("print-num-processed-rows", false))
         {
-            output_stream << "Processed rows: " << processed_rows << "\n";
+            output_stream << "Processed rows: " << processed_rows << "\n" << flush;
         }
     }
 

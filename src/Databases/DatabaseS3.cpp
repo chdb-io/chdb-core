@@ -26,19 +26,6 @@
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
-<<<<<<< ours
-#include <boost/algorithm/string.hpp>
-||||||| base
-#include <boost/algorithm/string.hpp>
-#include <filesystem>
-
-namespace fs = std::filesystem;
-=======
-#include <filesystem>
-
-namespace fs = std::filesystem;
->>>>>>> theirs
-
 namespace DB
 {
 namespace Setting

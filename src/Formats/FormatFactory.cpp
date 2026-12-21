@@ -958,17 +958,11 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     const Settings & settings = context->getSettingsRef();
 
-<<<<<<< ours
 #if !defined(CHDB_WASM_SINGLE_THREADED)
     /// Parallel formatting spawns a background collector thread (ThreadFromGlobalPool),
     /// which is impossible in the single-threaded WASM build (no -pthread). Fall back
     /// to the serial output format there.
-    if (settings[Setting::output_format_parallel_formatting] && getCreators(name).supports_parallel_formatting
-||||||| base
-    if (settings[Setting::output_format_parallel_formatting] && getCreators(name).supports_parallel_formatting
-=======
     if (output_getter && settings[Setting::output_format_parallel_formatting] && creators.supports_parallel_formatting
->>>>>>> theirs
         && !settings[Setting::output_format_json_array_of_rows])
     {
         auto formatter_creator = [output_getter, sample, format_settings, format_filter_info] (WriteBuffer & output) -> OutputFormatPtr

@@ -130,7 +130,6 @@ endif()
 if (TARGET ch_contrib::mecab)
     set(USE_MECAB 1)
 endif()
-<<<<<<< ours
 if (ENABLE_PYTHON)
     set(USE_PYTHON 1)
     set(USE_UTF8PROC 1)
@@ -141,15 +140,6 @@ endif()
 if (TARGET ch_contrib::utf8proc)
     set(USE_UTF8PROC 1)
 endif()
-if (TARGET ch_contrib::ulid)
-    set(USE_ULID 1)
-endif()
-||||||| base
-if (TARGET ch_contrib::ulid)
-    set(USE_ULID 1)
-endif()
-=======
->>>>>>> theirs
 if (TARGET ch_contrib::llvm)
     set(USE_EMBEDDED_COMPILER ${ENABLE_EMBEDDED_COMPILER})
     set(USE_BLAKE3 ${ENABLE_LIBRARIES})

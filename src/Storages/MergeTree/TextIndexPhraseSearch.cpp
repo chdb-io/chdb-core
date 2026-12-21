@@ -549,18 +549,8 @@ std::optional<TextIndexPositionsFile> TextIndexPositionsFile::find(
     const IMergeTreeDataPartInfoForReader & part_info,
     const MergeTreeReaderSettings & settings)
 {
-<<<<<<< ours
-    if (index_format.version != 2)
-        return std::nullopt;
-
     /// chdb: the parameter is not named `substream`: clang 21 (upstream requires 22) takes it for a shadow of the field
     /// in this static member function (-Wshadow-uncaptured-local).
-||||||| base
-    if (index_format.version != 2)
-        return std::nullopt;
-
-=======
->>>>>>> theirs
     const auto positions_substream = std::ranges::find_if(
         index_format.substreams,
         [](const auto & candidate) { return candidate.type == MergeTreeIndexSubstream::Type::TextIndexPositions; });

@@ -1,5 +1,4 @@
 #include <base/pathToString.h>
-<<<<<<< ours
 #include "LocalServer.h"
 #include "ForkGuard.h"
 #include "InstancePaths.h"
@@ -12,12 +11,7 @@
 #include "StorageArrowStream.h"
 #include "TableFunctionArrowStream.h"
 #endif
-||||||| base
-#include <LocalServer.h>
-=======
-#include <LocalServer.h>
 #include <Client/ClientBaseHelpers.h>
->>>>>>> theirs
 
 #include <Common/EventNotifier.h>
 #include <Common/SignalHandlers.h>
@@ -29,6 +23,7 @@
 #include <sys/resource.h>
 #endif
 #include <algorithm>
+#include <iostream>
 #include <exception>
 #include <filesystem>
 #include <Access/AccessControl.h>
@@ -1624,16 +1619,10 @@ catch (DB::Exception & e)
         return Application::EXIT_OK;
 
     bool need_print_stack_trace = getClientConfiguration().getBool("stacktrace", false);
-<<<<<<< ours
-    std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl;
+    error_stream << getExceptionMessageForLogging(e, need_print_stack_trace, true) << "\n" << flush;
     /// chdb_spec: the one-shot query API (chdb_query_cmdline, query_stable*) reports a failure
     /// through getErrorMsg(); without this, a failed query came back with no data and no error.
     error_message_oss << getExceptionMessageForLogging(e, need_print_stack_trace, true) << '\n';
-||||||| base
-    std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl;
-=======
-    error_stream << getExceptionMessageForLogging(e, need_print_stack_trace, true) << "\n" << flush;
->>>>>>> theirs
     auto code = DB::getCurrentExceptionCode();
     /// chdb_spec: chdb_result_error_code() of a one-shot query reads it from here.
     error_code = code;
@@ -1644,13 +1633,7 @@ catch (...)
     if (stdout_is_broken)
         return Application::EXIT_OK;
 
-<<<<<<< ours
     error_message_oss << DB::getCurrentExceptionMessage(true) << '\n';
-||||||| base
-    std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
-=======
-    error_stream << DB::getCurrentExceptionMessage(true) << '\n' << flush;
->>>>>>> theirs
     auto code = DB::getCurrentExceptionCode();
     error_code = code;
     return static_cast<UInt8>(code) ? code : 1;
@@ -2657,35 +2640,7 @@ void LocalServer::readArguments(int argc, char ** argv, Arguments & common_argum
 bool always_false = false;
 void dummy_calls()
 {
-<<<<<<< ours
     if (always_false)
-||||||| base
-    DB::MainThreadStatus::getInstance();
-
-    /// Join global-pool threads before the statics they may have accessed are destroyed.
-    /// That way, accesses happen-before destruction.
-    SCOPE_EXIT_SAFE({
-        DB::StaticThreadPool::shutdownAll();
-        GlobalThreadPool::shutdown();
-    });
-
-    try
-=======
-    DB::MainThreadStatus::getInstance();
-
-    /// Join global-pool threads before the statics they may have accessed are destroyed.
-    /// That way, accesses happen-before destruction.
-    SCOPE_EXIT_SAFE({
-        DB::StaticThreadPool::shutdownAll();
-        GlobalThreadPool::shutdown();
-    });
-
-    /// The client is destroyed by the time its exception is caught here, with its buffers:
-    /// the message about the exception is written to this one.
-    DB::MessageWriteBuffer error_stream(STDERR_FILENO);
-
-    try
->>>>>>> theirs
     {
         struct local_result * result = query_stable(0, nullptr);
         free_result(result);
@@ -2696,18 +2651,8 @@ void dummy_calls_v2()
 {
     if (always_false)
     {
-<<<<<<< ours
         struct local_result_v2 * result = query_stable_v2(0, nullptr);
         free_result_v2(result);
-||||||| base
-        std::cerr << DB::getExceptionMessageForLogging(e, false) << std::endl;
-        auto code = DB::getCurrentExceptionCode();
-        return static_cast<UInt8>(code) ? code : 1;
-=======
-        error_stream << DB::getExceptionMessageForLogging(e, false) << "\n" << DB::flush;
-        auto code = DB::getCurrentExceptionCode();
-        return static_cast<UInt8>(code) ? code : 1;
->>>>>>> theirs
     }
 }
 
@@ -2717,29 +2662,11 @@ int mainEntryClickHouseLocal(int argc, char ** argv)
     auto result = CHDB::pyEntryClickHouseLocal(argc, argv);
     if (result)
     {
-<<<<<<< ours
         std::cout << result->string() << std::endl;
         return 0;
-||||||| base
-        std::cerr << "Bad arguments: " << e.what() << std::endl;
-        return DB::ErrorCodes::BAD_ARGUMENTS;
-=======
-        error_stream << "Bad arguments: " << e.what() << "\n" << DB::flush;
-        return DB::ErrorCodes::BAD_ARGUMENTS;
->>>>>>> theirs
     }
     else
     {
-<<<<<<< ours
         return 1;
-||||||| base
-        std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
-        auto code = DB::getCurrentExceptionCode();
-        return static_cast<UInt8>(code) ? code : 1;
-=======
-        error_stream << DB::getCurrentExceptionMessage(true) << '\n' << DB::flush;
-        auto code = DB::getCurrentExceptionCode();
-        return static_cast<UInt8>(code) ? code : 1;
->>>>>>> theirs
     }
 }

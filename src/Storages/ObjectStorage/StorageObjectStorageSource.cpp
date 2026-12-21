@@ -2879,7 +2879,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     output_names.insert(output->result_name);
 
                 /// A needed name that is not an output (e.g. a tuple element `t.x`) keeps the whole schema.
-                if (std::ranges::all_of(needed_names, [&](const String & name) { return output_names.contains(name); }))
+                /// chdb: the parameter is not named `name`: clang 21 (upstream requires 22) takes it for a shadow of the field
+                /// (-Wshadow-uncaptured-local).
+                if (std::ranges::all_of(needed_names, [&](const String & needed_name) { return output_names.contains(needed_name); }))
                 {
                     ActionsDAG pruned = transform->clone();
                     pruned.removeUnusedActions(needed_names);
@@ -3296,7 +3298,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
 std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource::createReaderAsync()
 {
-<<<<<<< ours
 #ifdef CHDB_WASM_SINGLE_THREADED
     /// Single-threaded WASM build: the reader-ahead pool can never run a task.
     /// Create the reader inline and hand back a ready future — callers only
@@ -3304,6 +3305,7 @@ std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource
     std::promise<ReaderHolder> reader_promise;
     try
     {
+        SCOPE_EXIT({ is_creating_reader_ahead.store(false, std::memory_order_relaxed); });
         reader_promise.set_value(createReader(/* prefetch_input_format */ true));
     }
     catch (...)
@@ -3312,17 +3314,12 @@ std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource
     }
     return reader_promise.get_future();
 #else
-    return create_reader_scheduler([=, this] { return createReader(/* prefetch_input_format */ true); }, Priority{});
-#endif
-||||||| base
-    return create_reader_scheduler([=, this] { return createReader(/* prefetch_input_format */ true); }, Priority{});
-=======
     return create_reader_scheduler([=, this]
     {
         SCOPE_EXIT({ is_creating_reader_ahead.store(false, std::memory_order_relaxed); });
         return createReader(/* prefetch_input_format */ true);
     }, Priority{});
->>>>>>> theirs
+#endif
 }
 
 ObjectMetadata getObjectMetadataForRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool with_tags)

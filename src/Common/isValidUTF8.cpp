@@ -20,6 +20,8 @@ namespace
 {
 
 using namespace DB::ByteVectors;
+/// chdb: the masked loads go through `maskedLoad` instead of `__builtin_masked_load`, which clang 21 lacks (see
+/// `ByteVectors.h`); go back to the builtin once chDB builds with clang 22.
 
 /// A UTF-8 validator with no branches on the data. A state is a bit offset into the row of the table for the next byte,
 /// which holds the next state for each state at that state's offset. Shifts take their count modulo 64 on x86 and
@@ -266,10 +268,14 @@ ALWAYS_INLINE void loadWindowMasked(const UInt8 * data, size_t pos, size_t len, 
     };
     /// The addresses before `data` are computed as integers, since pointers there would be out of bounds.
     auto at = [&](size_t k) ALWAYS_INLINE { return reinterpret_cast<const UInt8 *>(reinterpret_cast<uintptr_t>(data) + pos - k); };
-    w.cur = __builtin_masked_load(lanes(0), at(0), UInt8VectorType<N>{});
-    w.p1 = __builtin_masked_load(lanes(1), at(1), UInt8VectorType<N>{});
-    w.p2 = __builtin_masked_load(lanes(2), at(2), UInt8VectorType<N>{});
-    w.p3 = __builtin_masked_load(lanes(3), at(3), UInt8VectorType<N>{});
+    w.cur = UInt8VectorType<N>{};
+    w.p1 = UInt8VectorType<N>{};
+    w.p2 = UInt8VectorType<N>{};
+    w.p3 = UInt8VectorType<N>{};
+    maskedLoad(w.cur, lanes(0), at(0));
+    maskedLoad(w.p1, lanes(1), at(1));
+    maskedLoad(w.p2, lanes(2), at(2));
+    maskedLoad(w.p3, lanes(3), at(3));
 }
 
 /// Lanes of `w.cur` that break UTF-8.
@@ -403,7 +409,9 @@ ALWAYS_INLINE bool isValidUTF8OneWindow(const UInt8 * data, size_t len)
     /// ASCII needs only this load.
     using Bits = std::conditional_t<N == 64, UInt64, std::conditional_t<N == 32, UInt32, UInt16>>;
     const auto lanes = __builtin_bit_cast(BoolVectorType<N>, static_cast<Bits>(len >= 64 ? ~0ULL : (1ULL << len) - 1));
-    if (!SIMD::anyHighBit(__builtin_masked_load(lanes, data, UInt8VectorType<N>{})))
+    UInt8VectorType<N> first_window{};
+    maskedLoad(first_window, lanes, data);
+    if (!SIMD::anyHighBit(first_window))
         return true;
     Window<N> w;
     loadWindowMasked<N>(data, 0, len, w);
@@ -720,7 +728,7 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nul
         UInt8VectorType<N> v{};
         if constexpr (memory == Memory::Masked)
         {
-            v = __builtin_masked_load(lowLanes64(len - pos), data + pos, v);
+            maskedLoad(v, lowLanes64(len - pos), data + pos);
         }
         else if constexpr (memory == Memory::Padded)
         {

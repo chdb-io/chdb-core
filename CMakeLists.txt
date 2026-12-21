@@ -1226,16 +1226,12 @@ endif()
 # Sets dummy launchers to suppress linking. Used for clang-tidy builds.
 enable_dummy_launchers_if_needed()
 
-<<<<<<< ours
 if (NOT ENABLE_JEMALLOC)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DUSE_JEMALLOC=0")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DUSE_JEMALLOC=0")
-||||||| base
-if (NOT ENABLE_JEMALLOC)
-=======
-if (NOT ENABLE_JEMALLOC AND NOT SANITIZE)
->>>>>>> theirs
-    message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
+    if (NOT SANITIZE)
+        message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
+    endif ()
 else ()
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DUSE_JEMALLOC=1 -DJEMALLOC_NO_RENAME=1 -DARROW_JEMALLOC=1")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DUSE_JEMALLOC=1 -DJEMALLOC_NO_RENAME=1 -DARROW_JEMALLOC=1")

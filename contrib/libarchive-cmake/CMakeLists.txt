@@ -77,7 +77,6 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/xxhash.c"
 )
 
-<<<<<<< ours
 if (OS_WINDOWS)
     # chdb_spec: the Windows counterpart of archive_read_disk_posix.c, which compiles to nothing
     # there, so that the archive_read_disk_* functions archive.h declares exist on Windows too.
@@ -85,12 +84,11 @@ if (OS_WINDOWS)
     # chdb_spec: no external programs on Windows; see windows/filter_fork_disabled.c.
     list (REMOVE_ITEM SRCS "${LIBRARY_DIR}/libarchive/filter_fork_windows.c")
     list (APPEND SRCS "${CMAKE_CURRENT_SOURCE_DIR}/windows/filter_fork_disabled.c")
-||||||| base
-=======
+endif ()
+
 # Only the illumos `config.h` enables the digests (`ARCHIVE_CRYPTO_*_OPENSSL`) that the `mtree` writer uses.
 if (OS_SUNOS)
     list(APPEND SRCS "${LIBRARY_DIR}/libarchive/archive_digest.c")
->>>>>>> theirs
 endif ()
 
 add_library(_libarchive ${SRCS})

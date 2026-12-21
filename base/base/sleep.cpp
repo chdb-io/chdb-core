@@ -11,11 +11,6 @@
 #endif
 
 #if defined(OS_WINDOWS)
-<<<<<<< ours
-#include <algorithm>
-||||||| base
-=======
->>>>>>> theirs
 #include <windows.h>
 #endif
 
@@ -53,20 +48,6 @@ void sleepForNanoseconds(uint64_t nanoseconds)
 
     while (mach_wait_until(now + time_to_wait) != KERN_SUCCESS);
 #elif defined(OS_WINDOWS)
-<<<<<<< ours
-    /// chdb_spec: winpthreads' clock_nanosleep takes only CLOCK_REALTIME and fails at once with EINVAL for
-    /// CLOCK_MONOTONIC, which the loop below takes as done, so nothing slept: sleep() returned at once, and
-    /// every loop that waits between polls or retries spun a core. Its nanosleep drops what is under a
-    /// millisecond. Sleep for the time rounded up to whole milliseconds; nothing interrupts Sleep.
-    uint64_t milliseconds = nanoseconds / 1'000'000 + (nanoseconds % 1'000'000 != 0);
-    while (milliseconds > 0)
-    {
-        const DWORD chunk = static_cast<DWORD>(std::min<uint64_t>(milliseconds, INFINITE - 1));
-        ::Sleep(chunk);
-        milliseconds -= chunk;
-    }
-||||||| base
-=======
     /// `clock_nanosleep` of winpthreads, which the generic branch below calls, is implemented for `CLOCK_REALTIME`
     /// only: for the monotonic clock it fails with `EINVAL`, so with that branch nothing slept on Windows.
     /// Windows has no signals to interrupt a wait, so a relative wait is as good there as one until a deadline.
@@ -102,7 +83,6 @@ void sleepForNanoseconds(uint64_t nanoseconds)
     if (!SetWaitableTimer(timer.handle, &due_time, 0, nullptr, nullptr, 0)
         || WaitForSingleObject(timer.handle, INFINITE) != WAIT_OBJECT_0)
         throw std::system_error(std::error_code(static_cast<int>(GetLastError()), std::system_category()));
->>>>>>> theirs
 #elif defined(THREAD_SANITIZER)
     /// TSan intercepts nanosleep but NOT clock_nanosleep. When a function is intercepted,
     /// TSan sets in_blocking_func which causes profiling signals (SI_TIMER) to be delivered

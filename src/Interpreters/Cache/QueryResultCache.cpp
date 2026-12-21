@@ -146,19 +146,13 @@ struct HasNonDeterministicFunctionsMatcher
 
         if (const auto * function = node->as<ASTFunction>())
         {
-<<<<<<< ours
             if (callsPythonUDAFByName(*function))
             {
                 data.has_non_deterministic_functions = true;
                 return;
             }
-            visitFunction(function->name, data);
-||||||| base
-            visitFunction(function->name, data);
-=======
             if (!isFunctionComposition(*function))
                 visitFunction(function->name, data);
->>>>>>> theirs
         }
         /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
         /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
