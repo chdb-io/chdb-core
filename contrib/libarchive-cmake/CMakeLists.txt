@@ -84,6 +84,9 @@ if (OS_WINDOWS)
     # chdb_spec: no external programs on Windows; see windows/filter_fork_disabled.c.
     list (REMOVE_ITEM SRCS "${LIBRARY_DIR}/libarchive/filter_fork_windows.c")
     list (APPEND SRCS "${CMAKE_CURRENT_SOURCE_DIR}/windows/filter_fork_disabled.c")
+    # chdb_spec: archive_read_set_format_option, which LibArchiveReader.cpp calls on Windows to read tar header
+    # names as UTF-8.
+    list (APPEND SRCS "${LIBRARY_DIR}/libarchive/archive_options.c" "${LIBRARY_DIR}/libarchive/archive_read_set_options.c")
 endif ()
 
 # Only the illumos `config.h` enables the digests (`ARCHIVE_CRYPTO_*_OPENSSL`) that the `mtree` writer uses.
