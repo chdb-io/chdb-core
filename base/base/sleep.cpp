@@ -11,7 +11,11 @@
 #endif
 
 #if defined(OS_WINDOWS)
+<<<<<<< ours
 #include <algorithm>
+||||||| base
+=======
+>>>>>>> theirs
 #include <windows.h>
 #endif
 
@@ -49,6 +53,7 @@ void sleepForNanoseconds(uint64_t nanoseconds)
 
     while (mach_wait_until(now + time_to_wait) != KERN_SUCCESS);
 #elif defined(OS_WINDOWS)
+<<<<<<< ours
     /// chdb_spec: winpthreads' clock_nanosleep takes only CLOCK_REALTIME and fails at once with EINVAL for
     /// CLOCK_MONOTONIC, which the loop below takes as done, so nothing slept: sleep() returned at once, and
     /// every loop that waits between polls or retries spun a core. Its nanosleep drops what is under a
@@ -60,6 +65,44 @@ void sleepForNanoseconds(uint64_t nanoseconds)
         ::Sleep(chunk);
         milliseconds -= chunk;
     }
+||||||| base
+=======
+    /// `clock_nanosleep` of winpthreads, which the generic branch below calls, is implemented for `CLOCK_REALTIME`
+    /// only: for the monotonic clock it fails with `EINVAL`, so with that branch nothing slept on Windows.
+    /// Windows has no signals to interrupt a wait, so a relative wait is as good there as one until a deadline.
+    ///
+    /// A waitable timer of high resolution is exact to less than a millisecond, where `Sleep` and an ordinary
+    /// timer wait for a tick of the system timer, which comes every 15.6 ms by default.
+    struct Timer
+    {
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+
+        Timer()
+        {
+            /// Windows 10 knows the flag since the version 1803.
+            if (!handle)
+                handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }
+
+        ~Timer()
+        {
+            if (handle)
+                CloseHandle(handle);
+        }
+    };
+
+    static thread_local Timer timer;
+    if (!timer.handle)
+        throw std::system_error(std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+
+    /// A negative time is relative, and its unit is 100 ns. Rounded up: a sleep that is shorter than the unit
+    /// must not turn the loop of a caller into a busy one.
+    LARGE_INTEGER due_time;
+    due_time.QuadPart = -static_cast<LONGLONG>(nanoseconds / 100 + (nanoseconds % 100 != 0));
+    if (!SetWaitableTimer(timer.handle, &due_time, 0, nullptr, nullptr, 0)
+        || WaitForSingleObject(timer.handle, INFINITE) != WAIT_OBJECT_0)
+        throw std::system_error(std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+>>>>>>> theirs
 #elif defined(THREAD_SANITIZER)
     /// TSan intercepts nanosleep but NOT clock_nanosleep. When a function is intercepted,
     /// TSan sets in_blocking_func which causes profiling signals (SI_TIMER) to be delivered

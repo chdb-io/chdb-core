@@ -160,10 +160,16 @@ namespace
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Backup engine 'File' requires 1 argument (path)");
 
             location.path = pathFromString(args[0].safeGet<String>());
+<<<<<<< ours
             const auto & chdb_ns = context->getChdbNamespace();
             const std::vector<String> chdb_ns_paths = chdb_ns ? chdb_ns->getBackupsAllowedPaths() : std::vector<String>{};
             const std::vector<String> * ns_paths = chdb_ns_paths.empty() ? nullptr : &chdb_ns_paths;
             location.allowed_path = checkPath(location.path, context->getConfigRef(), fs::absolute(pathFromString(context->getPath())), ns_paths);
+||||||| base
+            location.allowed_path = checkPath(location.path, context->getConfigRef(), fs::absolute(pathFromString(context->getPath())));
+=======
+            location.allowed_path = checkPath(location.path, context->getConfigRefSlow(), fs::absolute(pathFromString(context->getPath())));
+>>>>>>> theirs
         }
         else if (engine_name == "Disk")
         {
@@ -173,7 +179,7 @@ namespace
                     "Backup engine 'Disk' requires 2 arguments (disk_name, path)");
 
             location.disk_name = args[0].safeGet<String>();
-            checkDiskName(location.disk_name, context->getConfigRef());
+            checkDiskName(location.disk_name, context->getConfigRefSlow());
             location.path = pathFromString(args[1].safeGet<String>());
             location.disk = context->getDisk(location.disk_name);
             checkPath(location.disk_name, location.disk, location.path);

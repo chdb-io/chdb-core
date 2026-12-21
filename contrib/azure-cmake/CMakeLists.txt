@@ -46,12 +46,18 @@ file(GLOB AZURE_SDK_UNIFIED_SRC
     ${AZURE_SDK_SRC}
 )
 
+<<<<<<< ours
 if (OS_WINDOWS)
     # Its Windows branch needs Microsoft's WIL headers. ClickHouse authenticates with client
     # secrets, managed and workload identities, never with a client certificate.
     list(REMOVE_ITEM AZURE_SDK_UNIFIED_SRC
         "${AZURE_SDK_LIBRARY_DIR}/identity/azure-identity/src/client_certificate_credential.cpp")
 endif()
+||||||| base
+=======
+# The reader and writer are implemented in src/IO/AzureBlobStorage/XML.cpp.
+list(REMOVE_ITEM AZURE_SDK_UNIFIED_SRC "${AZURE_SDK_LIBRARY_DIR}/storage/azure-storage-common/src/xml_wrapper.cpp")
+>>>>>>> theirs
 
 add_library(_azure_sdk ${AZURE_SDK_UNIFIED_SRC})
 
@@ -69,6 +75,7 @@ if (TARGET OpenSSL::SSL)
     target_link_libraries(_azure_sdk PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 endif()
 
+<<<<<<< ours
 if (OS_WINDOWS)
     # On Windows the SDK parses XML with the WebServices API and hashes with BCrypt, not libxml2
     # and OpenSSL. ClickHouse's fork calls gmtime_r, which mingw-w64 declares only for POSIX code.
@@ -80,6 +87,11 @@ else()
     target_link_libraries(_azure_sdk PRIVATE ch_contrib::libxml2)
 endif()
 
+||||||| base
+target_link_libraries(_azure_sdk PRIVATE ch_contrib::libxml2)
+
+=======
+>>>>>>> theirs
 target_include_directories(_azure_sdk SYSTEM BEFORE PUBLIC ${AZURE_SDK_INCLUDES})
 
 add_library(ch_contrib::azure_sdk ALIAS _azure_sdk)

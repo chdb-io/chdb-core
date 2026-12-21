@@ -28,9 +28,8 @@ struct RuntimeFilterGeometry
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
     static RuntimeFilterGeometry fromSettings(const QueryPlanSerializationSettings & settings);
 
-    /// The layout in a task follows the task serialization version `task_version` (`DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION`).
-    void write(WriteBuffer & out, UInt64 task_version) const;
-    static RuntimeFilterGeometry read(ReadBuffer & in, UInt64 task_version);
+    void write(WriteBuffer & out) const;
+    static RuntimeFilterGeometry read(ReadBuffer & in);
 
     /// Throws if a geometry read from the wire is out of bounds.
     void validateTransported() const;

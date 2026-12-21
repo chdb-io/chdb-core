@@ -293,7 +293,6 @@ struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
 
 struct ExchangeDescription;
-struct DistributedPlanFormats;
 
 /// `execute_locally` must be the value the plan was built with, not a fresh read of
 /// `distributed_plan_execute_locally`: an ambient read can disagree with the plan and pick a
@@ -305,7 +304,6 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
-    const DistributedPlanFormats & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation);

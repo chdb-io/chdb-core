@@ -27,11 +27,22 @@ extern const int LOGICAL_ERROR;
 namespace
 {
 
-/// Whether `SortQueueVariants` has the queues of the cursors that are specialized for this type of a column.
-/// It does not have them for the 512-bit types, see the comment at `SortQueueVariants::QueueVariants`.
+/// The type of the column whose specialized cursors `SortQueueVariants` uses for a key column of type `ColumnType`, `void`
+/// if there are none (see the comment at `SortQueueVariants::QueueVariants`). The cursors of a `ColumnVector` of integers
+/// compare the values that `makeSortValueColumn` exposes, which are those of the same width for the columns below.
 template <typename ColumnType>
-constexpr bool has_specialized_sort_queue = true;
+struct SortQueueColumn
+{
+    using Type = ColumnType;
+};
 
+template <> struct SortQueueColumn<ColumnDecimal<Decimal32>> { using Type = ColumnVector<Int32>; };
+template <> struct SortQueueColumn<ColumnDecimal<Decimal64>> { using Type = ColumnVector<Int64>; };
+template <> struct SortQueueColumn<ColumnDecimal<DateTime64>> { using Type = ColumnVector<Int64>; };
+template <> struct SortQueueColumn<ColumnDecimal<Time64>> { using Type = ColumnVector<Int64>; };
+template <> struct SortQueueColumn<ColumnVector<IPv4>> { using Type = ColumnVector<UInt32>; };
+
+<<<<<<< ours
 /// chdb: chdb-core-lite's `callOnIndexAndDataType` does not dispatch the 512-bit types (see callOnTypeIndex.h), so they
 /// take the generic queue there anyway, and these specializations would be unused, which -Werror rejects.
 #if !defined(CHDB_LITE) || !CHDB_LITE
@@ -39,6 +50,15 @@ template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = f
 template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
 template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
 #endif
+||||||| base
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<UInt512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnVector<Int512>> = false;
+template <> constexpr bool has_specialized_sort_queue<ColumnDecimal<Decimal512>> = false;
+=======
+template <> struct SortQueueColumn<ColumnVector<UInt512>> { using Type = void; };
+template <> struct SortQueueColumn<ColumnVector<Int512>> { using Type = void; };
+template <> struct SortQueueColumn<ColumnDecimal<Decimal512>> { using Type = void; };
+>>>>>>> theirs
 
 SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, const UInt8 * null_map)
 {
@@ -64,10 +84,32 @@ SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, cons
         }
         return false;
     };
+    auto set_decimal_values = [&]<typename T>()
+    {
+        if (const auto * decimal_column = typeid_cast<const ColumnDecimal<T> *>(column))
+        {
+            result.values = decimal_column->getData().data();
+            result.values_type = TypeToTypeIndex<typename T::NativeType>;
+            return true;
+        }
+        return false;
+    };
+    auto set_ipv4_values = [&]()
+    {
+        if (const auto * ipv4_column = typeid_cast<const ColumnVector<IPv4> *>(column))
+        {
+            result.values = ipv4_column->getData().data();
+            result.values_type = TypeIndex::UInt32;
+            return true;
+        }
+        return false;
+    };
     set_values.template operator()<UInt8>() || set_values.template operator()<UInt16>() || set_values.template operator()<UInt32>()
         || set_values.template operator()<UInt64>() || set_values.template operator()<Int8>() || set_values.template operator()<Int16>()
         || set_values.template operator()<Int32>() || set_values.template operator()<Int64>()
-        || set_values.template operator()<Float32>() || set_values.template operator()<Float64>();
+        || set_values.template operator()<Float32>() || set_values.template operator()<Float64>()
+        || set_decimal_values.template operator()<Decimal32>() || set_decimal_values.template operator()<Decimal64>()
+        || set_decimal_values.template operator()<DateTime64>() || set_decimal_values.template operator()<Time64>() || set_ipv4_values();
     return result;
 }
 
@@ -147,11 +189,15 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                 {
                     using Types = std::decay_t<decltype(types)>;
                     using ColumnDataType = typename Types::LeftType;
-                    using ColumnType = typename ColumnDataType::ColumnType;
+                    using QueueColumnType = typename SortQueueColumn<typename ColumnDataType::ColumnType>::Type;
 
-                    if constexpr (has_specialized_sort_queue<ColumnType>)
-                        initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
-                    return has_specialized_sort_queue<ColumnType>;
+                    if constexpr (std::is_void_v<QueueColumnType>)
+                        return false;
+                    else
+                    {
+                        initializeQueues<SpecializedSingleColumnSortCursor<QueueColumnType>>();
+                        return true;
+                    }
                 });
         }
         else
@@ -164,11 +210,15 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                 {
                     using Types = std::decay_t<decltype(types)>;
                     using ColumnDataType = typename Types::LeftType;
-                    using ColumnType = typename ColumnDataType::ColumnType;
+                    using QueueColumnType = typename SortQueueColumn<typename ColumnDataType::ColumnType>::Type;
 
-                    if constexpr (has_specialized_sort_queue<ColumnType>)
-                        initializeQueues<SpecializedSingleNullableColumnSortCursor<ColumnType>>();
-                    return has_specialized_sort_queue<ColumnType>;
+                    if constexpr (std::is_void_v<QueueColumnType>)
+                        return false;
+                    else
+                    {
+                        initializeQueues<SpecializedSingleNullableColumnSortCursor<QueueColumnType>>();
+                        return true;
+                    }
                 });
         }
 

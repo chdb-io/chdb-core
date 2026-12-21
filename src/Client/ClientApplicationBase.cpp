@@ -143,7 +143,7 @@ ClientApplicationBase::~ClientApplicationBase()
 #endif
 }
 
-ClientApplicationBase::ClientApplicationBase() : ClientBase(STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO, std::cin, std::cout, std::cerr) {}
+ClientApplicationBase::ClientApplicationBase() : ClientBase(STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO) {}
 
 ClientApplicationBase & ClientApplicationBase::getInstance()
 {
@@ -291,7 +291,7 @@ void ClientApplicationBase::init(int argc, char ** argv)
 
     if (options.contains("version-clean"))
     {
-        output_stream << VERSION_STRING;
+        output_stream << VERSION_STRING << flush;
         exit(0); // NOLINT(concurrency-mt-unsafe)
     }
 
