@@ -929,6 +929,7 @@ template <typename T>
 void ColumnVector<T>::insertFromEither(
     const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
+    materializeBorrowedStorage();
     /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
     insertFromEitherFixedSize(
         data,

@@ -302,6 +302,7 @@ void insertStringsFromEither(
 
 void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
 {
+    materializeBorrowedStorage();
     size_t num_rows = 0;
     for (const auto & range : ranges)
         num_rows += range.length;
@@ -329,6 +330,7 @@ void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
 void ColumnString::insertFromEither(
     const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
+    materializeBorrowedStorage();
     const ColumnString & src_true = assert_cast<const ColumnString &>(src_true_);
     const ColumnString & src_false = assert_cast<const ColumnString &>(src_false_);
 

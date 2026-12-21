@@ -308,6 +308,7 @@ public:
 
     void insertRangesFrom(std::span<const IColumn::SourceRange> ranges) override
     {
+        materializeBorrowedStorage();
         size_t length = 0;
         for (const auto & range : ranges)
             length += range.length;
