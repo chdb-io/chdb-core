@@ -23,13 +23,17 @@
  * And a chdb_arrow_array_scan() that fails (here: on a duplicate name) frees the stream
  * wrapper it allocated instead of leaking it.
  */
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#else
+#    include <dlfcn.h>
+#    include <sys/wait.h>
+#    include <unistd.h>
+#endif
 #include "chdb.h"
 #include "arrow_c_abi.h"
 
@@ -194,7 +198,7 @@ static int exit_with_connection_open_child(const char * dir, int restart)
     }
 
     char arg0[] = "clickhouse";
-    char path[64];
+    char path[512];
     snprintf(path, sizeof(path), "--path=%s", dir);
     char * args[] = {arg0, path};
     chdb_connection * conn = chdb_connect(2, args);
@@ -215,6 +219,34 @@ static int exit_with_connection_open_child(const char * dir, int restart)
     return 0;
 }
 
+#if defined(_WIN32)
+/* The same on Windows, where a DLL that ran its static destructors at process exit would wait forever for
+ * threads the system has already ended (programs/local/WindowsDllEntry.c). */
+static void test_exit_with_connection_open(const char * self)
+{
+    printf("test_exit_with_connection_open\n");
+    for (int i = 0; i < 6; i++)
+    {
+        char pattern[] = "/tmp/chdb_exit_open_XXXXXX";
+        const char * dir = mkdtemp(pattern);
+        if (!dir)
+        {
+            CHECK(0, "data directory for the child");
+            return;
+        }
+        fflush(stdout);
+        char err[4096];
+        int code = run_self(self, "--exit-with-connection-open", dir, i % 2 ? "restart" : "first", err, sizeof(err));
+        CHECK(code == 0,
+              i % 2 ? "a process that restarted the engine exits cleanly with a connection open"
+                    : "a process exits cleanly with its first engine's connection open");
+        CHECK(strstr(err, "Exception") == NULL, "and reports no exception from the engine teardown");
+        if (code != 0 || err[0])
+            printf("       child exit code: 0x%x, stderr: %s\n", (unsigned)code, err);
+        remove_tree(dir);
+    }
+}
+#else
 static void test_exit_with_connection_open(const char * self)
 {
     printf("test_exit_with_connection_open\n");
@@ -262,6 +294,7 @@ static void test_exit_with_connection_open(const char * self)
         (void)!system(rm);
     }
 }
+#endif
 
 
 /* Per-cycle growth of the engine. Only meaningful under AddressSanitizer, so the counter

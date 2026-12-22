@@ -8,8 +8,8 @@
  * too large", chdb_connect included.
  *
  * Verifies that the first connection, which starts the engine, and queries work on
- * a stack switched to with swapcontext(), and that the connection keeps working
- * back on the thread's own stack.
+ * a stack switched to with swapcontext() (on Windows, on a fiber), and that the
+ * connection keeps working back on the thread's own stack.
  *
  * Build (against an already-built libchdb.so):
  *   clang examples/chdbForeignStackTest.c -I./programs/local -L. -lchdb -o examples/chdbForeignStackTest
@@ -24,7 +24,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ucontext.h>
+#if defined(_WIN32)
+#    include <windows.h>
+#else
+#    include <ucontext.h>
+#endif
 
 #include "chdb.h"
 
@@ -41,8 +45,12 @@ static int g_failed = 0;
         }                                                                  \
     } while (0)
 
+#if defined(_WIN32)
+static void * g_thread_fiber;
+#else
 static ucontext_t g_thread_context;
 static ucontext_t g_switched_context;
+#endif
 static chdb_connection * g_conn = NULL;
 
 static void check_query(const char * sql, const char * expected, const char * where)
@@ -65,9 +73,11 @@ static void check_query(const char * sql, const char * expected, const char * wh
 /* Runs on the switched stack and returns to the thread's stack when it ends. */
 static void on_switched_stack(void)
 {
+#if !defined(_WIN32)
     char frame;
     char * stack = (char *)g_switched_context.uc_stack.ss_sp;
     CHECK(&frame >= stack && &frame < stack + STACK_SIZE, "runs on the switched stack");
+#endif
 
     char * argv[] = {"clickhouse"};
     g_conn = chdb_connect(1, argv);
@@ -78,8 +88,28 @@ static void on_switched_stack(void)
     check_query("SELECT count() FROM (SELECT number % 7 AS k FROM numbers(100000) GROUP BY k)", "7\n", "switched stack");
 }
 
+#if defined(_WIN32)
+static void WINAPI fiber_main(void * arg)
+{
+    (void)arg;
+    on_switched_stack();
+    SwitchToFiber(g_thread_fiber);
+}
+#endif
+
 int main(void)
 {
+#if defined(_WIN32)
+    g_thread_fiber = ConvertThreadToFiber(NULL);
+    void * fiber = CreateFiberEx(0, STACK_SIZE, 0, fiber_main, NULL);
+    CHECK(g_thread_fiber && fiber, "create a fiber");
+    if (!g_thread_fiber || !fiber)
+    {
+        fprintf(stderr, "FAIL: cannot set up a stack to switch to\n");
+        return 1;
+    }
+    SwitchToFiber(fiber);
+#else
     void * stack = malloc(STACK_SIZE);
     CHECK(stack != NULL, "allocate a stack");
     if (!stack || getcontext(&g_switched_context) != 0)
@@ -92,13 +122,18 @@ int main(void)
     g_switched_context.uc_link = &g_thread_context;
     makecontext(&g_switched_context, on_switched_stack, 0);
     CHECK(swapcontext(&g_thread_context, &g_switched_context) == 0, "switch stacks");
+#endif
 
     if (g_conn)
     {
         check_query("SELECT 1 + 1", "2\n", "thread stack");
         chdb_close_conn(g_conn);
     }
+#if defined(_WIN32)
+    DeleteFiber(fiber);
+#else
     free(stack);
+#endif
 
     if (g_failed)
     {

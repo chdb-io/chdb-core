@@ -20,7 +20,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#else
+#    include <unistd.h>
+#endif
 #include "chdb.h"
 
 static int g_failed = 0;

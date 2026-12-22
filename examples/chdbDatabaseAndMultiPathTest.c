@@ -29,18 +29,24 @@
 
 #include <dirent.h>
 #include <pthread.h>
-#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#else
+#    include <spawn.h>
+#    include <sys/wait.h>
+#    include <unistd.h>
+#endif
 
 #include "chdb.h"
 
+#if !defined(_WIN32)
 extern char ** environ;
+#endif
 
 static int g_failures = 0;
 /* argv[0]: the checks that need a second process run this binary again. The engine does not
@@ -130,6 +136,9 @@ static int child_read_events(const char * path)
 static int run_child(const char * mode, const char * path)
 {
     fflush(stdout);
+#if defined(_WIN32)
+    return run_self(g_self, mode, path, NULL, NULL, 0);
+#else
     char * child_argv[] = {(char *)g_self, (char *)mode, (char *)path, NULL};
     pid_t child = 0;
     if (posix_spawn(&child, g_self, NULL, NULL, child_argv, environ) != 0)
@@ -138,6 +147,7 @@ static int run_child(const char * mode, const char * path)
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
         return -1;
     return WEXITSTATUS(status);
+#endif
 }
 
 static void test_abi_argument_validation(void)
@@ -175,7 +185,11 @@ static void test_zero_disk_isolated_memory_databases(void)
 {
     printf("== test_zero_disk_isolated_memory_databases ==\n");
 
+#if defined(_WIN32)
+    const char * tmp_root = getenv("TEMP");
+#else
     const char * tmp_root = getenv("TMPDIR");
+#endif
     if (!tmp_root || tmp_root[0] == '\0')
         tmp_root = "/tmp";
     const size_t before_dirs = count_embedded_temp_dirs(tmp_root);
@@ -320,9 +334,13 @@ static void test_multipath_coexistence_and_status_lock(void)
     chdb_close_conn(&cb);
     chdb_close_database(&db_b);
 
+#if defined(_WIN32)
+    remove_tree(root);
+#else
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
     (void)!system(cmd);
+#endif
 }
 
 int main(int argc, char ** argv)
