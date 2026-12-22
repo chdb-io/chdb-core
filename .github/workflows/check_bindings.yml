@@ -45,7 +45,7 @@ jobs:
     # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
     # publish job does, and install gh when it is missing.
     runs-on: [self-hosted, linux, x64, ubuntu-latest]
-    # The tarballs are uploaded by the four wheel workflows, which start from
+    # The tarballs are uploaded by the five wheel workflows, which start from
     # this same release event and build ClickHouse from scratch. Dispatching
     # before they land sends every binding to a 404. Waiting on the assets
     # rather than on those workflows also means a manual re-upload counts.
@@ -82,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          want='linux-x86_64-libchdb.tar.gz linux-aarch64-libchdb.tar.gz macos-arm64-libchdb.tar.gz macos-x86_64-libchdb.tar.gz'
+          want='linux-x86_64-libchdb.tar.gz linux-aarch64-libchdb.tar.gz macos-arm64-libchdb.tar.gz macos-x86_64-libchdb.tar.gz windows-x86_64-libchdb.tar.gz'
 
           deadline=$(( $(date +%s) + 5 * 3600 ))
           while :; do
@@ -102,7 +102,7 @@ jobs:
             sleep 120
           done
 
-          echo "all four tarballs are on $ENGINE_VERSION"
+          echo "all five tarballs are on $ENGINE_VERSION"
 
   dispatch:
     needs: wait_for_assets
