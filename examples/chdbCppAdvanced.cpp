@@ -5,7 +5,7 @@
 
 int main() {
     try {
-        auto conn = chdb::connect(":memory:");
+        auto conn = CHDB::connect(":memory:");
         conn.query(R"(
             CREATE TABLE users (
                 id UInt32,
@@ -43,7 +43,7 @@ int main() {
         std::cout << "Rows read: " << result3.rows_read() << std::endl;
         std::cout << "Storage rows read: " << result3.storage_rows_read() << std::endl;
         return 0;
-    } catch (const chdb::ChdbError& e) {
+    } catch (const CHDB::ChdbError& e) {
         std::cerr << "ChDB Error: " << e.what() << std::endl;
         return 1;
     } catch (const std::exception& e) {
