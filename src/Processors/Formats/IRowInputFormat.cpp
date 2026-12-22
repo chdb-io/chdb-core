@@ -6,6 +6,7 @@
 #include <Formats/ParseError.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
+#include <algorithm>
 #include <memory>
 #include <optional>
 
@@ -136,7 +137,6 @@ Chunk IRowInputFormat::read()
 
     size_t num_rows = 0;
     size_t total_rows_before_read = total_rows;
-    size_t num_errors_before_read = num_errors;
 
     /// A row can be consumed without being emitted to the chunk: a parse error
     /// tolerated by `input_format_allow_errors_*` is rolled back, and e.g.
@@ -393,7 +393,8 @@ Chunk IRowInputFormat::read()
 
     }
 
-    rows_read += num_rows + (num_errors - num_errors_before_read);
+    /// chdb: the mask has a zero for every row consumed but not emitted, with an error or without one.
+    rows_read += num_rows + static_cast<size_t>(std::ranges::count(emitted_row_mask, 0));
 
     if (columns.empty() || columns[0]->empty())
     {

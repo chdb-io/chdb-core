@@ -141,7 +141,7 @@ private:
     Params params;
 
     size_t total_rows = 0;
-    /// Rows read and rows skipped with errors. Unlike total_rows, it does not count the readRow() calls that found the end of data.
+    /// Rows read and rows skipped, with errors or not. Unlike total_rows, it does not count the readRow() calls that found the end of data.
     size_t rows_read = 0;
     size_t num_errors = 0;
     bool prefix_read = false;
