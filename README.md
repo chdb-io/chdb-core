@@ -119,12 +119,15 @@ later, so it works on Windows once a Windows chdb-core wheel of that version or 
 Not available on Windows: HDFS, Kafka, Pulsar, PostgreSQL and other network services (S3, GCS, Azure
 Blob Storage, MySQL and MongoDB are available); Delta Lake; SQLite and EmbeddedRocksDB tables;
 the MsgPack format; H3 functions; the Hyperscan `multiMatch*` and `multiFuzzyMatch*` functions;
-AI SQL generation (`generate_sql` and `ask`); WebAssembly UDFs; ICU collations (`COLLATE`);
-executable UDFs, including the legacy `@chdb_udf` (use `@chdb.udf.func`); and `libchdb.dll`
-with the language bindings built on it. Inside SQL string literals, write
-paths with forward slashes, `file('C:/data/x.parquet')`. See the
+AI SQL generation (`generate_sql` and `ask`); WebAssembly UDFs; ICU collations (`COLLATE`); and
+executable UDFs, including the legacy `@chdb_udf` (use `@chdb.udf.func`). Inside SQL string
+literals, write paths with forward slashes, `file('C:/data/x.parquet')`. See the
 [installation guide](docs/installation.rst#windows) for the full list and the
 [troubleshooting guide](docs/troubleshooting.rst#windows-issues) for common problems.
+
+The C library is `libchdb.dll`, in the release asset `windows-x86_64-libchdb.tar.gz` with its
+headers and its import libraries for MSVC and MinGW. It has the same requirements and the same
+limitations. See [Windows in bindings.md](bindings.md#windows) for how to link and load it.
 
 ### Verifying a release download
 

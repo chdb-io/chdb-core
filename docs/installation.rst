@@ -133,8 +133,6 @@ version or later is on PyPI:
   on Windows. This covers the legacy ``@chdb_udf`` decorator and functions defined through
   ``user_defined_executable_functions_config``. Use the in-process ``@chdb.udf.func`` decorator
   instead.
-- **libchdb** (``libchdb.dll``), the C library, and the language bindings built on it are not
-  built for Windows. Only the Python module is.
 - **Crashes** print no stack trace.
 - **Time zone**: the default time zone is the Windows one, by its IANA name (UTC if Windows
   reports a zone the time zone database does not know). To use another one, set the
@@ -266,5 +264,7 @@ The build script generates:
 - **Windows x86_64**: Cross-compiled on a Linux x86_64 host with
   ``bash chdb/build_windows_on_linux.sh`` (host clang/lld 21 and the mingw-w64 13 UCRT headers
   and import libraries), then packaged with ``CHDB_TARGET_OS=windows python -m build --wheel``.
-  The build produces ``chdb/_chdb.pyd``, ``pybind11nonlimitedapi_stubs.dll`` and one
-  ``pybind11nonlimitedapi_chdb_3.X.dll`` per supported Python, and no ``libchdb``.
+  The build produces ``libchdb.dll`` with its import libraries ``libchdb.dll.a`` (MinGW) and
+  ``chdb.lib`` (MSVC), and ``chdb/_chdb.pyd``, ``pybind11nonlimitedapi_stubs.dll`` and one
+  ``pybind11nonlimitedapi_chdb_3.X.dll`` per supported Python. ``CHDB_SKIP_PYTHON=1`` or
+  ``CHDB_SKIP_LIBCHDB=1`` builds only one of the two.

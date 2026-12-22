@@ -2,11 +2,11 @@
 
 ClickHouse merged its Windows port, ClickHouse PR #112824, on 2026-12-06; main has it since
 the sync to `512a233a6dd`. Upstream builds `clickhouse.exe` with `ENABLE_LIBRARIES=OFF` and
-runs it under Wine only. chDB's Windows wheel (`chdb/build_windows_on_linux.sh`) builds more:
-the Python module, Arrow, Parquet, Protobuf, Avro, libarchive, usearch, MySQL, MongoDB,
-libfiu, S3, Azure, NuRaft (Keeper: the embedded Keeper and KeeperMap), ICU with the trimmed
-data of `contrib/icudata-minimal`, cld2 and libstemmer.
-`.github/workflows/build_windows_x86_wheels.yml` tests it on Windows, on sync pull requests too.
+runs it under Wine only. chDB's Windows build (`chdb/build_windows_on_linux.sh`) makes two DLLs,
+`libchdb.dll` and the Python module `_chdb.pyd`, and builds more: Arrow, Parquet, Protobuf, Avro,
+libarchive, usearch, MySQL, MongoDB, libfiu, S3, Azure, NuRaft (Keeper: the embedded Keeper and
+KeeperMap), ICU with the trimmed data of `contrib/icudata-minimal`, cld2 and libstemmer.
+`.github/workflows/build_windows_x86_wheels.yml` tests both on Windows, on sync pull requests too.
 
 ## In a sync
 
@@ -21,8 +21,8 @@ data of `contrib/icudata-minimal`, cld2 and libstemmer.
 
 ## chDB's Windows changes in upstream files
 
-- `CMakeLists.txt`, `programs/CMakeLists.txt`: the `_chdb.pyd` module target
-  (`python3.lib`, `.def` exports, DLL entry point); no `--unresolved-symbols=ignore-all`.
+- `CMakeLists.txt`, `programs/CMakeLists.txt`: the targets of the two DLLs (`python3.lib` for the
+  module, `.def` exports, DLL entry point, 8 MiB thread stacks); no `--unresolved-symbols=ignore-all`.
 - `cmake/target.cmake`: `ARROW_STATIC`, `PARQUET_STATIC`, `UTF8PROC_STATIC`; libfiu and
   libarchive not forced off. `cmake/windows/toolchain-x86_64.cmake`: `MINGW_SYSROOT` reaches
   `try_compile`. `src/configure_config.cmake`: no Pulsar (POSIX sockets).

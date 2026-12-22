@@ -3,7 +3,7 @@ ADBC Driver
 
 chDB exports an experimental ADBC driver entrypoint named
 ``chdb_adbc_init``. Use it with an ADBC driver manager by pointing the driver
-to ``libchdb.so``:
+to ``libchdb.so`` (``libchdb.dll`` on Windows):
 
 .. code-block:: text
 
@@ -11,8 +11,7 @@ to ``libchdb.so``:
    entrypoint = chdb_adbc_init
 
 The chdb-core Python module also exports the entrypoint, so the driver can be the installed
-module, ``chdb._chdb.__file__``. On Windows, where ``libchdb`` is not built, this is the only
-option.
+module, ``chdb._chdb.__file__``.
 
 Read-Only Connections
 ---------------------

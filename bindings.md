@@ -91,7 +91,21 @@ driver     = /path/to/libchdb.so
 entrypoint = chdb_adbc_init
 ```
 
-Recommended for languages with no row above; per-language bindings remain the home for chDB-specific features. See `examples/chdbAdbcTest.c`, `tests/test_adbc_driver.py`, and [docs/adbc.rst](docs/adbc.rst).
+On Windows the driver is `libchdb.dll`. Recommended for languages with no row above; per-language bindings remain the home for chDB-specific features. See `examples/chdbAdbcTest.c`, `tests/test_adbc_driver.py`, and [docs/adbc.rst](docs/adbc.rst).
+
+### Windows
+
+Releases carry `windows-x86_64-libchdb.tar.gz`: `libchdb.dll`, its import libraries `chdb.lib` (MSVC) and `libchdb.dll.a` (MinGW), `chdb.h` and `chdb.hpp`. The DLL is built with clang and mingw-w64 but exports only the C API and depends only on DLLs that come with Windows, so programs built with MSVC and with MinGW both use it. There is no static library: MSVC cannot link one built for MinGW, with its own libc++ inside. x86_64 only (ARM64 processes cannot load it), Windows 10 1607 / Windows Server 2016 or later, a CPU with AVX2.
+
+- **Link or load.** A program linked through an import library looks for `libchdb.dll` when it starts, so the file cannot be renamed. Windows has no rpath: the DLL has to be next to the executable or on `PATH`. A binding that loads the DLL at run time passes its full path to `LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH` and gets the functions from `GetProcAddress` on that handle; there is no `RTLD_DEFAULT`.
+- **Strings are UTF-8**, `--path` included, whatever the system code page is. Convert from UTF-16, not with the ANSI functions. Both slashes work in paths, but in an SQL string literal a backslash starts an escape sequence, so write `file('C:/data/x.parquet')`.
+- **Free what chDB returns with chDB's functions**, never with `free()`: the host may use another C runtime.
+- **Threads.** chDB's own threads have an 8 MiB stack. Parsing and analysis run on the caller's thread: its stack, 1 MiB by default in programs linked by MSVC, limits how deeply a query can nest (`Stack size too large` is the error, not a crash).
+- **Exit.** A process may end with connections open: the DLL then runs no teardown, because Windows has already ended the engine's threads. Data already written is safe, buffered asynchronous inserts are not flushed; close the connections, or call `chdb_shutdown`, to have them written. `FreeLibrary` needs `chdb_shutdown` first; before that the running engine threads keep the DLL loaded.
+- **Open files.** Windows does not delete or rename a file that is open, so close the connections of a data directory before removing it.
+- `chdb_set_signal_handlers_enabled` and `chdb_reset_signal_handlers` exist and do nothing: the engine installs no crash handlers on Windows.
+
+`chdb/build/test_windows_libchdb.sh` builds the C API tests of `examples/` with both compilers and runs them.
 
 ### Do not bind
 
