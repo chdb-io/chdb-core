@@ -81,8 +81,18 @@ static NO_INLINE size_t getStackSize(void ** out_address)
     ULONG_PTR low_limit = 0;
     ULONG_PTR high_limit = 0;
     GetCurrentThreadStackLimits(&low_limit, &high_limit);
-    address = reinterpret_cast<void *>(low_limit);
-    size = high_limit - low_limit;
+    /// chDB: a program that switches stacks itself may tell Windows only half of it. Julia tasks and Ruby fibers
+    /// set the upper limit and leave the lower one at the thread's own stack, so the two enclose everything
+    /// between the stacks. The lower limit is therefore taken from the memory reservation the current frame is
+    /// in, and the check is impossible unless the upper limit is in the same one.
+    MEMORY_BASIC_INFORMATION frame_region;
+    MEMORY_BASIC_INFORMATION upper_region;
+    if (!VirtualQuery(&frame_region, &frame_region, sizeof(frame_region))
+        || !VirtualQuery(reinterpret_cast<void *>(high_limit - 1), &upper_region, sizeof(upper_region))
+        || frame_region.AllocationBase != upper_region.AllocationBase)
+        return 0;
+    address = frame_region.AllocationBase;
+    size = high_limit - reinterpret_cast<ULONG_PTR>(address);
 #elif defined(OS_DARWIN)
     /// For the main thread it follows `RLIMIT_STACK` at exec, e.g. `ulimit -s`.
     pthread_t thread = pthread_self();
@@ -186,6 +196,15 @@ void checkStackSizeSlow(const void * frame_address)
         return;
 #endif
 
+    uintptr_t int_frame_address = reinterpret_cast<uintptr_t>(frame_address);
+
+#if defined(OS_WINDOWS)
+    /// chDB: on Windows the stack that the thread runs on now can be looked up, so when the frame is not on the
+    /// cached one, forget that (see the frames outside the thread's stack below).
+    if (unlikely(int_frame_address - reinterpret_cast<uintptr_t>(stack_bounds.address) > stack_bounds.max_size))
+        stack_bounds = {};
+#endif
+
     if (unlikely(!stack_bounds.address))
         stack_bounds.max_size = getStackSize(&stack_bounds.address);
 
@@ -193,7 +212,6 @@ void checkStackSizeSlow(const void * frame_address)
     if (unlikely(!stack_bounds.max_size))
         return;
 
-    uintptr_t int_frame_address = reinterpret_cast<uintptr_t>(frame_address);
     uintptr_t int_stack_address = reinterpret_cast<uintptr_t>(stack_bounds.address);
 
 #if !defined(THREAD_SANITIZER)

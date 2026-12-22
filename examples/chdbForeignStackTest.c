@@ -8,8 +8,13 @@
  * too large", chdb_connect included.
  *
  * Verifies that the first connection, which starts the engine, and queries work on
- * a stack switched to with swapcontext() (on Windows, on a fiber), and that the
- * connection keeps working back on the thread's own stack.
+ * a stack switched to with swapcontext(), and that the connection keeps working
+ * back on the thread's own stack.
+ *
+ * On Windows the switched stack is a fiber, once as Windows sets it up and once as
+ * Julia tasks and Ruby fibers do, which do not tell Windows where their stack ends.
+ * chDB then cached limits that enclosed both stacks, and it was the thread's own
+ * stack that failed afterwards.
  *
  * Build (against an already-built libchdb.so):
  *   clang examples/chdbForeignStackTest.c -I./programs/local -L. -lchdb -o examples/chdbForeignStackTest
@@ -46,7 +51,10 @@ static int g_failed = 0;
     } while (0)
 
 #if defined(_WIN32)
+/* The TEB's DeallocationStack, the lowest address of the thread's stack. */
+#    define TEB_DEALLOCATION_STACK 0x1478
 static void * g_thread_fiber;
+static unsigned long long g_thread_deallocation_stack;
 #else
 static ucontext_t g_thread_context;
 static ucontext_t g_switched_context;
@@ -89,27 +97,52 @@ static void on_switched_stack(void)
 }
 
 #if defined(_WIN32)
-static void WINAPI fiber_main(void * arg)
+static void WINAPI fiber_main(void * like_julia)
 {
-    (void)arg;
+    unsigned long long own = __readgsqword(TEB_DEALLOCATION_STACK);
+    if (like_julia)
+        __writegsqword(TEB_DEALLOCATION_STACK, g_thread_deallocation_stack);
     on_switched_stack();
+    __writegsqword(TEB_DEALLOCATION_STACK, own);
     SwitchToFiber(g_thread_fiber);
 }
-#endif
+
+/* chDB caches the limits of a thread's stack, so each kind of fiber gets a thread of its own. */
+static DWORD WINAPI run_on_fiber(void * like_julia)
+{
+    g_thread_fiber = ConvertThreadToFiber(NULL);
+    g_thread_deallocation_stack = __readgsqword(TEB_DEALLOCATION_STACK);
+    /* All of the stack is committed: Windows does not grow one whose lower end it does not know. */
+    void * fiber = CreateFiberEx(STACK_SIZE - 64 * 1024, STACK_SIZE, 0, fiber_main, like_julia);
+    CHECK(g_thread_fiber && fiber, "create a fiber");
+    if (!g_thread_fiber || !fiber)
+        return 1;
+    SwitchToFiber(fiber);
+    if (g_conn)
+    {
+        check_query("SELECT 1 + 1", "2\n", "thread stack");
+        chdb_close_conn(g_conn);
+        g_conn = NULL;
+    }
+    DeleteFiber(fiber);
+    return 0;
+}
 
 int main(void)
 {
-#if defined(_WIN32)
-    g_thread_fiber = ConvertThreadToFiber(NULL);
-    void * fiber = CreateFiberEx(0, STACK_SIZE, 0, fiber_main, NULL);
-    CHECK(g_thread_fiber && fiber, "create a fiber");
-    if (!g_thread_fiber || !fiber)
+    for (int like_julia = 0; like_julia < 2; ++like_julia)
     {
-        fprintf(stderr, "FAIL: cannot set up a stack to switch to\n");
-        return 1;
+        HANDLE thread = CreateThread(NULL, 0, run_on_fiber, like_julia ? &g_thread_fiber : NULL, 0, NULL);
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
     }
-    SwitchToFiber(fiber);
+    printf(g_failed ? "FAIL\n" : "PASS\n");
+    return g_failed;
+}
 #else
+
+int main(void)
+{
     void * stack = malloc(STACK_SIZE);
     CHECK(stack != NULL, "allocate a stack");
     if (!stack || getcontext(&g_switched_context) != 0)
@@ -122,18 +155,13 @@ int main(void)
     g_switched_context.uc_link = &g_thread_context;
     makecontext(&g_switched_context, on_switched_stack, 0);
     CHECK(swapcontext(&g_thread_context, &g_switched_context) == 0, "switch stacks");
-#endif
 
     if (g_conn)
     {
         check_query("SELECT 1 + 1", "2\n", "thread stack");
         chdb_close_conn(g_conn);
     }
-#if defined(_WIN32)
-    DeleteFiber(fiber);
-#else
     free(stack);
-#endif
 
     if (g_failed)
     {
@@ -143,3 +171,4 @@ int main(void)
     printf("PASS\n");
     return 0;
 }
+#endif
