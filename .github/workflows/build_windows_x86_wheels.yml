@@ -122,7 +122,10 @@ jobs:
         if: needs.nightly_gate.outputs.nightly != 'true'
         run: |
           cp programs/local/chdb.h programs/local/chdb.hpp .
-          chmod 0644 chdb.h chdb.hpp
+          chmod 0644 chdb.h chdb.hpp libchdb.dll.a chdb.lib
+          # Julia's package manager turns the mode into an ACL, and Windows loads no DLL
+          # that is not executable.
+          chmod 0755 libchdb.dll
           tar -czvf windows-x86_64-libchdb.tar.gz libchdb.dll libchdb.dll.a chdb.lib chdb.h chdb.hpp
           ls -lh windows-x86_64-libchdb.tar.gz
       - uses: actions/upload-artifact@v7
