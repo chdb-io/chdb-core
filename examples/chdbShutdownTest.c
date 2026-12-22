@@ -166,7 +166,9 @@ static void * shutdown_thread(void * arg)
 
 int main(void)
 {
-    char * argv[] = {(char *)"chdb", (char *)"--path=:memory:", NULL};
+    /* Logging to the console, which chDB also turns on by itself in a terminal, has a thread of its own. */
+    char * argv[] = {(char *)"chdb", (char *)"--path=:memory:", (char *)"--logger.console=1", (char *)"--logger.level=fatal", NULL};
+    const int args = 4;
     chdb_connection * conn = NULL;
     chdb_result * res = NULL;
     const char * err = NULL;
@@ -179,7 +181,7 @@ int main(void)
     printf("=== chdb_shutdown() ===\n");
     report("before connect");
 
-    conn = chdb_connect(2, argv);
+    conn = chdb_connect(args, argv);
     CHECK(conn != NULL, "chdb_connect succeeds");
     if (!conn)
         return 1;
@@ -271,7 +273,7 @@ int main(void)
     CHECK(count_pool_threads(&total) == 0, "still no engine thread after the further call");
 
     /* 5. The engine stays closed. */
-    conn = chdb_connect(2, argv);
+    conn = chdb_connect(args, argv);
     CHECK(conn == NULL, "chdb_connect fails once the engine is shut down");
     if (conn)
         chdb_close_conn(conn);

@@ -1055,6 +1055,14 @@ void EmbeddedServer::cleanup()
         }
     }
     catch (...) {}
+
+#if !defined(OS_WASM)
+    /// Stop and join the asynchronous logging threads, as ~LocalServer does. There is one per log file, and one for
+    /// the console when stdin or stderr is a terminal. The channel outlives the engine, so they did too, past
+    /// chdb_shutdown(); unloading libchdb.dll then never returned, because the channel's destructor waits for them
+    /// and Windows does not let a thread end while it unloads a DLL.
+    closeAsyncLogging();
+#endif
 }
 
 /// The built-in users XML is a compile-time constant, so parse it once per process rather
