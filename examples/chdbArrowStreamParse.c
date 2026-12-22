@@ -204,6 +204,7 @@ static int run_and_print(chdb_connection conn, const char *sql)
 
     /* Read record batches */
     int batch_no = 0;
+    int failed = 0;
     struct ArrowArray batch;
     memset(&batch, 0, sizeof(batch));
 
@@ -212,6 +213,7 @@ static int run_and_print(chdb_connection conn, const char *sql)
         if (rc != 0) {
             fprintf(stderr, "  get_next failed: %s\n",
                     stream.get_last_error(&stream));
+            failed = 1;
             break;
         }
         if (batch.release == NULL)
@@ -226,14 +228,22 @@ static int run_and_print(chdb_connection conn, const char *sql)
     stream.release(&stream);
     chdb_destroy_query_result(result);
     printf("\n");
-    return 0;
+    return failed || batch_no == 0 ? -1 : 0;
 }
 
 /* ---------------------------------------------------------------- */
 int main(void)
 {
-    char *argv[] = {"clickhouse", "--multiquery"};
+    char *argv[] = {
+        "clickhouse",
+        "--multiquery",
+#ifndef NANOARROW_IPC_WITH_LZ4
+        /* This build of nanoarrow cannot read LZ4, chDB's default. */
+        "--output_format_arrow_compression_method=none",
+#endif
+    };
     int argc = sizeof(argv) / sizeof(argv[0]);
+    int failed = 0;
 
     printf("=== chDB ArrowStream Parse (nanoarrow) ===\n\n");
 
@@ -244,26 +254,26 @@ int main(void)
     }
     chdb_connection conn = *conn_ptr;
 
-    run_and_print(conn,
+    failed |= run_and_print(conn,
         "SELECT number AS id, number * 2 AS doubled, "
         "number * number AS squared FROM numbers(10)");
 
-    run_and_print(conn,
+    failed |= run_and_print(conn,
         "SELECT number AS id, "
         "concat('user_', toString(number)) AS name, "
         "number * 100 AS score FROM numbers(8)");
 
-    run_and_print(conn,
+    failed |= run_and_print(conn,
         "SELECT number % 3 AS grp, count() AS cnt, "
         "sum(number) AS total FROM numbers(100) "
         "GROUP BY grp ORDER BY grp");
 
-    run_and_print(conn,
+    failed |= run_and_print(conn,
         "SELECT number AS n, "
         "toFloat64(number) / 3.0 AS ratio "
         "FROM numbers(6)");
 
     chdb_close_conn(conn_ptr);
-    printf("=== Done ===\n");
-    return 0;
+    printf("=== %s ===\n", failed ? "FAILED" : "Done");
+    return failed ? 1 : 0;
 }

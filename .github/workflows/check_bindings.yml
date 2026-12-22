@@ -82,7 +82,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          want='linux-x86_64-libchdb.tar.gz linux-aarch64-libchdb.tar.gz macos-arm64-libchdb.tar.gz macos-x86_64-libchdb.tar.gz windows-x86_64-libchdb.tar.gz'
+          want='linux-x86_64-libchdb.tar.gz linux-aarch64-libchdb.tar.gz macos-arm64-libchdb.tar.gz macos-x86_64-libchdb.tar.gz'
+          # A manual run may name an older release, which has no Windows archive.
+          if [ "$GITHUB_EVENT_NAME" = release ]; then want="$want windows-x86_64-libchdb.tar.gz"; fi
 
           deadline=$(( $(date +%s) + 5 * 3600 ))
           while :; do
@@ -102,7 +104,7 @@ jobs:
             sleep 120
           done
 
-          echo "all five tarballs are on $ENGINE_VERSION"
+          echo "every tarball is on $ENGINE_VERSION"
 
   dispatch:
     needs: wait_for_assets
