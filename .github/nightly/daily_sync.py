@@ -525,6 +525,7 @@ def cmd_apply(args) -> int:
     base = read_upstream_commit()
     ensure_clean()
     STATE.mkdir(exist_ok=True)
+    (STATE / "pyproject.toml").unlink(missing_ok=True)  # from a stopped build; the checkout has the right one
     keep_state_out_of_git()
     preflight = load_module(PREFLIGHT, "sync_preflight")
 
@@ -677,6 +678,9 @@ def cmd_stage(args) -> int:
     title and description (.sync/pr_title.txt, .sync/pr_body.md).
     """
     summary = load_summary()
+    original = STATE / "pyproject.toml"
+    if original.exists():  # build_and_test.sh was stopped while it built the chdb-core-lite wheel
+        shutil.move(original, ROOT / "pyproject.toml")
     build_file = STATE / "build.json"
     if build_file.exists():
         build = json.loads(build_file.read_text())
@@ -804,7 +808,9 @@ def pr_body(summary: dict) -> str:
     if build:
         out += ["", "## Build and tests (Linux x86_64, Python 3.14)", ""]
         if build["result"] == "pass":
-            out.append("Built and passed the Python tests.")
+            out.append("Built and passed the durable-ABI test and the Python tests"
+                       + (", and chdb-core-lite passed the Python tests too." if build.get("lite") else
+                          ". **The chdb-core-lite build and tests did not finish.**"))
         else:
             out.append(f"**Failed at {build.get('step', 'an unknown step')}.**")
         if not build.get("current", True):

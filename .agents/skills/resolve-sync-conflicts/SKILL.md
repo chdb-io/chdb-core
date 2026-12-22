@@ -52,9 +52,11 @@ As in a monthly upgrade, look it up with Git:
    - `.github/scripts/check-abi-version.sh` and
      `python3 chdb/build/check_export_contract.py`, the first cheap checks of the
      guide's validation order: the C API's version line and its export lists.
-3. Run `bash .github/nightly/build_and_test.sh`. The first run builds everything
-   (about an hour); later runs rebuild what changed. To check one file quickly,
-   build its object with `ninja -C buildlib <target>`.
+3. Run `bash .github/nightly/build_and_test.sh`. It builds chDB, runs the durable-ABI
+   test and the Python tests, then builds chdb-core-lite and runs its tests; the steps
+   named `lite-*` are chdb-core-lite's. The first run builds everything (about an hour
+   and a half); later runs rebuild what changed. To check one file quickly, build its
+   object with `ninja -C buildlib <target>`, or `-C buildlib-lite` for chdb-core-lite.
 4. If it fails, find the cause in its output and the full logs in `.sync/build/`,
    fix what the sync broke, and run it again. Repeat until it prints PASS, or until
    you can make no further progress. On a crash, get a stack from a debugger before
