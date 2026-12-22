@@ -581,10 +581,10 @@ static bool prepareForPersistentSystemDatabase(const fs::path & path, const Poco
 
 #if defined(OS_WINDOWS)
 /// chdb_spec: the default database's UUID is normally recovered on reopen from the metadata/default
-/// symlink DatabaseAtomic creates. On Windows creating a symbolic link needs Developer Mode or an
-/// elevated process; without it the link silently goes missing, and every reopen of a persistent path
-/// picked a new UUID - its tables then looked gone. So, as LocalServer does on every platform, record
-/// the database in metadata/<name>.sql, where tryReadAtomicDatabaseUUIDFromDisk reads the UUID back.
+/// symlink DatabaseAtomic creates. There is no such link on Windows (see createsSymlinks in
+/// DatabaseAtomic.cpp), and without it every reopen of a persistent path picked a new UUID - its
+/// tables then looked gone. So, as LocalServer does on every platform, record the database in
+/// metadata/<name>.sql, where tryReadAtomicDatabaseUUIDFromDisk reads the UUID back.
 /// Only on Windows for now, so that the layout of existing Linux and macOS paths does not change.
 
 /// Records the database like `CREATE DATABASE` does.
