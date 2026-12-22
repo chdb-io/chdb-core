@@ -84,9 +84,15 @@ mingw chdbAdbcTest & pids+=($!)
 mingw chdbWindowsDllTest -Wl,--stack,1048576 & pids+=($!)
 for pid in "${pids[@]}"; do wait "${pid}"; done
 
-for name in "${SIMPLE[@]}" chdbArrowQueryTest chdbScalarUDFTest chdbArrowStreamParse chdbWindowsDllTest; do
+# As in examples/runScalarUDFTest.sh: one of its tests needs a query result cache on disk.
+cat > "${WORK}/mingw/query_cache.xml" <<EOF
+<clickhouse><filesystem_caches><query_results><path>query_results/</path><max_size>16Mi</max_size><max_file_segment_size>4Mi</max_file_segment_size></query_results></filesystem_caches></clickhouse>
+EOF
+
+for name in "${SIMPLE[@]}" chdbArrowQueryTest chdbArrowStreamParse chdbWindowsDllTest; do
     wanted "${name}" && run "${WORK}/mingw" "${name}"
 done
+wanted chdbScalarUDFTest && run "${WORK}/mingw" chdbScalarUDFTest query_cache.xml
 wanted chdbAdbcTest && run "${WORK}/mingw" chdbAdbcTest libchdb.dll
 
 if command -v cl.exe >/dev/null; then
