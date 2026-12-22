@@ -20,6 +20,8 @@
  *      error still errors.
  *   6. The legacy local_result_v2 streaming API (query_conn_streaming /
  *      chdb_streaming_fetch_result) has the same idempotent-EOF behavior.
+ *   7. A query without rows still streams what its format writes for one, as
+ *      the names of the columns, and the totals follow the last rows.
  *
  * Build (against an already-built libchdb.so):
  *   clang examples/chdbStreamQueryEofTest.c -I./programs/local \
@@ -201,6 +203,58 @@ static void test_mid_stream_error_not_idempotent(chdb_connection conn)
     chdb_destroy_query_result(stream);
 }
 
+/* Fetches one chunk and checks its rows and bytes. */
+static void check_chunk(chdb_connection conn, chdb_result * stream, uint64_t rows,
+                        const char * expected, size_t expected_len, const char * what)
+{
+    chdb_result * chunk = chdb_stream_fetch_result(conn, stream);
+    const char * err = chdb_result_error(chunk);
+    size_t len = chdb_result_length(chunk);
+    if (err || chdb_result_rows_read(chunk) != rows || len != expected_len
+        || (len && memcmp(chdb_result_buffer(chunk), expected, len) != 0)) {
+        fprintf(stderr, "  %s: error %s, %" PRIu64 " rows, %zu bytes: %.*s\n", what, err ? err : "none",
+                chdb_result_rows_read(chunk), len, (int)len, len ? chdb_result_buffer(chunk) : "");
+        g_failed_assertions += 1;
+    }
+    chdb_destroy_query_result(chunk);
+}
+
+static void test_stream_without_rows_has_the_header(chdb_connection conn)
+{
+    printf("== test_stream_without_rows_has_the_header ==\n");
+    static const char row_binary[] = "\x01\x01n\x05UInt8";
+    const struct { const char * format; const char * expected; size_t len; } cases[] = {
+        {"CSVWithNames", "\"n\"\n", 4},
+        {"RowBinaryWithNamesAndTypes", row_binary, sizeof(row_binary) - 1},
+        {"CSV", "", 0},
+        {"Null", "", 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        chdb_result * stream = chdb_stream_query(conn, "SELECT 1 AS n WHERE 0", cases[i].format);
+        CHECK(stream != NULL && chdb_result_error(stream) == NULL, "stream init ok");
+        check_chunk(conn, stream, 0, cases[i].expected, cases[i].len, cases[i].format);
+        check_chunk(conn, stream, 0, "", 0, "after the header");
+        chdb_destroy_query_result(stream);
+    }
+
+    /* With rows, the header is in their chunk and not repeated after them. */
+    chdb_result * stream = chdb_stream_query(conn, "SELECT number AS n FROM numbers(2)", "CSVWithNames");
+    check_chunk(conn, stream, 2, "\"n\"\n0\n1\n", 8, "rows with their header");
+    check_chunk(conn, stream, 0, "", 0, "after the rows");
+    chdb_destroy_query_result(stream);
+}
+
+static void test_totals_follow_the_rows(chdb_connection conn)
+{
+    printf("== test_totals_follow_the_rows ==\n");
+    chdb_result * stream = chdb_stream_query(
+        conn, "SELECT number AS n, count() AS c FROM numbers(2) GROUP BY n WITH TOTALS ORDER BY n", "CSV");
+    check_chunk(conn, stream, 2, "0,1\n1,1\n", 8, "rows");
+    check_chunk(conn, stream, 0, "\n0,2\n", 5, "totals");
+    check_chunk(conn, stream, 0, "", 0, "after the totals");
+    chdb_destroy_query_result(stream);
+}
+
 /* The legacy local_result_v2 streaming API (query_conn_streaming /
  * chdb_streaming_fetch_result) gets the same idempotent-EOF treatment, so
  * cover it too — it uses a separate connection type (chdb_conn), so this test
@@ -280,6 +334,8 @@ int main(void)
     test_exhausted_handle_inert_while_new_stream_active(*conn);
     test_fetch_after_cancel_still_errors(*conn);
     test_mid_stream_error_not_idempotent(*conn);
+    test_stream_without_rows_has_the_header(*conn);
+    test_totals_follow_the_rows(*conn);
 
     chdb_close_conn(conn);
 
