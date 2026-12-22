@@ -10,7 +10,18 @@ extern "C" {
 #include <stdint.h>
 #endif
 
-#define CHDB_EXPORT __attribute__((visibility("default")))
+// On Windows, link the import library that comes with libchdb.dll (chdb.lib for MSVC, libchdb.dll.a for
+// MinGW) or load the DLL at run time. CHDB_BUILDING_LIBRARY is for chDB's own build, which lists its
+// exports in a .def file.
+#if defined(_WIN32)
+#    if defined(CHDB_BUILDING_LIBRARY)
+#        define CHDB_EXPORT
+#    else
+#        define CHDB_EXPORT __declspec(dllimport)
+#    endif
+#else
+#    define CHDB_EXPORT __attribute__((visibility("default")))
+#endif
 
 #define CHDB_VERSION "26.12.0"
 

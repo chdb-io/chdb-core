@@ -184,6 +184,12 @@ set (CLICKHOUSE_LOCAL_LINK
 
 clickhouse_program_add(local)
 
+if (OS_WINDOWS)
+    # chdb_spec: chdb.h declares the C API as imported for programs that link libchdb.dll; the DLL
+    # itself defines the functions.
+    target_compile_definitions(clickhouse-local-lib PRIVATE CHDB_BUILDING_LIBRARY)
+endif()
+
 if (OS_WASM)
     # chdb-internal.h includes the standalone Arrow C Data Interface header
     # (arrow/c/abi.h, dependency-free apart from <stdint.h>) for the
