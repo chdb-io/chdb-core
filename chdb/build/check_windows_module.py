@@ -3,7 +3,8 @@
 
 Usage: check_windows_module.py <dir with _chdb.pyd> <python version>...
 
-- _chdb.pyd exports only PyInit__chdb and the ADBC entry points, and imports only DLLs that ship with
+- _chdb.pyd exports only PyInit__chdb, the ADBC entry points and pybind11's exception classes, which
+  the shims throw, and imports only DLLs that ship with
   Windows 10 (including the UCRT), the stable-ABI python3.dll and the pybind11 stubs. In
   particular no msvcrt.dll (the module must share python.org CPython's UCRT), no MinGW runtime
   DLL (winpthread, libc++, libgcc: they are linked statically) and no versioned pythonXY.dll.
@@ -56,7 +57,7 @@ def main():
     for name in sorted(expected_exports - pyd_exports):
         check(False, f"{pyd.name} does not export {name}")
     for name in sorted(pyd_exports - expected_exports):
-        check(False, f"{pyd.name} exports {name}")
+        check("8pybind11" in name, f"{pyd.name} exports {name}")
     for dll in imports(pyd):
         check(is_system(dll) or dll in ("python3.dll", "pybind11nonlimitedapi_stubs.dll"),
               f"{pyd.name} imports {dll}")
