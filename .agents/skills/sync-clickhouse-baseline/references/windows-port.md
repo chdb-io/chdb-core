@@ -34,8 +34,8 @@ KeeperMap), ICU with the trimmed data of `contrib/icudata-minimal`, cld2 and lib
   nuraft (boost.asio parsed before `Poco/UnWindows.h` drops `TRUE`/`FALSE`, asio's threads on),
   pybind11, thrift (`_thrift` without sockets) and usearch, with forwarding headers for MSVC-cased
   includes;
-  libc++, libc++abi (`getentropy` into `cxa_thread_atexit_chdb.cpp`) and libunwind not
-  exported from each DLL.
+  libc++, libc++abi (`getentropy` into `cxa_thread_atexit_chdb.cpp`), libunwind, aws's cJSON and
+  SimSIMD not exported from each DLL (`check_windows_library.py` and `check_windows_module.py` check it).
 - `src/Disks/DiskLocal.cpp`: `renameExchange` swaps two files under a journal in
   `exchange_journal/`, which `loadMetadata.cpp` completes before loading after a crash;
   `supportsAtomicRename` in `atomicRename.cpp` is true, and `FailPoint.cpp` has the

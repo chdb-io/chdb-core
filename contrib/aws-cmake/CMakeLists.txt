@@ -52,6 +52,8 @@ elseif (OS_WINDOWS)
     # What upstream aws-c-common and aws-c-io set for WIN32. AWS SDK initialisation creates an
     # aws-c-io event loop even though ClickHouse does the HTTP itself, so the IOCP one is built.
     list(APPEND AWS_PRIVATE_COMPILE_DEFS "-DAWS_ENABLE_IO_COMPLETION_PORTS" "-DWINDOWS_KERNEL_LIB=kernel32" "-DPSAPI_VERSION=1")
+    # The bundled cJSON exports its functions from the DLL that contains it by default.
+    list(APPEND AWS_PRIVATE_COMPILE_DEFS "-DCJSON_HIDE_SYMBOLS")
     set(AWS_HAVE_WINAPI_DESKTOP 1)
 endif()
 

@@ -13,6 +13,11 @@ if (ARCH_AMD64 OR (ARCH_AARCH64 AND NOT NO_ARMV81_OR_HIGHER))
     # Disable SVE: LLVM's MemorySanitizer cannot instrument SVE scalable vector types,
     # emitting unconditional `__msan_warning_noreturn` at every SVE function entry.
     target_compile_definitions(_simsimd PRIVATE SIMSIMD_TARGET_SVE=0 SIMSIMD_TARGET_SVE2=0)
+    if (OS_WINDOWS)
+        # chdb_spec: the header has `__declspec(dllexport)` and no switch for it, which exports the functions
+        # from the DLL that contains them.
+        target_compile_definitions(_simsimd PRIVATE "dllexport=")
+    endif()
     add_library(ch_contrib::simsimd ALIAS _simsimd)
 else()
     message(STATUS "SimSIMD library is only supported on x86_64 with SSE or ARM with ARMv8.1")
