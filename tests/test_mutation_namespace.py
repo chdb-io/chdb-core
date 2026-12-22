@@ -30,6 +30,14 @@ def keeper_available():
         shutil.rmtree(path, ignore_errors=True)
 
 
+def function_available(name):
+    conn = chdb.connect(":memory:")
+    try:
+        return str(conn.query(f"SELECT count() FROM system.functions WHERE name = '{name}'", "TSVRaw")).strip() == "1"
+    finally:
+        conn.close()
+
+
 def fill(conn, db, drop_id=2):
     if db != "default":
         conn.query(f"CREATE DATABASE IF NOT EXISTS {db}")
@@ -90,7 +98,8 @@ class TestMutationNamespace(unittest.TestCase):
         conn.query("ALTER TABLE t DELETE WHERE id IN (SELECT id FROM drop_ids) SETTINGS mutations_sync = 2")
         self.assertEqual(rows(conn, "t"), ['1,"a"', '3,"c"', '4,"d"'])
 
-    def test_dictget_and_joinget(self):
+    @unittest.skipUnless(function_available("dictGet"), "this build has no dictGet() (chdb-core-lite)")
+    def test_dictget(self):
         conn = self.connect(self.path())
         conn.query("CREATE DATABASE db")
         conn.query("CREATE TABLE db.names (id UInt64, name String) ENGINE = MergeTree ORDER BY id")
@@ -99,16 +108,21 @@ class TestMutationNamespace(unittest.TestCase):
             "CREATE DICTIONARY db.d (id UInt64, name String) PRIMARY KEY id "
             "SOURCE(CLICKHOUSE(TABLE 'names' DB 'db')) LAYOUT(FLAT()) LIFETIME(0)"
         )
+        conn.query("CREATE TABLE db.t (id UInt64, v String) ENGINE = MergeTree ORDER BY id")
+        conn.query("INSERT INTO db.t VALUES (1, ''), (2, '')")
+        conn.query("ALTER TABLE db.t UPDATE v = dictGet('db.d', 'name', id) WHERE 1 SETTINGS mutations_sync = 2")
+        self.assertEqual(rows(conn, "db.t"), ['1,"one"', '2,"two"'])
+
+    @unittest.skipUnless(function_available("joinGet"), "this build has no joinGet()")
+    def test_joinget(self):
+        conn = self.connect(self.path())
+        conn.query("CREATE DATABASE db")
         conn.query("CREATE TABLE db.j (id UInt64, name String) ENGINE = Join(ANY, LEFT, id)")
         conn.query("INSERT INTO db.j VALUES (1, 'uno'), (2, 'dos')")
-        conn.query("CREATE TABLE db.t (id UInt64, v String, w String) ENGINE = MergeTree ORDER BY id")
-        conn.query("INSERT INTO db.t VALUES (1, '', ''), (2, '', '')")
-        conn.query("ALTER TABLE db.t UPDATE v = dictGet('db.d', 'name', id) WHERE 1 SETTINGS mutations_sync = 2")
-        conn.query("ALTER TABLE db.t UPDATE w = joinGet('db.j', 'name', id) WHERE 1 SETTINGS mutations_sync = 2")
-        self.assertEqual(
-            str(conn.query("SELECT id, v, w FROM db.t ORDER BY id", "CSV")).strip().splitlines(),
-            ['1,"one","uno"', '2,"two","dos"'],
-        )
+        conn.query("CREATE TABLE db.t (id UInt64, v String) ENGINE = MergeTree ORDER BY id")
+        conn.query("INSERT INTO db.t VALUES (1, ''), (2, '')")
+        conn.query("ALTER TABLE db.t UPDATE v = joinGet('db.j', 'name', id) WHERE 1 SETTINGS mutations_sync = 2")
+        self.assertEqual(rows(conn, "db.t"), ['1,"uno"', '2,"dos"'])
 
     def test_sql_function(self):
         # The ALTER expands a SQL function of the connection before the mutation is stored; the mutation
