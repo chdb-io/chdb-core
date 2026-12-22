@@ -244,6 +244,13 @@ static void renameExchangeFallback(const std::string &, const std::string &)
 }
 #pragma clang diagnostic pop
 
+#if defined(OS_WINDOWS)
+fs::path pathForRename(const fs::path & path)
+{
+    return path.has_filename() ? path : path.parent_path();
+}
+#endif
+
 void renameNoReplace(const std::string & old_path, const std::string & new_path)
 {
 #if defined(OS_WINDOWS)
@@ -251,7 +258,7 @@ void renameNoReplace(const std::string & old_path, const std::string & new_path)
     /// same call that renames, which is the contract of `RENAME_NOREPLACE`. The check-then-rename
     /// of `renameNoReplaceFallback` is not: `fs::rename` replaces an existing file there, so two
     /// processes moving different files to the same name could both succeed and lose one of them.
-    if (MoveFileExW(pathFromString(old_path).c_str(), pathFromString(new_path).c_str(), 0))
+    if (MoveFileExW(pathForRename(pathFromString(old_path)).c_str(), pathForRename(pathFromString(new_path)).c_str(), 0))
         return;
     const DWORD error = GetLastError();
     if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
