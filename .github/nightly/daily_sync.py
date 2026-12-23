@@ -453,7 +453,7 @@ def apply_gitlinks(changes: list[Change], ours: dict[str, str], preflight) -> li
 
 
 def follow_upstream_line() -> dict | None:
-    """Keep CHDB_VERSION on the ClickHouse line the tree now carries.
+    """Keep CHDB_VERSION and CHDB_VERSION_NUMBER on the ClickHouse line the tree now carries.
 
     check-abi-version.sh insists on it. Main tracks master, which runs one line
     ahead of the newest release, so the version is a -dev of that line. A branch
@@ -468,7 +468,10 @@ def follow_upstream_line() -> dict | None:
     if (upstream[1], upstream[2]) == (declared[1], declared[2]):
         return None
     new = f"{upstream[1]}.{upstream[2]}.0-dev"
-    CHDB_HEADER.write_text(header.replace(declared.group(0), f'#define CHDB_VERSION "{new}"', 1))
+    header = header.replace(declared.group(0), f'#define CHDB_VERSION "{new}"', 1)
+    number = int(upstream[1]) * 10000 + int(upstream[2]) * 100
+    header = re.sub(r"#define CHDB_VERSION_NUMBER \d+", f"#define CHDB_VERSION_NUMBER {number}", header, count=1)
+    CHDB_HEADER.write_text(header)
     git("update-index", "--add", "--", str(CHDB_HEADER.relative_to(ROOT)))
     return {"from": declared.group(0).split('"')[1], "to": new}
 

@@ -15,6 +15,13 @@ extern "C" {
 #define CHDB_VERSION "26.12.0"
 
 /**
+ * CHDB_VERSION as an integer, major * 10000 + minor * 100 + patch, for compile-time
+ * checks such as #if CHDB_VERSION_NUMBER >= 270100. A suffix like -rc.2 is left out.
+ * Headers up to v26.12.0 do not define it, and #if reads an undefined macro as 0.
+ */
+#define CHDB_VERSION_NUMBER 261200
+
+/**
  * Returns the version of the linked chDB library.
  * @return Null-terminated version string, e.g. "26.12.0"
  */
