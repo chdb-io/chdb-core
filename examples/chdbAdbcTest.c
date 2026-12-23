@@ -7,7 +7,11 @@
  *   ./examples/chdbAdbcTest ./libchdb.so
  */
 
-#include <dlfcn.h>
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#else
+#    include <dlfcn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -13,7 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#else
+#    include <unistd.h>
+#endif
 
 #include "chdb.h"
 
@@ -312,8 +316,9 @@ static void test_streaming(chdb_connection conn)
 
 int main(void)
 {
-    char dir[] = "/tmp/chdb_result_schema_XXXXXX";
-    if (!mkdtemp(dir))
+    char pattern[] = "/tmp/chdb_result_schema_XXXXXX";
+    const char * dir = mkdtemp(pattern);
+    if (!dir)
     {
         perror("mkdtemp");
         return 1;

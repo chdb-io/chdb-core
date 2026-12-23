@@ -10,20 +10,25 @@
  *   LD_LIBRARY_PATH=. ./examples/chdbConnSetGetTest
  */
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#    define close(fd) closesocket(fd) /* only sockets are closed here */
+#else
+#    include <arpa/inet.h>
+#    include <netinet/in.h>
+#    include <sys/socket.h>
+#    include <unistd.h>
+#endif
 
 #include "chdb.h"
 
 #ifndef MSG_NOSIGNAL
-#    define MSG_NOSIGNAL 0 /* macOS: SIGPIPE is ignored in main() instead */
+#    define MSG_NOSIGNAL 0 /* macOS: SIGPIPE is ignored in main() instead; Windows has neither */
 #endif
 
 static int g_failed = 0;
@@ -170,11 +175,16 @@ static void * mock_serve(void * arg)
 
 static int mock_start(void)
 {
+#if defined(_WIN32)
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        return -1;
+#endif
     g_mock_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (g_mock_listen_fd < 0)
         return -1;
     int one = 1;
-    setsockopt(g_mock_listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(g_mock_listen_fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -533,7 +543,9 @@ int main(void)
 {
     /// Keep the SDK's fallback chain off the network: with no connection credentials an
     /// s3() request may otherwise wait on an instance metadata endpoint.
+#if !defined(_WIN32)
     signal(SIGPIPE, SIG_IGN);
+#endif
     setenv("AWS_EC2_METADATA_DISABLED", "true", 1);
     unsetenv("AWS_ACCESS_KEY_ID");
     unsetenv("AWS_SECRET_ACCESS_KEY");

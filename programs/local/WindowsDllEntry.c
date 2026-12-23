@@ -1,12 +1,14 @@
-/// chdb_spec: the entry point of _chdb.pyd on Windows (see programs/CMakeLists.txt).
+/// chdb_spec: the entry point of chDB's DLLs on Windows, _chdb.pyd and libchdb.dll (see
+/// programs/CMakeLists.txt).
 ///
 /// When a process exits, Windows first terminates every thread but the exiting one and only then
 /// detaches the DLLs; mingw-w64's DllMainCRTStartup then runs the module's C++ static destructors
 /// and atexit functions. With the engine still running (an open connection, then os._exit, which
-/// tests/run_all.py's workers use) those destructors wait for pool threads that no longer exist,
-/// and the process never ends. POSIX _exit skips them, so do the same: on a process-terminating
-/// detach (reserved != NULL) return without running the CRT's detach. The normal exit path is not
-/// affected: Python's atexit has already shut the engine down while its threads were alive (see
+/// tests/run_all.py's workers use, or a C, Go or Rust program that returns from main without
+/// closing its connections) those destructors wait for pool threads that no longer exist, and the
+/// process never ends. POSIX _exit skips them, so do the same: on a process-terminating detach
+/// (reserved != NULL) return without running the CRT's detach. A host that shuts the engine down
+/// before it exits is not affected: its threads were alive then (Python's atexit does it, see
 /// chdb_cleanup_at_exit), and the process frees the memory the skipped destructors would have.
 /// FreeLibrary (reserved == NULL) and every other event go through the CRT as usual.
 

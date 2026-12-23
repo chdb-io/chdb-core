@@ -6,9 +6,9 @@ void connection_error()
 {
     std::cout << "=== Testing Connection Errors ===\n";
     try {
-        auto conn = chdb::Connection(std::vector<std::string>{"--invalid-flag"});
+        auto conn = CHDB::Connection(std::vector<std::string>{"--invalid-flag"});
         std::cout << "Connection successful\n";
-    } catch (const chdb::ChdbError& e) {
+    } catch (const CHDB::ChdbError& e) {
         std::cout << "Caught ChdbError: " << e.what() 
                   << " (Code: " << static_cast<int>(e.code()) << ")\n";
     } catch (const std::exception& e) {
@@ -16,7 +16,7 @@ void connection_error()
     }
 }
 
-void query_error(const chdb::Connection & conn)
+void query_error(const CHDB::Connection & conn)
 {
     std::cout << "\n=== Testing Query Errors ===\n";
     try
@@ -25,14 +25,14 @@ void query_error(const chdb::Connection & conn)
         result.throw_if_error();
         std::cout << "Query successful: " << result.str() << std::endl;
     }
-    catch (const chdb::ChdbError & e)
+    catch (const CHDB::ChdbError & e)
     {
         std::cout << "Caught ChdbError: " << e.what() 
                   << " (Code: " << static_cast<int>(e.code()) << ")\n";
     }
 }
 
-void result_error_checking(const chdb::Connection & conn)
+void result_error_checking(const CHDB::Connection & conn)
 {
     std::cout << "\n=== Testing Result Error Checking ===\n";
     try {
@@ -51,12 +51,12 @@ void result_error_checking(const chdb::Connection & conn)
         auto select_result2 = conn.query("SELECT * FROM test ORDER BY id1");
         select_result2.throw_if_error();
         std::cout << "SELECT result: " << select_result2.str() << std::endl;
-    } catch (const chdb::ChdbError& e) {
+    } catch (const CHDB::ChdbError& e) {
         std::cout << "Caught ChdbError during result checking: " << e.what() << std::endl;
     }
 }
 
-void different_error_types(const chdb::Connection & conn)
+void different_error_types(const CHDB::Connection & conn)
 {
     std::cout << "\n=== Testing Different Error Types ===\n";
     
@@ -72,7 +72,7 @@ void different_error_types(const chdb::Connection & conn)
             auto result = conn.query(query);
             result.throw_if_error();
             std::cout << "Success: " << result.str() << std::endl;
-        } catch (const chdb::ChdbError& e) {
+        } catch (const CHDB::ChdbError& e) {
             std::cout << "ChdbError: " << e.what() 
                       << " (Code: " << static_cast<int>(e.code()) << ")\n";
         } catch (const std::exception& e) {
@@ -85,14 +85,14 @@ int main() {
     try {
         connection_error();
         {
-            auto conn = chdb::connect(":memory:");
+            auto conn = CHDB::connect(":memory:");
             query_error(conn);
             result_error_checking(conn);
             different_error_types(conn);
             std::cout << "\n=== Error Handling Demo Complete ===\n";
         }
         {
-            auto conn = chdb::connect(":memory:");
+            auto conn = CHDB::connect(":memory:");
             query_error(conn);
             result_error_checking(conn);
             different_error_types(conn);

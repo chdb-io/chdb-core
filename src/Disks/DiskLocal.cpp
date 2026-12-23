@@ -722,7 +722,11 @@ void DiskLocal::createDirectories(const String & path)
 
 void DiskLocal::moveDirectory(const String & from_path, const String & to_path)
 {
+#if defined(OS_WINDOWS)
+    fs::rename(pathForRename(absolutePath(from_path)), pathForRename(absolutePath(to_path)));
+#else
     fs::rename(absolutePath(from_path), absolutePath(to_path));
+#endif
 }
 
 DirectoryIteratorPtr DiskLocal::iterateDirectory(const String & path) const

@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 #include <string>
 
 
@@ -16,5 +17,12 @@ void renameExchange(const std::string & old_path, const std::string & new_path);
 
 /// Returns false instead of throwing exception if renameat2 is not supported
 bool renameExchangeIfSupported(const std::string & old_path, const std::string & new_path);
+
+#if defined(OS_WINDOWS)
+/// chdb_spec: The path for a rename: without a slash at its end, as the paths of data parts have one. Windows
+/// normally accepts it, but in the seconds after an update of Microsoft Defender's platform has reloaded its filter
+/// driver, every rename of a directory given with it can fail with ERROR_INVALID_PARAMETER (Windows Server 2025).
+std::filesystem::path pathForRename(const std::filesystem::path & path);
+#endif
 
 }

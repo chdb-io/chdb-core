@@ -37,7 +37,9 @@
 
 #include <pthread.h>
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#    include "windows_compat.h"
+#elif defined(__APPLE__)
 #    include <mach/mach.h>
 #else
 #    include <dirent.h>
@@ -62,7 +64,22 @@ static int g_failed_assertions = 0;
  * off the process is; it is not asserted on, because it also counts this test's
  * own threads, and a joined pthread can still be visible for a moment while it
  * finishes exiting. */
-#if defined(__APPLE__)
+#if defined(_WIN32)
+static void count_if_pool_thread(HANDLE thread, DWORD id, const wchar_t * name, void * arg)
+{
+    (void)thread;
+    (void)id;
+    if (wcscmp(name, L"" POOL_THREAD_NAME) == 0)
+        ++*(int *)arg;
+}
+
+static int count_pool_threads(int * total_out)
+{
+    int pool = 0;
+    *total_out = for_each_thread(count_if_pool_thread, &pool);
+    return *total_out < 0 ? -1 : pool;
+}
+#elif defined(__APPLE__)
 static int count_pool_threads(int * total_out)
 {
     thread_act_array_t threads;
@@ -149,7 +166,9 @@ static void * shutdown_thread(void * arg)
 
 int main(void)
 {
-    char * argv[] = {(char *)"chdb", (char *)"--path=:memory:", NULL};
+    /* Logging to the console, which chDB also turns on by itself in a terminal, has a thread of its own. */
+    char * argv[] = {(char *)"chdb", (char *)"--path=:memory:", (char *)"--logger.console=1", (char *)"--logger.level=fatal", NULL};
+    const int args = 4;
     chdb_connection * conn = NULL;
     chdb_result * res = NULL;
     const char * err = NULL;
@@ -162,7 +181,7 @@ int main(void)
     printf("=== chdb_shutdown() ===\n");
     report("before connect");
 
-    conn = chdb_connect(2, argv);
+    conn = chdb_connect(args, argv);
     CHECK(conn != NULL, "chdb_connect succeeds");
     if (!conn)
         return 1;
@@ -238,8 +257,9 @@ int main(void)
     }
     pool_after_shutdown = report("after chdb_shutdown");
     CHECK(pool_after_shutdown == 0, "no engine thread survives chdb_shutdown");
-#if !defined(__APPLE__)
-    /* The racers are joined, but a joined thread can stay visible for a moment. */
+#if !defined(__APPLE__) && !defined(_WIN32)
+    /* The racers are joined, but a joined thread can stay visible for a moment. Not on Windows,
+     * where the system's own thread pool threads (its loader and sockets use them) come and go. */
     for (int i = 0; i < 100 && (count_pool_threads(&total), total) != 1; ++i) {
         struct timespec pause = {0, 20 * 1000 * 1000};
         nanosleep(&pause, NULL);
@@ -253,7 +273,7 @@ int main(void)
     CHECK(count_pool_threads(&total) == 0, "still no engine thread after the further call");
 
     /* 5. The engine stays closed. */
-    conn = chdb_connect(2, argv);
+    conn = chdb_connect(args, argv);
     CHECK(conn == NULL, "chdb_connect fails once the engine is shut down");
     if (conn)
         chdb_close_conn(conn);

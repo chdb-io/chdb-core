@@ -656,11 +656,23 @@ void DatabaseAtomic::stopLoading()
     DatabaseOrdinary::stopLoading();
 }
 
+/// chdb_spec: the symbolic links only help people who look around in the data directory, and on Windows they do harm.
+/// Creating one takes administrator rights or Developer Mode, so for most users every table logged a warning, and where
+/// it works, programs may be unable to delete the directory: unlink() of R fails on a link to a directory.
+static bool createsSymlinks([[maybe_unused]] const DiskPtr & disk)
+{
+#if defined(OS_WINDOWS)
+    return false;
+#else
+    return disk->isSymlinkSupported();
+#endif
+}
+
 void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_path_exist)
 {
     auto db_disk = getDisk();
 
-    if (!db_disk->isSymlinkSupported())
+    if (!createsSymlinks(db_disk))
         return;
 
     if (table->getDataPaths().empty())
@@ -720,7 +732,7 @@ void DatabaseAtomic::tryRemoveSymlink(const String & table_name)
 void DatabaseAtomic::tryCreateMetadataSymlink()
 {
     auto db_disk = getDisk();
-    if (!db_disk->isSymlinkSupported())
+    if (!createsSymlinks(db_disk))
         return;
 
     /// Symlinks in data/db_name/ directory and metadata/db_name/ are not used by ClickHouse,

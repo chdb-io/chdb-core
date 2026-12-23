@@ -1,16 +1,16 @@
 name: Build & Test Windows x86_64
 
-# The Windows wheel is cross-compiled on a self-hosted Linux runner
+# The Windows wheel and libchdb.dll are cross-compiled on a self-hosted Linux runner
 # (chdb/build_windows_on_linux.sh: host clang/lld 21, mingw-w64 13 UCRT, see
 # cmake/windows/toolchain-x86_64.cmake) and tested on GitHub's hosted Windows
-# runners, which build nothing. A build of a version tag (a published release,
-# or a manual run on its tag) also publishes it once its tests on Windows pass:
-# the publish job attaches it to the GitHub release and uploads it to PyPI under
-# the same rules as the other platforms' wheels (.github/scripts/pypi-upload-wanted.sh).
-# Main's build of a merged ClickHouse sync is the nightly: like the other wheel
-# workflows it uploads its wheel to the rolling `nightly` pre-release, which
-# nightly_publish.yml finishes (.github/nightly). Pull requests and other pushes to
-# main publish nothing.
+# runners, which build nothing but the C API tests. A build of a version tag (a
+# published release, or a manual run on its tag) also publishes them once their tests
+# on Windows pass: the publish job attaches both to the GitHub release and uploads the
+# wheel to PyPI under the same rules as the other platforms' wheels
+# (.github/scripts/pypi-upload-wanted.sh). Main's build of a merged ClickHouse sync is
+# the nightly: like the other wheel workflows it builds the wheel only and uploads it to
+# the rolling `nightly` pre-release, which nightly_publish.yml finishes
+# (.github/nightly). Pull requests and other pushes to main publish nothing.
 
 on:
   workflow_dispatch:
@@ -58,7 +58,7 @@ jobs:
     uses: ./.github/workflows/nightly_gate.yml
 
   build_on_linux:
-    name: Cross-build Windows Wheel on Linux
+    name: Cross-build Windows Wheel and libchdb.dll on Linux
     runs-on: [self-hosted, linux, x64, ubuntu-latest]
     needs: nightly_gate
     # Unlike the other wheel workflows this one also runs for draft pull
@@ -113,9 +113,27 @@ jobs:
           key: windows-x86_64-cross
           max-size: 10G
           append-timestamp: true
-      - name: Build the module
+      - name: Build libchdb.dll and the module
         timeout-minutes: 480
+        env:
+          CHDB_SKIP_LIBCHDB: ${{ needs.nightly_gate.outputs.nightly == 'true' && '1' || '0' }}
         run: bash chdb/build_windows_on_linux.sh
+      - name: Package libchdb.dll
+        if: needs.nightly_gate.outputs.nightly != 'true'
+        run: |
+          cp programs/local/chdb.h programs/local/chdb.hpp .
+          chmod 0644 chdb.h chdb.hpp libchdb.dll.a chdb.lib
+          # Julia's package manager turns the mode into an ACL, and Windows loads no DLL
+          # that is not executable.
+          chmod 0755 libchdb.dll
+          tar -czvf windows-x86_64-libchdb.tar.gz libchdb.dll libchdb.dll.a chdb.lib chdb.h chdb.hpp
+          ls -lh windows-x86_64-libchdb.tar.gz
+      - uses: actions/upload-artifact@v7
+        if: needs.nightly_gate.outputs.nightly != 'true'
+        with:
+          name: chdb-windows-x86_64-libchdb
+          path: windows-x86_64-libchdb.tar.gz
+          retention-days: 14
       - name: Build the wheel
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -338,6 +356,29 @@ jobs:
           path: junit/
           if-no-files-found: ignore
 
+  # libchdb.dll as C programs use it: the C API tests of examples/, built here with
+  # MinGW gcc and with MSVC against the package a release gets.
+  libchdb_on_windows:
+    name: Test libchdb.dll on Windows x86_64
+    needs: [nightly_gate, build_on_linux]
+    # A status function, or the gate that other events skip would skip this job too.
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.nightly_gate.outputs.nightly != 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-libchdb
+      - name: Run the C API tests
+        # cmd, for vcvars64.bat, which puts cl.exe on PATH.
+        shell: cmd
+        run: |
+          mkdir libchdb-package
+          tar -xzf windows-x86_64-libchdb.tar.gz -C libchdb-package
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          "%ProgramFiles%\Git\bin\bash.exe" chdb/build/test_windows_libchdb.sh libchdb-package
+
   # chdb's DataStore suite, from chdb-io/chdb at its latest release, run against this
   # wheel as the Linux workflow runs it: Python 3.11, pandas 3, polars. ClickHouse has
   # no server for Windows, so chdb/test_chdb_datastore.sh deselects the tests that
@@ -415,17 +456,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
 
-  # A release's wheel goes out only once the tests above have passed it. Nothing
-  # here builds, so a hosted runner does: gh is preinstalled, and twine comes from
-  # pip. The steps, secrets and gate are the other wheel workflows' upload steps.
+  # A release's wheel and libchdb.dll go out only once the tests above have passed
+  # them. Nothing here builds, so a hosted runner does: gh is preinstalled, and twine
+  # comes from pip. The steps, secrets and gate are the other wheel workflows' upload
+  # steps.
   publish:
-    name: Publish the Windows wheel
-    needs: [build_on_linux, test_on_windows]
+    name: Publish the Windows wheel and libchdb.dll
+    needs: [build_on_linux, test_on_windows, libchdb_on_windows]
     # The other wheel workflows' condition for uploading: a build of a version
     # tag, which a published release (or a manual run on its tag) is. Pull
     # requests and pushes to main never get here. The status function keeps the
     # skipped nightly gate from skipping this job.
-    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.test_on_windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !cancelled() && needs.build_on_linux.result == 'success' && needs.test_on_windows.result == 'success' && needs.libchdb_on_windows.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     # gh is needed below. ubuntu-latest alone also lands on the self-hosted pool's x64
     # and arm64 machines, which have no gh, so take the x64 pool, as daily_sync.yml's
     # publish job does, and install gh when it is missing.
@@ -456,10 +498,13 @@ jobs:
         with:
           name: chdb-windows-x86_64-wheel
           path: dist
-      - name: Upload wheels to release
+      - uses: actions/download-artifact@v8
+        with:
+          name: chdb-windows-x86_64-libchdb
+      - name: Upload the wheel and libchdb.dll to the release
         run: |
-          ls -l dist
-          gh release upload "$GITHUB_REF_NAME" dist/chdb_core-*.whl --clobber
+          ls -l dist windows-x86_64-libchdb.tar.gz
+          gh release upload "$GITHUB_REF_NAME" dist/chdb_core-*.whl windows-x86_64-libchdb.tar.gz --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
       # A release goes to PyPI, a candidate does not, and a release opts out by

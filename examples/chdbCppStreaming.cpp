@@ -4,7 +4,7 @@
 
 int main() {
     try {
-        auto conn = chdb::connect(":memory:");
+        auto conn = CHDB::connect(":memory:");
         conn.query(R"(
             CREATE TABLE large_dataset (
                 id UInt64,
@@ -50,7 +50,7 @@ int main() {
                     break;
                 }
                 
-            } catch (const chdb::ChdbError& e) {
+            } catch (const CHDB::ChdbError& e) {
                 std::cout << "Stream error: " << e.what() << std::endl;
                 break;
         }
@@ -62,7 +62,7 @@ int main() {
         
         std::cout << "\n=== Using Stream Iterator (C++ range-based for loop) ===\n";
         auto stream_result2 = conn.stream_query("SELECT id, value FROM large_dataset ORDER BY id");
-        chdb::Stream stream(conn, stream_result2);
+        CHDB::Stream stream(conn, stream_result2);
         int item_count = 0;
         for (auto& chunk : stream) {
             item_count++;
@@ -76,7 +76,7 @@ int main() {
         }
         return 0;
         
-    } catch (const chdb::ChdbError& e) {
+    } catch (const CHDB::ChdbError& e) {
         std::cerr << "ChDB Error: " << e.what() << std::endl;
         return 1;
     } catch (const std::exception& e) {

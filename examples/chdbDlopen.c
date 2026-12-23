@@ -1,4 +1,10 @@
-#include <dlfcn.h> // Include for dynamic loading
+#if defined(_WIN32)
+#    include "windows_compat.h" // dlopen and dlsym as LoadLibrary and GetProcAddress
+#    define LIBCHDB "libchdb.dll" // next to the program, or on PATH
+#else
+#    include <dlfcn.h> // Include for dynamic loading
+#    define LIBCHDB "../libchdb.so"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +19,7 @@ int main()
     void (*free_result)(struct local_result *);
 
     // Load the libchdb.so from the parent directory
-    handle = dlopen("../libchdb.so", RTLD_LAZY);
+    handle = dlopen(LIBCHDB, RTLD_LAZY);
     if (!handle)
     {
         fprintf(stderr, "Error loading libchdb.so: %s\n", dlerror());

@@ -88,27 +88,42 @@ clickhouse_program_link(clickhouse-local local chl ch)
 clickhouse_program_link(clickhouse-server server)
 # chdb_spec
 
-# chdb_spec: the Python module on Windows. On Linux and macOS chdb/build.sh links _chdb.abi3.so
+# chdb_spec: the DLLs chDB ships for Windows: libchdb.dll (ENABLE_PYTHON=0) and the Python module
+# _chdb.pyd (ENABLE_PYTHON=1). On Linux and macOS chdb/build.sh links libchdb.so and _chdb.abi3.so
 # from the `clickhouse` executable's own link command; a PE image cannot be produced that way (an
-# EXE and a DLL differ in their startup code and in how imports are bound), so here it is a CMake
-# module with the same contents as `clickhouse.exe` minus `main.cpp`. clickhouse_new_delete comes
+# EXE and a DLL differ in their startup code and in how imports are bound), so here they are CMake
+# targets with the same contents as `clickhouse.exe` minus `main.cpp`. clickhouse_new_delete comes
 # first so that its operator new/delete win over the libc++ defaults. The .def file is the export
-# list; it mirrors chdb/pychdb_export.map.
-if (OS_WINDOWS AND USE_PYTHON)
-    add_library (chdb_pymodule MODULE
+# list; it mirrors chdb/libchdb_export.map or chdb/pychdb_export.map.
+if (OS_WINDOWS)
+    if (USE_PYTHON)
+        set (CHDB_DLL chdb_pymodule)
+        add_library (${CHDB_DLL} MODULE ${ClickHouse_SOURCE_DIR}/chdb/pychdb_export.def)
+        set_target_properties (${CHDB_DLL} PROPERTIES PREFIX "" OUTPUT_NAME "_chdb" SUFFIX ".pyd")
+    else ()
+        # SHARED also makes libchdb.dll.a, the import library for MinGW.
+        set (CHDB_DLL libchdb)
+        add_library (${CHDB_DLL} SHARED ${ClickHouse_SOURCE_DIR}/chdb/libchdb_export.def)
+        set_target_properties (${CHDB_DLL} PROPERTIES PREFIX "lib" OUTPUT_NAME "chdb" SUFFIX ".dll"
+            IMPORT_PREFIX "lib" IMPORT_SUFFIX ".dll.a")
+    endif ()
+    target_sources (${CHDB_DLL} PRIVATE
         $<TARGET_OBJECTS:clickhouse_malloc>
         ${ClickHouse_SOURCE_DIR}/programs/local/WindowsDllEntry.c
-        ${ClickHouse_SOURCE_DIR}/chdb/pychdb_export.def)
-    target_link_libraries (chdb_pymodule PRIVATE
+        ${ClickHouse_SOURCE_DIR}/programs/local/WindowsThreadStack.c)
+    target_link_libraries (${CHDB_DLL} PRIVATE
         clickhouse_new_delete
         clickhouse-local-lib
         clickhouse-server-lib
         clickhouse_common_io)
-    # Skips the C++ teardown when the process exits, see programs/local/WindowsDllEntry.c.
-    target_link_options (chdb_pymodule PRIVATE "-Wl,--entry=chdbDllMainCRTStartup")
-    set_target_properties (chdb_pymodule PROPERTIES
-        PREFIX ""
-        OUTPUT_NAME "_chdb"
-        SUFFIX ".pyd"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    target_link_options (${CHDB_DLL} PRIVATE
+        # Skips the C++ teardown when the process exits, see programs/local/WindowsDllEntry.c.
+        "-Wl,--entry=chdbDllMainCRTStartup"
+        # Gives the DLL's threads the stack `clickhouse.exe` gives them, see
+        # programs/local/WindowsThreadStack.c.
+        "-Wl,--wrap=_beginthreadex" "-Wl,--wrap=CreateThread")
+    set_target_properties (${CHDB_DLL} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif ()

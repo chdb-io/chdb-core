@@ -83,10 +83,13 @@ static void test_insert_init_error_carries_real_reason(chdb_connection conn)
      * third failure class from issue #612. The exact text is engine-defined
      * (and the engine logs a stack trace to stderr for this class), so assert
      * only that the generic message no longer masks the real reason. */
-    chdb_insert_stream s3 = chdb_stream_insert(
-        conn,
-        "INSERT INTO FUNCTION file('/proc/chdb_cannot/x.csv', 'CSV', 'id UInt64')",
-        "CSV");
+#if defined(_WIN32)
+    /* '<' is not allowed in Windows file names. */
+    const char * unwritable = "INSERT INTO FUNCTION file('chdb_cannot</x.csv', 'CSV', 'id UInt64')";
+#else
+    const char * unwritable = "INSERT INTO FUNCTION file('/proc/chdb_cannot/x.csv', 'CSV', 'id UInt64')";
+#endif
+    chdb_insert_stream s3 = chdb_stream_insert(conn, unwritable, "CSV");
     CHECK(s3 != NULL, "handle is non-NULL");
     const char * e3 = chdb_stream_insert_error(s3);
     CHECK(e3 != NULL, "unwritable-path init error is set");
