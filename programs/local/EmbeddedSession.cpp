@@ -1134,6 +1134,7 @@ struct StreamExecutionState
     std::shared_ptr<Stopwatch> watch;
     ProgressValues prev_progress{};
     double prev_elapsed = 0.0;
+    bool returned_rows = false;
 
     std::shared_ptr<CHDB::ActiveQuerySlot> interrupt_slot;
     std::shared_ptr<CHDB::InterruptController> interrupt_controller;
@@ -2505,14 +2506,30 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingIterate(void * streaming_r
         state->prev_progress = cur_prog;
         state->prev_elapsed = cur_elapsed;
 
-        if (!got_block)
+        /// After the rows comes one more document, if it has something to tell: the names and types of the columns that
+        /// many formats write even when there are no rows, or the totals and extremes.
+        Block totals;
+        Block extremes;
+        if (got_block)
         {
-            finish_stream_cleanly();
-            return std::make_unique<CHDB::MaterializedQueryResult>(nullptr, 0.0, 0, 0, 0, 0);
+            state->returned_rows = true;
+        }
+        else
+        {
+            if (!state->io.null_format)
+            {
+                totals = state->sync_executor ? state->sync_executor->getTotalsBlock() : state->async_executor->getTotalsBlock();
+                extremes = state->sync_executor ? state->sync_executor->getExtremesBlock() : state->async_executor->getExtremesBlock();
+            }
+            if (state->returned_rows && totals.empty() && extremes.empty())
+            {
+                finish_stream_cleanly();
+                return std::make_unique<CHDB::MaterializedQueryResult>(nullptr, 0.0, 0, 0, 0, 0);
+            }
         }
 
-        const uint64_t rows = block.rows();
-        const uint64_t bytes = block.bytes();
+        const uint64_t rows = got_block ? block.rows() : 0;
+        const uint64_t bytes = got_block ? block.bytes() : 0;
 
         std::unique_ptr<std::vector<char>> output_vec;
         {
@@ -2526,13 +2543,21 @@ CHDB::QueryResultPtr EmbeddedSession::executeStreamingIterate(void * streaming_r
             auto fmt_settings = getFormatSettings(state->query_context);
             OutputFormatPtr output_format = state->query_context->getOutputFormatParallelIfPossible(
                 effective_format, mem_buf, materializeBlock(*state->header), fmt_settings);
-            output_format->write(materializeBlock(block));
+            if (got_block)
+                output_format->write(materializeBlock(block));
+            if (!totals.empty())
+                output_format->setTotals(materializeBlock(totals));
+            if (!extremes.empty())
+                output_format->setExtremes(materializeBlock(extremes));
             output_format->finalize();
             mem_buf.finalize();
         }
 
         if (output_vec->empty())
             output_vec.reset();
+
+        if (!got_block)
+            finish_stream_cleanly();
 
         auto res = std::make_unique<CHDB::MaterializedQueryResult>(
             CHDB::ResultBuffer(std::move(output_vec)),

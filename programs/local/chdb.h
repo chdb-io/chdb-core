@@ -716,6 +716,9 @@ CHDB_EXPORT chdb_result * chdb_stream_query_with_params_n(
  * @param result Streaming result handle from query_conn_streaming()
  * @return Materialized result chunk with data
  * @note Returns empty result when stream ends
+ * @note The last result before that may have no rows but data: what the format
+ *       writes for a query without rows, such as the names of the columns, or
+ *       the totals and extremes.
  * @note Fetching past the natural end of the stream is safe and idempotent:
  *       every further call returns a fresh empty, non-error result. Fetching
  *       after chdb_stream_cancel_query() or after a mid-stream error still
