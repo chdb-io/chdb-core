@@ -26,7 +26,8 @@ fi
 
 . ${DIR}/vars.sh
 
-BUILD_DIR=${PROJ_DIR}/buildlib
+# CHDB_BUILD_DIR keeps a second configuration, such as chdb-core-lite, beside the first.
+BUILD_DIR=${CHDB_BUILD_DIR:-${PROJ_DIR}/buildlib}
 
 # CHDB_SKIP_PYTHON=1 stops after libchdb.so (stripped and copied to the project root) and
 # needs no particular Python, for hosts that embed only the C library.
@@ -488,7 +489,7 @@ else
         fi
     fi
 
-    CMAKE_ARGS="${CMAKE_ARGS}" bash ${DIR}/build_pybind11.sh --all
+    CMAKE_ARGS="${CMAKE_ARGS}" bash ${DIR}/build_pybind11.sh --all --build-dir="${BUILD_DIR}"
 
     if [ ${build_type} != "Debug" ]; then
         echo -e "\nStrip pybind11 stubs library:"

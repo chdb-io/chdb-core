@@ -44,8 +44,9 @@ They stay off until their repository variables are set (below).
    modify/delete conflict. Submodule
    pointers move when chDB pins the same commit upstream did, and are held when chDB
    pins its own. `CHDB_VERSION` follows the upstream line as `X.Y.0-dev`.
-3. Build chDB and run its Python tests on Python 3.14 (`build_and_test.sh`), on the
-   self-hosted x64 pool, the way the Linux x86_64 wheel workflow does.
+3. Build chDB, run the durable-ABI test and the Python tests on Python 3.14, then build
+   chdb-core-lite and run its tests (`build_and_test.sh`), on the self-hosted x64 pool,
+   the way the Linux x86_64 wheel workflow does.
 4. When the diff conflicts, or the build or the tests fail, Claude Code takes over
    on the same machine (`claude -p`, effort max, following
    `.agents/skills/resolve-sync-conflicts`): it resolves the conflicts, fixes what
@@ -243,7 +244,7 @@ In AWS, in one region:
 | File | Purpose |
 |---|---|
 | `daily_sync.py` | fetch, target, apply, stage, commit |
-| `build_and_test.sh` | build chDB and run the Python tests on Python 3.14 |
+| `build_and_test.sh` | build chDB and chdb-core-lite, run the durable-ABI test and the Python tests on Python 3.14 |
 | `checks.py` | the checks Git does not do |
 | `open_pr.sh` | commit, push and open the sync pull request |
 | `resolve_prompt.md` | the prompt the sync gives Claude Code |

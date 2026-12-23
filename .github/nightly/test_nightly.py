@@ -418,6 +418,12 @@ class Messages(unittest.TestCase):
         self.assertTrue(sync.pr_body(summary).startswith(
             "Brings ClickHouse v26.12.1.2345-stable [aaaaaaaaaaa..bbbbbbbbbbb]("))
 
+    def test_build_result(self):
+        body = lambda **build: sync.pr_body({**self.summary, "build": {"step": "", "tail": "", "current": True, **build}})
+        self.assertIn("**Failed at lite-build.**", body(result="fail", step="lite-build", lite=False))
+        self.assertIn("chdb-core-lite passed the Python tests too.", body(result="pass", lite=True))
+        self.assertIn("**The chdb-core-lite build and tests did not finish.**", body(result="pass", lite=False))
+
     def test_branch_point_and_master_titles(self):
         point = {**self.summary, "target_tag": "v27.1.1.1-new"}
         self.assertEqual(sync.commit_title(point), "Sync ClickHouse master up to bbbbbbbbbbb")
