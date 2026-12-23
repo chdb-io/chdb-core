@@ -53,6 +53,8 @@ ISOLATED = [
     "test_server_uuid",
     "test_signal_handler_api",
     "test_system_logs",
+    # Opens several directories, one of them twice.
+    "test_mutation_namespace",
 ]
 
 # Modules covered by the ISOLATED targets above; excluded from the main shards.

@@ -257,6 +257,12 @@ ContextMutablePtr MutatePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMutate(*storage.getSettings());
+    /// chdb_spec: the background context belongs to no chdb namespace, while the table's own context is the global
+    /// context of its namespace. The mutation runs with this context as its query context, so the tables and
+    /// dictionaries its commands name (`WHERE id IN (SELECT ... FROM db.t)`, `dictGet('db.d', ...)`) resolve in the
+    /// table's namespace, as they did for the ALTER that submitted them. Without it `db` is looked up instead of the
+    /// namespace's catalog name of the database, and not found.
+    context->setChdbNamespace(storage.getContext()->getChdbNamespace());
     /// Called from the constructor, hence the qualified name.
     auto queryId = MutatePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(queryId);
