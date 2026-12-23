@@ -12,7 +12,8 @@
 # a release build overwrites the macro from the tag before compiling, and passes the
 # same value to CMake so chdbVersion() exists at all. What is left to check is that
 # the committed value — the one a local build with no tag reports — is at least on
-# the line this tree is synced to.
+# the line this tree is synced to, and that CHDB_VERSION_NUMBER, the same version as
+# an integer, was changed along with it.
 #
 # Separate from check-release-tag.sh because the checks fail for unrelated
 # reasons: a red check should say which.
@@ -70,6 +71,23 @@ if [ "$declared_line" != "$upstream_line" ]; then
 
 Update CHDB_VERSION in $HEADER when syncing to a new ClickHouse line, so
 chdb_version() does not report an older engine line.
+EOF
+	exit 1
+fi
+
+# major*10000 + minor*100 + patch. check-release-tag.sh keeps minor and patch below 100.
+IFS=. read -r major minor patch <<<"${declared%%-*}"
+expected_number=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+number=$(sed -n 's/^#define CHDB_VERSION_NUMBER \([0-9]*\)$/\1/p' "$HEADER" | head -1)
+if [ "$number" != "$expected_number" ]; then
+	cat >&2 <<EOF
+::error::CHDB_VERSION_NUMBER does not match CHDB_VERSION.
+
+  $HEADER says          $declared and ${number:-no CHDB_VERSION_NUMBER}
+  CHDB_VERSION_NUMBER should be $expected_number   (major*10000 + minor*100 + patch)
+
+Change the two together, so #if checks on CHDB_VERSION_NUMBER see the version
+chdb_version() reports.
 EOF
 	exit 1
 fi

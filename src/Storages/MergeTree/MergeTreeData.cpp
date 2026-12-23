@@ -12570,6 +12570,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     {
         execution_context = Context::createCopy(getContext()->getBackgroundContext());
         execution_context->makeQueryContextForMutate(*getSettings());
+        /// chdb_spec: in the table's chdb namespace, as `MutatePlainMergeTreeTask::createTaskContext` runs the mutation.
+        execution_context->setChdbNamespace(getContext()->getChdbNamespace());
     }
     else
     {

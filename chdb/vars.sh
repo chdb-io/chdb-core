@@ -48,18 +48,24 @@ if [ -z "${CHDB_VERSION:-}" ]; then
 fi
 popd > /dev/null
 
-# Keep the compile-time CHDB_VERSION constant in the public C header in sync with
-# the resolved version, so C API users read the correct version straight from
-# chdb.h (no connection needed) and it never drifts from the release tag. The
-# committed value in chdb.h is just the last-release default for source-only use.
+# Keep the compile-time CHDB_VERSION and CHDB_VERSION_NUMBER constants in the public
+# C header in sync with the resolved version, so C API users read the correct version
+# straight from chdb.h (no connection needed) and it never drifts from the release tag.
+# The committed values in chdb.h are just the last-release default for source-only use.
 CHDB_HEADER="${PROJ_DIR}/programs/local/chdb.h"
 if [ -n "${CHDB_VERSION}" ] && [ -f "${CHDB_HEADER}" ]; then
+    # 26.12.1-rc.2 -> 261201, and 0 for a version that does not start with X.Y.Z.
+    CHDB_VERSION_NUMBER=0
+    if [[ "${CHDB_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+        CHDB_VERSION_NUMBER=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
+    fi
     CHDB_HEADER_TMP=$(mktemp)
     # mktemp creates the file 0600 and mv preserves that mode, which would leak
     # a root-only chdb.h into the release tarballs (and onto users' machines
     # via sudo installs). Restore world-readable perms before the rename.
     chmod 0644 "${CHDB_HEADER_TMP}"
-    sed -E 's|^#define CHDB_VERSION ".*"|#define CHDB_VERSION "'"${CHDB_VERSION}"'"|' \
+    sed -E -e 's|^#define CHDB_VERSION ".*"|#define CHDB_VERSION "'"${CHDB_VERSION}"'"|' \
+        -e 's|^#define CHDB_VERSION_NUMBER .*|#define CHDB_VERSION_NUMBER '"${CHDB_VERSION_NUMBER}"'|' \
         "${CHDB_HEADER}" > "${CHDB_HEADER_TMP}" && mv "${CHDB_HEADER_TMP}" "${CHDB_HEADER}"
 fi
 

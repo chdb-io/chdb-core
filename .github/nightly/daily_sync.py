@@ -453,7 +453,7 @@ def apply_gitlinks(changes: list[Change], ours: dict[str, str], preflight) -> li
 
 
 def follow_upstream_line() -> dict | None:
-    """Keep CHDB_VERSION on the ClickHouse line the tree now carries.
+    """Keep CHDB_VERSION and CHDB_VERSION_NUMBER on the ClickHouse line the tree now carries.
 
     check-abi-version.sh insists on it. Main tracks master, which runs one line
     ahead of the newest release, so the version is a -dev of that line. A branch
@@ -468,7 +468,10 @@ def follow_upstream_line() -> dict | None:
     if (upstream[1], upstream[2]) == (declared[1], declared[2]):
         return None
     new = f"{upstream[1]}.{upstream[2]}.0-dev"
-    CHDB_HEADER.write_text(header.replace(declared.group(0), f'#define CHDB_VERSION "{new}"', 1))
+    header = header.replace(declared.group(0), f'#define CHDB_VERSION "{new}"', 1)
+    number = int(upstream[1]) * 10000 + int(upstream[2]) * 100
+    header = re.sub(r"#define CHDB_VERSION_NUMBER \d+", f"#define CHDB_VERSION_NUMBER {number}", header, count=1)
+    CHDB_HEADER.write_text(header)
     git("update-index", "--add", "--", str(CHDB_HEADER.relative_to(ROOT)))
     return {"from": declared.group(0).split('"')[1], "to": new}
 
@@ -525,6 +528,7 @@ def cmd_apply(args) -> int:
     base = read_upstream_commit()
     ensure_clean()
     STATE.mkdir(exist_ok=True)
+    (STATE / "pyproject.toml").unlink(missing_ok=True)  # from a stopped build; the checkout has the right one
     keep_state_out_of_git()
     preflight = load_module(PREFLIGHT, "sync_preflight")
 
@@ -677,6 +681,9 @@ def cmd_stage(args) -> int:
     title and description (.sync/pr_title.txt, .sync/pr_body.md).
     """
     summary = load_summary()
+    original = STATE / "pyproject.toml"
+    if original.exists():  # build_and_test.sh was stopped while it built the chdb-core-lite wheel
+        shutil.move(original, ROOT / "pyproject.toml")
     build_file = STATE / "build.json"
     if build_file.exists():
         build = json.loads(build_file.read_text())
@@ -804,7 +811,9 @@ def pr_body(summary: dict) -> str:
     if build:
         out += ["", "## Build and tests (Linux x86_64, Python 3.14)", ""]
         if build["result"] == "pass":
-            out.append("Built and passed the Python tests.")
+            out.append("Built and passed the durable-ABI test and the Python tests"
+                       + (", and chdb-core-lite passed the Python tests too." if build.get("lite") else
+                          ". **The chdb-core-lite build and tests did not finish.**"))
         else:
             out.append(f"**Failed at {build.get('step', 'an unknown step')}.**")
         if not build.get("current", True):

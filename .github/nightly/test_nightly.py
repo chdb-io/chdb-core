@@ -383,6 +383,28 @@ class ApplyAndStage(unittest.TestCase):
             self.assertEqual(git_in(pub, "rev-parse", "HEAD:contrib/lib"), pin_new)  # bumped, not the checkout
 
 
+class FollowUpstreamLine(unittest.TestCase):
+    def follow(self, upstream: str) -> tuple[dict | None, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            versions, header = root / "versions.txt", root / "chdb.h"
+            versions.write_text(f"SET(VERSION_STRING {upstream})\n")
+            header.write_text('#define CHDB_VERSION "26.12.1"\n#define CHDB_VERSION_NUMBER 261201\n')
+            with unittest.mock.patch.multiple(sync, ROOT=root, VERSIONS=versions, CHDB_HEADER=header,
+                                              git=unittest.mock.DEFAULT):
+                return sync.follow_upstream_line(), header.read_text()
+
+    def test_new_line_moves_both_macros(self):
+        result, header = self.follow("27.1.1.1")
+        self.assertEqual(result, {"from": "26.12.1", "to": "27.1.0-dev"})
+        self.assertEqual(header, '#define CHDB_VERSION "27.1.0-dev"\n#define CHDB_VERSION_NUMBER 270100\n')
+
+    def test_same_line_keeps_them(self):
+        result, header = self.follow("26.12.3.4")
+        self.assertIsNone(result)
+        self.assertEqual(header, '#define CHDB_VERSION "26.12.1"\n#define CHDB_VERSION_NUMBER 261201\n')
+
+
 class Messages(unittest.TestCase):
     summary = {
         "base": A, "target": B, "target_reason": "newest master commit that passed MasterCI",
@@ -417,6 +439,12 @@ class Messages(unittest.TestCase):
         self.assertEqual(sync.pr_title(summary), "Sync ClickHouse up to v26.12.1.2345-stable [26.12 release]")
         self.assertTrue(sync.pr_body(summary).startswith(
             "Brings ClickHouse v26.12.1.2345-stable [aaaaaaaaaaa..bbbbbbbbbbb]("))
+
+    def test_build_result(self):
+        body = lambda **build: sync.pr_body({**self.summary, "build": {"step": "", "tail": "", "current": True, **build}})
+        self.assertIn("**Failed at lite-build.**", body(result="fail", step="lite-build", lite=False))
+        self.assertIn("chdb-core-lite passed the Python tests too.", body(result="pass", lite=True))
+        self.assertIn("**The chdb-core-lite build and tests did not finish.**", body(result="pass", lite=False))
 
     def test_branch_point_and_master_titles(self):
         point = {**self.summary, "target_tag": "v27.1.1.1-new"}

@@ -10,7 +10,8 @@ chdb-core's version is distinct from the higher-level [chDB DataStore package](h
 `Z` counts chdb-core kernel changes on that line; it is **not** ClickHouse's
 upstream patch or revision number. A candidate that includes another kernel
 change may advance `Z` as well as its `rc.N` suffix. Both `Y` and `Z` must be
-below 100 for downstream binding version encodings. See
+below 100 for downstream binding version encodings and for `CHDB_VERSION_NUMBER`
+in `chdb.h`, which is `X*10000 + Y*100 + Z`. See
 `.github/scripts/check-release-tag.sh` for the enforced tag format and line
 check.
 
