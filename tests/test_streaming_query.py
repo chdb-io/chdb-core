@@ -1,5 +1,6 @@
 #!python3
 
+import json
 import time
 import shutil
 import unittest
@@ -66,6 +67,32 @@ class TestStreamingQuery(unittest.TestCase):
         self.assertEqual(total_rows, 200000)
         conn.close()
         self.sess = session.Session(test_streaming_query_dir)
+
+    def test_streaming_query_without_rows_keeps_the_header(self):
+        sql = "SELECT number AS id, 'a' AS name FROM numbers(0)"
+        with self.sess.send_query(sql, "CSVWithNames") as stream:
+            chunks = [(chunk.rows_read(), chunk.data()) for chunk in stream]
+            self.assertIsNone(stream.fetch())
+        self.assertEqual(chunks, [(0, '"id","name"\n')])
+        self.assertEqual(chunks[0][1], self.sess.query(sql, "CSVWithNames").data())
+
+        # CSV writes nothing without rows, so there is no chunk at all.
+        with self.sess.send_query(sql, "CSV") as stream:
+            self.assertIsNone(stream.fetch())
+
+    def test_streaming_query_keeps_the_totals_and_extremes(self):
+        sql = (
+            "SELECT number % 2 AS k, sum(number) AS s FROM numbers(10) "
+            "GROUP BY k WITH TOTALS ORDER BY k SETTINGS extremes = 1"
+        )
+        with self.sess.send_query(sql, "JSONCompact") as stream:
+            chunks = [(chunk.rows_read(), json.loads(chunk.data())) for chunk in stream]
+        self.assertEqual(sum(rows for rows, _ in chunks), 2)
+        self.assertEqual([row for _, doc in chunks for row in doc["data"]], [[0, 20], [1, 25]])
+        rows, last = chunks[-1]
+        self.assertEqual(rows, 0)
+        self.assertEqual(last["totals"], [0, 45])
+        self.assertEqual(last["extremes"], {"min": [0, 20], "max": [1, 25]})
 
     def test_large_table(self):
         # Test querying extremely large dataset (1 billion rows)

@@ -166,6 +166,17 @@ class TestArrowCStreamOutput(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_streaming_result_without_rows_keeps_the_schema(self):
+        conn = chdb.connect(":memory:")
+        try:
+            sql = "SELECT number AS n, 'a' AS s FROM numbers(0)"
+            table = pa.table(conn.send_query(sql, "Arrow"))
+            self.assertEqual(table.num_rows, 0)
+            self.assertEqual(table.schema, pa.table(chdb.query(sql, "Arrow")).schema)
+            self.assertEqual(table.column_names, ["n", "s"])
+        finally:
+            conn.close()
+
     @unittest.skipIf(pl is None, "polars not installed")
     def test_streaming_result_to_polars(self):
         # The wheel CI runs this on polars 1.10.0 as well as on the latest release.
