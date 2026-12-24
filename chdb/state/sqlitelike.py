@@ -151,6 +151,11 @@ class StreamingResult:
             Once the stream is exhausted (returns None), subsequent calls will
             continue to return None.
 
+        .. note::
+            The last chunk can have data but no rows: what the format writes for
+            a query without rows, such as the names of the columns, or the totals
+            and extremes. DataFrame streams return only the rows.
+
         .. warning::
             This method should be called sequentially. Concurrent calls may
             result in undefined behavior.
@@ -175,7 +180,10 @@ class StreamingResult:
                     return None
             else:
                 result = self._conn.streaming_fetch_result(self._result)
-                if result is None or result.rows_read() == 0:
+                # Only a result without rows and without data is the end. The one
+                # before it can have data alone: the names of the columns of a
+                # query without rows, or the totals and extremes.
+                if result is None or (result.rows_read() == 0 and len(result) == 0):
                     self._exhausted = True
                     self._cleanup_progress_callback_once()
                     return None
