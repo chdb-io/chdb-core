@@ -345,7 +345,7 @@ format_output = {'Arrow': {'data': b'ARROW1\x00\x00\xff\xff\xff\xff`\x02\x00\x00
                          b'l\x00\x00\x00\x00\x00\x00\x00\x00\x00\x05date_stri'
                          b'ng_col\x00\x08\x00\x00\x00\x0001/01/09\x05string_'
                          b'col\x00\x01\x00\x00\x00\x000\ttimestamp_col'
-                         b'\x00\x00\x00\xeb\xa0\xf9\x90\x14\x11\x00\xca\x00'
+                         b'\x00\x00L}\x8f\x1e\x01\x00\x00\x00\xca\x00'
                          b'\x00\x00\x10id\x00\x01\x00\x00\x00\x08bool_col\x00'
                          b'\x00\x10tinyint_col\x00\x01\x00\x00\x00\x10smallint_'
                          b'col\x00\x01\x00\x00\x00\x10int_col\x00\x01\x00\x00'
@@ -353,8 +353,8 @@ format_output = {'Arrow': {'data': b'ARROW1\x00\x00\xff\xff\xff\xff`\x02\x00\x00
                          b'\x00\x01float_col\x00\x00\x00\x00\xa0\x99\x99\xf1?'
                          b'\x01double_col\x00333333$@\x05date_string_col'
                          b'\x00\x08\x00\x00\x00\x0001/01/09\x05string_co'
-                         b'l\x00\x01\x00\x00\x00\x001\ttimestamp_col\x00\x00'
-                         b'X2\x99\x07\x91\x14\x11\x00',
+                         b'l\x00\x01\x00\x00\x00\x001\ttimestamp_col\x00`'
+                         b'6~\x8f\x1e\x01\x00\x00\x00',
                  'len': 404},
  'CSV': {'data': '0,true,0,0,0,0,0,0,"01/01/09","0","2009-01-01 '
                  '00:00:00.000000000"\n'

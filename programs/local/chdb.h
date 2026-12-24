@@ -23,7 +23,7 @@ extern "C" {
 #    define CHDB_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define CHDB_VERSION "26.12.0"
+#define CHDB_VERSION "27.1.0-dev"
 
 /**
  * CHDB_VERSION as an integer, major * 10000 + minor * 100 + patch, for compile-time

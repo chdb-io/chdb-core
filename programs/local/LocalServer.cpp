@@ -11,6 +11,7 @@
 #include "StorageArrowStream.h"
 #include "TableFunctionArrowStream.h"
 #endif
+#include <Client/ClientBaseHelpers.h>
 
 #include <Common/EventNotifier.h>
 #include <Common/SignalHandlers.h>
@@ -22,6 +23,7 @@
 #include <sys/resource.h>
 #endif
 #include <algorithm>
+#include <iostream>
 #include <exception>
 #include <filesystem>
 #include <Access/AccessControl.h>
@@ -107,6 +109,7 @@
 #include <Dictionaries/registerDictionaries.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Disks/registerDisks.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <boost/program_options/options_description.hpp>
@@ -181,8 +184,6 @@
 extern std::atomic<bool> chdb_embedded_server_initialized;
 extern std::atomic<bool> g_memory_tracking_disabled;
 
-namespace fs = std::filesystem;
-
 namespace CurrentMetrics
 {
     extern const Metric MemoryTracking;
@@ -242,6 +243,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 index_uncompressed_cache_size;
     extern const ServerSettingsDouble index_uncompressed_cache_size_ratio;
     extern const ServerSettingsUInt64 point_in_polygon_cache_size;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
     extern const ServerSettingsString vector_similarity_index_cache_policy;
@@ -300,6 +302,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsBool show_addresses_in_stack_traces;
     extern const ServerSettingsUInt64 shutdown_wait_unfinished;
     extern const ServerSettingsUInt64 thread_pool_queue_size;
@@ -1358,7 +1361,8 @@ void LocalServer::setupUsers()
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
-    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", false));
+    access_control.setReadonlyRestrictsSetRole(config.getBool("access_control_improvements.readonly_restricts_set_role", true));
+    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", true));
     access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
@@ -1452,9 +1456,6 @@ try
     HandledSignals::instance().setupCommonDeadlySignalHandlers();
 #endif
 
-    std::cout << std::fixed << std::setprecision(3);
-    std::cerr << std::fixed << std::setprecision(3);
-
 #if defined(OS_WINDOWS)
     /// There is no equivalent limit to raise: Windows caps the number of *stdio streams*
     /// (`_setmaxstdio`, and only for the CRT's own layer), not the number of open handles, which
@@ -1471,7 +1472,7 @@ try
             rlim.rlim_cur = getClientConfiguration().getUInt("max_open_files", static_cast<unsigned>(rlim.rlim_max));
             int rc = setrlimit(RLIMIT_NOFILE, &rlim);
             if (rc != 0)
-                std::cerr << fmt::format("Cannot set max number of file descriptors to {}. Try to specify max_open_files according to your system limits. error: {}", rlim.rlim_cur, errnoToString()) << '\n';
+                error_stream << fmt::format("Cannot set max number of file descriptors to {}. Try to specify max_open_files according to your system limits. error: {}", rlim.rlim_cur, errnoToString()) << '\n' << flush;
         }
     }
 #endif
@@ -1578,7 +1579,7 @@ try
     {
         clearTerminal();
         showClientVersion();
-        std::cerr << std::endl;
+        error_stream << "\n" << flush;
     }
 
     auto [table_name, initial_query] = getInitialCreateTableQuery();
@@ -1618,7 +1619,7 @@ catch (DB::Exception & e)
         return Application::EXIT_OK;
 
     bool need_print_stack_trace = getClientConfiguration().getBool("stacktrace", false);
-    std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl;
+    error_stream << getExceptionMessageForLogging(e, need_print_stack_trace, true) << "\n" << flush;
     /// chdb_spec: the one-shot query API (chdb_query_cmdline, query_stable*) reports a failure
     /// through getErrorMsg(); without this, a failed query came back with no data and no error.
     error_message_oss << getExceptionMessageForLogging(e, need_print_stack_trace, true) << '\n';
@@ -1706,9 +1707,11 @@ void LocalServer::processConfig()
 
     LoggerRawPtr log = &logger();
 
-    /// Maybe useless
-    if (getClientConfiguration().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(getClientConfiguration(), "macros", log));
+    {
+        auto macros = std::make_unique<Macros>(getClientConfiguration(), "macros", log);
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
+        global_context->setMacros(std::move(macros));
+    }
 
 
     setDefaultFormatsAndCompressionFromConfiguration();
@@ -1746,7 +1749,7 @@ void LocalServer::processConfig()
             formatReadableSizeWithBinarySuffix(physical_server_memory),
             max_server_memory_usage_to_ram_ratio);
     }
-    else if (max_server_memory_usage > default_max_server_memory_usage)
+    else if (max_server_memory_usage_to_ram_ratio > 0 && max_server_memory_usage > default_max_server_memory_usage)
     {
         max_server_memory_usage = default_max_server_memory_usage;
         LOG_INFO(log, "Lowered setting 'max_server_memory_usage' to {}"
@@ -2000,6 +2003,7 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered mmap file cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(mmap_cache_size));
     }
     global_context->setMMappedFileCache(mmap_cache_size);
+    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
 #if USE_AVRO
     String iceberg_metadata_files_cache_policy = server_settings[ServerSetting::iceberg_metadata_files_cache_policy];
@@ -2324,6 +2328,8 @@ void LocalServer::processConfig()
         }
     }
 
+    global_context->setServerConnectionConfig(Context::parseServerConnectionConfig(getClientConfiguration()));
+
     /// Register callbacks for SYSTEM START/STOP LISTEN queries.
     global_context->setStartServersCallback([this](const ServerType & server_type)
     {
@@ -2372,11 +2378,11 @@ void LocalServer::printHelpMessage(const OptionsDescription & options_descriptio
 {
     output_stream << getHelpHeader() << "\n";
     if (options_description.main_description.has_value())
-        output_stream << options_description.main_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.main_description.value()) << "\n";
     output_stream << "All settings are documented at https://clickhouse.com/docs/operations/settings/settings.\n\n";
     output_stream << getHelpFooter() << "\n";
     output_stream << "In addition, --param_name=value can be specified for substitution of parameters for parameterized queries.\n";
-    output_stream << "\nSee also: https://clickhouse.com/docs/en/operations/utilities/clickhouse-local/\n";
+    output_stream << "\nSee also: https://clickhouse.com/docs/en/operations/utilities/clickhouse-local/\n" << flush;
 }
 
 

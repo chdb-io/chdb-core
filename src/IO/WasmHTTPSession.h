@@ -2,6 +2,11 @@
 
 #if defined(OS_WASM)
 
+// chdb: TODO(sync) the sync to 53d57ac3dc6 broke this session for the WASM build. Poco's HTTPClientSession lost
+// sendRequest()/receiveResponse() (overridden below) for sendRequestHeaders() + receiveResponseHeaders(), which return
+// a BodyInfo; the bodies are now written and read by the caller through HTTPSession::write()/read()
+// (HTTPRequestBodyWriter/HTTPResponseBodyReader, see sendHTTPRequest/receiveHTTPResponse), and
+// Poco/Net/HTTPBasicStreamBuf.h is gone. Until it is ported, HTTP through the host environment does not compile.
 #include <Poco/Net/HTTPBasicStreamBuf.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/URI.h>

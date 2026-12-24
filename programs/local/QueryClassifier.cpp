@@ -5,6 +5,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
+#include <Parsers/ASTCreateIcebergWarehouseQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateResourceQuery.h>
@@ -14,6 +15,7 @@
 #include <Parsers/ASTDescribeCacheQuery.h>
 #include <Parsers/ASTDropFunctionQuery.h>
 #include <Parsers/ASTDropHandlerQuery.h>
+#include <Parsers/ASTDropIcebergWarehouseQuery.h>
 #include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTDropResourceQuery.h>
@@ -81,6 +83,9 @@ bool isGlobalMutatingStatement(const IAST & ast)
         /// SQL-defined HTTP handlers: SQLDefinedHandlersFactory holds them for the
         /// whole server, so no database checkpoint carries one.
         || ast.as<ASTCreateHandlerQuery>() || ast.as<ASTDropHandlerQuery>()
+        /// Warehouses of the Iceberg REST catalog: the catalog keeps their definitions
+        /// in Keeper, not in a database.
+        || ast.as<ASTCreateIcebergWarehouseQuery>() || ast.as<ASTDropIcebergWarehouseQuery>()
         /// Access management. CREATE TOKEN adds an authentication method to the
         /// current user, so it changes the same store CREATE USER does.
         || ast.as<ASTCreateUserQuery>() || ast.as<ASTCreateRoleQuery>() || ast.as<ASTCreateQuotaQuery>()

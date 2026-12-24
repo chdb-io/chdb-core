@@ -48,7 +48,16 @@ if (CHDB_LITE)
     # system.licenses will be empty. Written to .tmp so the shared rename below applies.
     # system.changelog is generated as in the full build.
     message(STATUS "CHDB_LITE: stubbing system.licenses (empty)")
-    file(WRITE ${GENERATED_LICENSES_SRC}.tmp "// chdb stub: system.licenses empty\nconst char * library_licenses[] = { nullptr };\n")
+    # The symbols are those StorageSystemLicenses.sh defines, for no libraries.
+    file(WRITE ${GENERATED_LICENSES_SRC}.tmp
+        "// chdb stub: system.licenses empty\n"
+        "#include <cstddef>\n"
+        "extern const char library_licenses[] = \"\";\n"
+        "extern const size_t library_licenses_size = 0;\n"
+        "extern const char library_license_texts[] = \"\";\n"
+        "extern const size_t library_license_texts_size = 0;\n"
+        "extern const unsigned library_license_text_indices[] = {0};\n"
+        "extern const size_t library_licenses_count = 0;\n")
     execute_process(
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/StorageSystemChangelog.sh ${CHANGELOG_MD} ${GENERATED_CHANGELOG_SRC}.tmp
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -90,6 +99,7 @@ set_source_files_properties(${GENERATED_LICENSES_SRC} PROPERTIES COMPILE_FLAGS -
 # A copy in the source tree may remain from the time when the file was committed.
 list (REMOVE_ITEM storages_system_sources StorageSystemChangelog.generated.cpp)
 list (APPEND storages_system_sources ${GENERATED_CHANGELOG_SRC})
+set_source_files_properties(${GENERATED_CHANGELOG_SRC} PROPERTIES COMPILE_FLAGS -Wno-overlength-strings)
 
 list (SORT storages_system_sources) # Reproducible build
 add_library(clickhouse_storages_system ${storages_system_sources})

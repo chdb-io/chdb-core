@@ -12,7 +12,6 @@
 #include <Common/logger_useful.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
-#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <unordered_set>
 
@@ -56,9 +55,7 @@ std::string StatelessWorkerEndpoint::getId(const std::string & path) const
 namespace
 {
 
-/// Every writer and reader of a part of a task batch takes the batch's `version`, so a field added later is read only from a batch
-/// that has it.
-void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out, [[maybe_unused]] UInt64 version)
+void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out)
 {
     writeVarUInt(parameters.parameters.size(), out);
     for (const auto & [name, field] : parameters.parameters)
@@ -68,7 +65,7 @@ void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out, 
     }
 }
 
-void readParameters(QueryPlanParameters & parameters, ReadBuffer & in, [[maybe_unused]] UInt64 version)
+void readParameters(QueryPlanParameters & parameters, ReadBuffer & in)
 {
     size_t parameters_size = 0;
     readVarUInt(parameters_size, in);
@@ -81,7 +78,7 @@ void readParameters(QueryPlanParameters & parameters, ReadBuffer & in, [[maybe_u
     }
 }
 
-void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & streams, WriteBuffer & out, [[maybe_unused]] UInt64 version)
+void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & streams, WriteBuffer & out)
 {
     writeVarUInt(streams.size(), out);
     for (const auto & stream_id : streams)
@@ -92,7 +89,7 @@ void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & str
     }
 }
 
-void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, ReadBuffer & in, [[maybe_unused]] UInt64 version)
+void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, ReadBuffer & in)
 {
     size_t streams_size = 0;
     readVarUInt(streams_size, in);
@@ -105,7 +102,7 @@ void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, R
     }
 }
 
-void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out, [[maybe_unused]] UInt64 version)
+void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out)
 {
     writeVarUInt(exchanges.size(), out);
     for (const auto & [name, exchange] : exchanges)
@@ -118,7 +115,7 @@ void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out, [
     }
 }
 
-void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in, [[maybe_unused]] UInt64 version)
+void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in)
 {
     size_t exchanges_size = 0;
     readVarUInt(exchanges_size, in);
@@ -138,7 +135,7 @@ void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in, [[maybe_un
     }
 }
 
-void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out, [[maybe_unused]] UInt64 version)
+void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out)
 {
     writeVarUInt(stream_sources.stream_hosts.size(), out);
     for (const auto & [stream, address] : stream_sources.stream_hosts)
@@ -149,7 +146,7 @@ void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffe
     }
 }
 
-void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in, [[maybe_unused]] UInt64 version)
+void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in)
 {
     size_t exchange_stream_sources_size = 0;
     readVarUInt(exchange_stream_sources_size, in);
@@ -164,7 +161,7 @@ void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in, 
     }
 }
 
-void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer & out, [[maybe_unused]] UInt64 version)
+void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer & out)
 {
     writeVarUInt(settings_changes.size(), out);
     for (const auto & change : settings_changes)
@@ -174,7 +171,7 @@ void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer 
     }
 }
 
-void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in, [[maybe_unused]] UInt64 version)
+void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in)
 {
     size_t settings_changes_size = 0;
     readVarUInt(settings_changes_size, in);
@@ -188,8 +185,7 @@ void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in, [[
     }
 }
 
-void writeRuntimeFilterDescriptors(
-    const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out, UInt64 version)
+void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out)
 {
     writeVarUInt(descriptors.size(), out);
     for (const auto & descriptor : descriptors)
@@ -197,14 +193,14 @@ void writeRuntimeFilterDescriptors(
         writeStringBinary(descriptor.filter_key, out);
         writeStringBinary(descriptor.filter_name, out);
         encodeDataType(descriptor.key_column_type, out);
-        descriptor.geometry.write(out, version);
+        descriptor.geometry.write(out);
         writeStringBinary(descriptor.stream.exchange_id, out);
         writeStringBinary(descriptor.stream.source_bucket, out);
         writeStringBinary(descriptor.stream.destination_bucket, out);
     }
 }
 
-void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in, UInt64 version)
+void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in)
 {
     size_t descriptors_size = 0;
     readVarUInt(descriptors_size, in);
@@ -221,7 +217,7 @@ void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveD
         readStringBinary(descriptor.filter_name, in);
         /// Trusted server-to-server task: decode types without the input complexity limit.
         descriptor.key_column_type = decodeDataType(in, /*max_complexity=*/0);
-        descriptor.geometry = RuntimeFilterGeometry::read(in, version);
+        descriptor.geometry = RuntimeFilterGeometry::read(in);
         readStringBinary(descriptor.stream.exchange_id, in);
         readStringBinary(descriptor.stream.source_bucket, in);
         readStringBinary(descriptor.stream.destination_bucket, in);
@@ -247,8 +243,8 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
 
     writeVarUInt(version, out);
     writeStringBinary(batch.initial_query_id, out);
-    writeExchanges(batch.exchanges, out, version);
-    writeSettingsChanges(batch.settings_changes, out, version);
+    writeExchanges(batch.exchanges, out);
+    writeSettingsChanges(batch.settings_changes, out);
     writeVarUInt(batch.stages.size(), out);
     for (const auto & stage : batch.stages)
     {
@@ -259,11 +255,11 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
         for (const auto & [task, stream_sources] : stage.tasks)
         {
             writeStringBinary(task.task_id, out);
-            writeParameters(task.parameters, out, version);
-            writeExchangeStreams(task.input_exchange_streams, out, version);
-            writeExchangeStreams(task.output_exchange_streams, out, version);
-            writeStreamSources(stream_sources, out, version);
-            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out, version);
+            writeParameters(task.parameters, out);
+            writeExchangeStreams(task.input_exchange_streams, out);
+            writeExchangeStreams(task.output_exchange_streams, out);
+            writeStreamSources(stream_sources, out);
+            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
         }
     }
 }
@@ -281,8 +277,8 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     batch.serialization_version = version;
 
     readStringBinary(batch.initial_query_id, in);
-    readExchanges(batch.exchanges, in, version);
-    readSettingsChanges(batch.settings_changes, in, version);
+    readExchanges(batch.exchanges, in);
+    readSettingsChanges(batch.settings_changes, in);
 
     /// Limits against a corrupt batch; real ones are far below them.
     constexpr size_t max_stages = 10000;
@@ -310,11 +306,11 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
         for (auto & [task, stream_sources] : stage.tasks)
         {
             readStringBinary(task.task_id, in);
-            readParameters(task.parameters, in, version);
-            readExchangeStreams(task.input_exchange_streams, in, version);
-            readExchangeStreams(task.output_exchange_streams, in, version);
-            readStreamSources(stream_sources, in, version);
-            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in, version);
+            readParameters(task.parameters, in);
+            readExchangeStreams(task.input_exchange_streams, in);
+            readExchangeStreams(task.output_exchange_streams, in);
+            readStreamSources(stream_sources, in);
+            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
         }
     }
 }
@@ -327,6 +323,7 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
     DistributedQueryTaskStatus reply;
     reply.progress = std::move(status.progress);
     reply.logs = std::move(status.logs);
+    reply.query_condition_cache_entries = std::move(status.query_condition_cache_entries);
     reply.error_message = std::move(status.message);
     reply.error_code = status.error_code;
     switch (status.result)
@@ -352,12 +349,6 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
 void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
-    /// What the initiator reads: the replies below are written for it.
-    const UInt64 initiator_formats_version = params.has("formats_version")
-        ? parse<UInt64>(params.get("formats_version"))
-        : STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE;
-    getDistributedPlanFormats(initiator_formats_version);
-
     if (operation == "open_query")
     {
         auto unique_query_id = params.get("query_id");
@@ -445,7 +436,7 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of a status reply with a failing task of query {}", unique_query_id);
             });
-        reply.write(out, initiator_formats_version);
+        reply.write(out);
         return;
     }
 

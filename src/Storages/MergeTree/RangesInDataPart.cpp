@@ -40,12 +40,7 @@ namespace
 
 void RangesInDataPartDescription::serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version) const
 {
-    serialize(out, parallel_replicas_protocol_version, DBMS_MERGE_TREE_PART_INFO_VERSION);
-}
-
-void RangesInDataPartDescription::serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version, UInt64 part_info_version) const
-{
-    info.serialize(out, part_info_version);
+    info.serialize(out);
     ranges.serialize(out);
     writeVarUInt(rows, out);
 
@@ -91,14 +86,9 @@ void RangesInDataPartDescription::deserialize(ReadBuffer & in, UInt64 parallel_r
 
 void RangesInDataPartsDescription::serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version) const
 {
-    serialize(out, parallel_replicas_protocol_version, DBMS_MERGE_TREE_PART_INFO_VERSION);
-}
-
-void RangesInDataPartsDescription::serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version, UInt64 part_info_version) const
-{
     writeVarUInt(this->size(), out);
     for (const auto & desc : *this)
-        desc.serialize(out, parallel_replicas_protocol_version, part_info_version);
+        desc.serialize(out, parallel_replicas_protocol_version);
 }
 
 String RangesInDataPartsDescription::describe() const

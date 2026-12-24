@@ -30,11 +30,11 @@
 
 namespace CurrentMetrics
 {
-    /// Reuse the Parquet encoder thread-pool metrics to avoid touching ClickHouse-wide metric
-    /// definitions; both pools serve "columnar output encoding" and are mutually exclusive per query.
-    extern const Metric ParquetEncoderThreads;
-    extern const Metric ParquetEncoderThreadsActive;
-    extern const Metric ParquetEncoderThreadsScheduled;
+    /// Reuse the output-encoding thread-pool metrics (the Parquet encoder's before upstream #143240
+    /// merged the format encoders' pools) to avoid touching ClickHouse-wide metric definitions.
+    extern const Metric FormatEncodingThreads;
+    extern const Metric FormatEncodingThreadsActive;
+    extern const Metric FormatEncodingThreadsScheduled;
 }
 
 namespace DB
@@ -131,9 +131,9 @@ void ArrowBlockOutputFormat::initializeOnFirstChunk(const Chunk & chunk)
     if (parallel_mode)
     {
         pool = std::make_unique<ThreadPool>(
-            CurrentMetrics::ParquetEncoderThreads,
-            CurrentMetrics::ParquetEncoderThreadsActive,
-            CurrentMetrics::ParquetEncoderThreadsScheduled,
+            CurrentMetrics::FormatEncodingThreads,
+            CurrentMetrics::FormatEncodingThreadsActive,
+            CurrentMetrics::FormatEncodingThreadsScheduled,
             format_settings.max_threads);
     }
 
@@ -203,7 +203,7 @@ void ArrowBlockOutputFormat::scheduleParallel(Chunk chunk)
         std::exception_ptr local_exc;
         try
         {
-            ThreadGroupSwitcher switcher(thread_group, ThreadName::PARQUET_ENCODER);
+            ThreadGroupSwitcher switcher(thread_group, ThreadName::FORMAT_ENCODER);
 
             if (is_stopped)
             {

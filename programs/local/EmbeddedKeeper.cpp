@@ -180,7 +180,7 @@ std::unique_ptr<EmbeddedKeeper> EmbeddedKeeper::start(
 
         auto config_getter = [context = global_context]() -> const Poco::Util::AbstractConfiguration &
         {
-            return context->getConfigRef();
+            return context->getConfigRefSlow();
         };
         /// Poco::ThreadPool is gone upstream (TCPServer takes the pool of its own type now); at most 64 connections
         /// are served at a time, as the Poco pool had threads, and the others wait for a thread.
