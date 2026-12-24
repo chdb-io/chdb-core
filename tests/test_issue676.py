@@ -231,9 +231,10 @@ class TestIssue676(unittest.TestCase):
         self._check("""
             held = chdb.connect(":memory:")
             held.close()
-            conn, caught = connect_warnings(":memory:?max_server_memory_usage=9876543210")
+            # Below 90% of the memory of a 7 GB CI machine: the engine lowers a higher limit to that.
+            conn, caught = connect_warnings(":memory:?max_server_memory_usage=5876543210")
             assert caught == [], caught
-            assert server_setting(conn, "max_server_memory_usage") == '"9876543210",1', server_setting(conn, "max_server_memory_usage")
+            assert server_setting(conn, "max_server_memory_usage") == '"5876543210",1', server_setting(conn, "max_server_memory_usage")
             conn.close()
             print("OK")
         """)
