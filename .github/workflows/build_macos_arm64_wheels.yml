@@ -249,7 +249,7 @@ jobs:
 
   test_on_macos:
     name: Test on macOS arm64
-    runs-on: macos-15-xlarge
+    runs-on: macos-15
     needs: build_universal_wheel_on_linux
     # An explicit status check: the implicit success() would also look at the
     # nightly gate, which other events skip, and skip this job with it.
@@ -393,8 +393,8 @@ jobs:
           for v in 9 10 11 12 13 14 15; do
             mv ./artifacts/chdb/libpybind11nonlimitedapi_chdb_3.${v}.dylib ./chdb/
           done
-          cp -a ./artifacts/libchdb.so.dSYM ./
-          cp -a ./artifacts/_chdb.abi3.so.dSYM ./
+          mv ./artifacts/libchdb.so.dSYM ./
+          mv ./artifacts/_chdb.abi3.so.dSYM ./
           ls -lh ./libchdb.so
           ls -lh ./chdb/*.so ./chdb/*.dylib
       - name: Sign macOS binaries
@@ -923,6 +923,14 @@ jobs:
             rm -f "$d"/core.* 2>/dev/null || sudo rm -f "$d"/core.* 2>/dev/null || true
           done
           echo "core dumps removed"
+      # The standard runner has 7 GB of memory, and this job uses most of its free disk.
+      - name: Report memory and disk headroom
+        if: always()
+        continue-on-error: true
+        run: |
+          sysctl hw.ncpu hw.memsize vm.swapusage
+          vm_stat
+          df -h .
       - name: Show files
         run: ls -lh dist
         shell: bash
