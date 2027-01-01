@@ -166,6 +166,46 @@ CHILD_VERIFY_RECOVERABLE_TABLE_SHUTDOWN = (
     f"conn.query('SYSTEM ENABLE FAILPOINT {TABLE_SHUTDOWN_FAILPOINT}')\n"
 )
 
+# A daemon thread is still inside chDB when Python finalizes: up to Python 3.13 that ends the
+# thread with pthread_exit(), which must not unwind through the module's C++ frames. chDB installs
+# its own SIGSEGV handler at every engine start, and that one holds the crashed thread for a while,
+# so the process would still exit with 0. Take it off right before the exit to see a crash.
+CHILD_DAEMON_THREAD_CLOSES_DATABASE = (
+    "import signal, threading\n"
+    "import chdb\n"
+    "database = chdb.open(':memory:')\n"
+    "connection = database.connect()\n"
+    "connection.query('SELECT sum(number) FROM numbers_mt(10000000)', 'CSV')\n"
+    "connection.close()\n"
+    "closing = threading.Event()\n"
+    "def close():\n"
+    "    closing.set()\n"
+    "    database.close()\n"
+    "signal.signal(signal.SIGSEGV, signal.SIG_DFL)\n"
+    "threading.Thread(target=close, daemon=True).start()\n"
+    "closing.wait()\n"
+)
+
+CHILD_DAEMON_THREAD_CLOSES_AFTER_CANCELLED_QUERY = (
+    "import signal, threading, time\n"
+    "import chdb\n"
+    "started = threading.Event()\n"
+    "def run():\n"
+    "    connection = chdb.connect(':memory:')\n"
+    "    started.set()\n"
+    "    try:\n"
+    "        connection.query('SELECT sum(sipHash64(number)) FROM numbers_mt(200000000000)', 'CSV')\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "    finally:\n"
+    "        connection.close()\n"
+    "threading.Thread(target=run, daemon=True).start()\n"
+    "started.wait()\n"
+    "time.sleep(0.5)\n"
+    "signal.signal(signal.SIGSEGV, signal.SIG_DFL)\n"
+)
+
+
 # Whether the build has fail points at all: one without libfiu lists none, and
 # SYSTEM ENABLE FAILPOINT fails there with SUPPORT_IS_DISABLED. Deliberately not
 # the one fail point the test uses, so that a renamed or removed fail point still
@@ -217,6 +257,12 @@ class TestExitWithOpenConnection(unittest.TestCase):
 
     def test_python_exit_drains_in_flight_query(self):
         self._run_child(CHILD_VERIFY_IN_FLIGHT, 3)
+
+    def test_python_exit_while_daemon_thread_closes_database(self):
+        self._run_child(CHILD_DAEMON_THREAD_CLOSES_DATABASE, 3)
+
+    def test_python_exit_while_daemon_thread_closes_after_cancelled_query(self):
+        self._run_child(CHILD_DAEMON_THREAD_CLOSES_AFTER_CANCELLED_QUERY, 3)
 
     def test_native_cursor_keeps_its_connection_alive(self):
         self._run_child(CHILD_CURSOR_OWNS_CONNECTION, 3)
