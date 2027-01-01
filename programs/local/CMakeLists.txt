@@ -73,6 +73,7 @@ if (USE_PYTHON)
     set (CHDB_SOURCES
         chdb.cpp
         FieldToPython.cpp
+        GILRelease.c
         ListScan.cpp
         LocalChdb.cpp
         LocalServer.cpp

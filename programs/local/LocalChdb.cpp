@@ -1,4 +1,5 @@
 #include "LocalChdb.h"
+#include "GILRelease.h"
 #include "ForkGuard.h"
 #include "PyBorrowGuard.h"
 
@@ -335,7 +336,7 @@ chdb_result * queryToBuffer(
     for (auto & arg : argv)
         argv_char.push_back(const_cast<char *>(arg.c_str()));
 
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     return chdb_query_cmdline(argv_char.size(), argv_char.data());
 }
 
@@ -563,7 +564,7 @@ database_wrapper::database_wrapper(const std::string & conn_str, bool read_only)
 
     const std::string effective_path = path.empty() ? ":memory:" : path;
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         db = CHDB::open_chdb_database_with_exception(effective_path.c_str(), &opts);
     }
     db_path = effective_path;
@@ -654,7 +655,7 @@ void database_wrapper::close()
 
     if (to_close)
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         chdb_close_database(&to_close);
     }
 }
@@ -685,7 +686,7 @@ connection_wrapper::connection_wrapper(const std::string & conn_str)
     }
 
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         conn = CHDB::connect_chdb_with_exception(argv_char.size(), argv_char.data());
     }
     db_path = path;
@@ -755,7 +756,7 @@ connection_wrapper::connection_wrapper(
     opts.argv = argv_ptrs.empty() ? nullptr : argv_ptrs.data();
 
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         conn = CHDB::connect_chdb_database_with_exception(db_handle, &opts);
     }
 }
@@ -909,7 +910,7 @@ bool connection_wrapper::closePythonConnectionsAtExit()
 
     {
         std::unique_lock lock(registry.mutex);
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         registry.state_changed.wait(lock, [&registry] { return !registry.active_stateless_queries; });
         lock.unlock();
     }
@@ -919,7 +920,7 @@ bool connection_wrapper::closePythonConnectionsAtExit()
         return connection->isOpen();
     }));
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         DB::EmbeddedServer::cancelPythonQueriesIfExclusive(open_python_clients);
     }
 
@@ -996,7 +997,7 @@ void connection_wrapper::close(bool interrupt)
             return;
         if (closing)
         {
-            py::gil_scoped_release release;
+            CHDB::GILRelease release;
             lifecycle_changed.wait(lock, [this] { return closed; });
             lock.unlock();
             return;
@@ -1007,7 +1008,7 @@ void connection_wrapper::close(bool interrupt)
             /// Without interrupt, close waits for the running operations to finish.
             chdb_connection raw_to_interrupt = (interrupt && conn) ? *conn : nullptr;
             {
-                py::gil_scoped_release release;
+                CHDB::GILRelease release;
                 lock.unlock();
                 if (raw_to_interrupt)
                     chdb_interrupt(raw_to_interrupt);
@@ -1059,7 +1060,7 @@ void connection_wrapper::close(bool interrupt)
 #endif
     if (to_close)
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         chdb_close_conn(to_close);
     }
     if (callback_error)
@@ -1080,7 +1081,7 @@ void connection_wrapper::interrupt() noexcept
     if (!raw_conn)
         return;
 
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     chdb_interrupt(raw_conn);
 }
 
@@ -1195,7 +1196,7 @@ query_result * connection_wrapper::query(
     QueryParameterGuard guard(client, parsed_params);
 
     CHDB::bindPythonTablesForQuery(reinterpret_cast<chdb_conn *>(*conn), query_str, &tables);
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
 
     auto * result = chdb_query_n(*conn, query_str.data(), query_str.size(), format.data(), format.size());
 
@@ -1237,7 +1238,7 @@ py::object connection_wrapper::query_df(
     CHDB::bindPythonTablesForQuery(reinterpret_cast<chdb_conn *>(*conn), query_str, &tables);
 
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
 
         result = chdb_query_n(*conn, query_str.data(), query_str.size(), format.data(), format.size());
 
@@ -1278,7 +1279,7 @@ py::object connection_wrapper::query_arrow_reader(
         CHDB::drainPyBorrowGuardQueue();
     });
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         result = chdb_query_arrow_n(
             *conn, query_str.data(), query_str.size(), reinterpret_cast<chdb_arrow_stream>(&stream), &arrow_options);
         if (!result)
@@ -1303,7 +1304,7 @@ streaming_query_result * connection_wrapper::send_query_arrow(
     QueryParameterGuard guard(getChdbClient(*conn), parsed_params);
     CHDB::bindPythonTablesForQuery(reinterpret_cast<chdb_conn *>(*conn), query_str, &tables);
 
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     auto * result = chdb_stream_query_arrow_n(*conn, query_str.data(), query_str.size(), &arrow_options);
     if (!result)
         throw std::runtime_error("Arrow streaming query returned no result handle");
@@ -1331,7 +1332,7 @@ py::object connection_wrapper::streaming_fetch_arrow(streaming_query_result * st
     });
     chdb_state status;
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         status = chdb_stream_fetch_arrow(
             *conn, streaming_result->get_result(), reinterpret_cast<chdb_arrow_stream>(&batch));
     }
@@ -1352,7 +1353,7 @@ std::string connection_wrapper::generate_sql(const std::string & prompt)
 #if USE_CLIENT_AI
     try
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         std::lock_guard lock(ai_mutex);
         if (!ai_config.has_value())
             ai_config = DB::AIConfiguration{};
@@ -1384,7 +1385,7 @@ streaming_query_result * connection_wrapper::send_query(
     QueryParameterGuard guard(client, parsed_params);
 
     CHDB::bindPythonTablesForQuery(reinterpret_cast<chdb_conn *>(*conn), query_str, &tables);
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     auto * result = chdb_stream_query_n(*conn, query_str.data(), query_str.size(), format.data(), format.size());
     const auto & error_msg = CHDB::chdb_result_error_string(result);
     if (!error_msg.empty())
@@ -1401,7 +1402,7 @@ query_result * connection_wrapper::streaming_fetch_result(streaming_query_result
 {
     auto operation = startOperation();
     auto * conn = operation.cell();
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
 
     if (!streaming_result || !streaming_result->get_result())
         return nullptr;
@@ -1439,7 +1440,7 @@ py::object connection_wrapper::streaming_fetch_df(streaming_query_result * strea
     });
 
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
 
         result = chdb_stream_fetch_result(*conn, streaming_result->get_result());
 
@@ -1476,7 +1477,7 @@ void connection_wrapper::streaming_cancel_query(streaming_query_result * streami
 
     auto operation = startOperation();
     auto * conn = operation.cell();
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
 
     if (!streaming_result || !streaming_result->get_result())
         return;
@@ -1518,7 +1519,7 @@ void connection_wrapper::tryCancelAbandonedStream(chdb_result * stream_result) n
         }
 
         Operation operation(shared_from_this(), conn_cell);
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         chdb_stream_cancel_query(*conn_cell, stream_result);
     }
     catch (...)
@@ -1533,7 +1534,7 @@ streaming_query_result::~streaming_query_result()
         /// Release the GIL while tearing down the self-contained stream handle so
         /// joining a background pipeline worker that awaits the GIL (e.g. Python UDF)
         /// can never deadlock against this destructor.
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         chdb_destroy_query_result(result);
     }
     /// Runs on a Python thread with the GIL held; settle borrow-guard
@@ -1546,7 +1547,7 @@ streaming_insert_result * connection_wrapper::send_insert(const std::string & qu
 {
     auto operation = startOperation();
     auto * conn = operation.cell();
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     auto * stream = chdb_stream_insert_n(*conn, query_str.data(), query_str.size(), format.data(), format.size());
     auto * err = chdb_stream_insert_error(stream);
     if (err)
@@ -1574,7 +1575,7 @@ void connection_wrapper::insert_append(streaming_insert_result * ins, const py::
     chdb_insert_stream stream = ins->get_stream();
     chdb_state state;
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         state = chdb_stream_append(stream, buffer, static_cast<size_t>(length));
     }
     if (state != CHDBSuccess)
@@ -1592,7 +1593,7 @@ query_result * connection_wrapper::insert_done(streaming_insert_result * ins)
 
     chdb_result * result = nullptr;
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         result = chdb_stream_done(ins->get_stream());
     }
 
@@ -1613,7 +1614,7 @@ void connection_wrapper::insert_cancel(streaming_insert_result * ins)
         return;
 
     auto operation = startOperation();
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
 
     if (!ins || !ins->get_stream())
         return;
@@ -1657,7 +1658,7 @@ void connection_wrapper::backup_database(
 {
     auto operation = startOperation();
     auto * conn = operation.cell();
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     raiseOnEngineError(chdb_backup_database_n(
         *conn,
         database.data(),
@@ -1672,7 +1673,7 @@ void connection_wrapper::restore_database(const std::string & database, const st
 {
     auto operation = startOperation();
     auto * conn = operation.cell();
-    py::gil_scoped_release release;
+    CHDB::GILRelease release;
     raiseOnEngineError(
         chdb_restore_database_n(*conn, database.data(), database.size(), file_path.data(), file_path.size()));
 }
@@ -1685,7 +1686,7 @@ py::dict connection_wrapper::classify_query(const std::string & sql, const std::
     chdb_query_analysis_v1 analysis{};
     analysis.struct_size = sizeof(analysis);
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         if (chdb_classify_query_n(
                 *conn,
                 sql.data(),
@@ -1846,7 +1847,7 @@ void cursor_wrapper::execute(const std::string & query_str)
     // Use JSONCompactEachRowWithNamesAndTypes format for better type support
     chdb_result * raw_result = nullptr;
     {
-        py::gil_scoped_release release;
+        CHDB::GILRelease release;
         raw_result = chdb_query_n(*operation.cell(), query_str.data(), query_str.size(), CURSOR_DEFAULT_FORMAT, CURSOR_DEFAULT_FORMAT_LEN);
     }
     auto wrapped = std::make_shared<local_result_wrapper>(raw_result);
@@ -2124,7 +2125,7 @@ static void initChdbModule(py::module_ & m)
             [](DB::PyReader & self, const std::vector<std::string> & col_names, int count)
             {
                 // GIL is held when called from Python code. Release it to avoid deadlock
-                py::gil_scoped_release release;
+                CHDB::GILRelease release;
                 return std::move(self.read(col_names, count));
             },
             "Read a specified number of rows from the given columns and return a list of objects, "
