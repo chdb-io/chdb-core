@@ -521,6 +521,45 @@ int main(void)
         snprintf(missing_dir, sizeof(missing_dir), "%s/no-such-dir/x.tar.gz", backups_dir);
         expect_backup_error(*conn, "7c. missing directory refused", db, missing_dir);
     }
+    {
+        /* The caller makes the directory (7c), so a backup that fails after the
+         * engine has started on it must hand the directory back as it was: still
+         * there, with whatever else the caller keeps in it. Otherwise one failed
+         * backup turns every later one into 7c. */
+        char shared_dir[700], other_dir[700], empty_dir[700], path[800];
+        struct stat st;
+        snprintf(shared_dir, sizeof(shared_dir), "%s/shared", backups_dir);
+        snprintf(other_dir, sizeof(other_dir), "%s/shared/other", backups_dir);
+        snprintf(empty_dir, sizeof(empty_dir), "%s/empty", backups_dir);
+        if (mkdir(shared_dir, 0755) != 0 || mkdir(other_dir, 0755) != 0 || mkdir(empty_dir, 0755) != 0)
+        {
+            printf("could not create directories under %s: %s\n", backups_dir, strerror(errno));
+            chdb_close_conn(conn);
+            return 1;
+        }
+
+        snprintf(path, sizeof(path), "%s/x.tar.gz", shared_dir);
+        expect_backup_error(*conn, "7d. backup of a missing database fails", "no-such-database", path);
+        if (stat(other_dir, &st) != 0)
+            fail("7e. failed backup keeps a directory next to it", "the empty directory is gone");
+        else
+            pass("7e. failed backup keeps a directory next to it");
+
+        snprintf(path, sizeof(path), "%s/x.tar.gz", empty_dir);
+        expect_backup_error(*conn, "7f. the same into an empty directory", "no-such-database", path);
+        if (stat(empty_dir, &st) != 0)
+            fail("7g. failed backup keeps its directory", "the directory is gone");
+        else
+            pass("7g. failed backup keeps its directory");
+
+        chdb_result * r = chdb_backup_database_n(*conn, db, strlen(db), path, strlen(path), NULL, 0);
+        const char * err = r ? chdb_result_error(r) : "null result";
+        if (err)
+            fail("7h. the next backup into that directory works", err);
+        else
+            pass("7h. the next backup into that directory works");
+        chdb_destroy_query_result(r);
+    }
 
     /* 8. An incremental backup carries what changed since its base, and the
      *    pair restores to the current state. Backing up an unchanged database
